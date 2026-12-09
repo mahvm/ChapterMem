@@ -49,6 +49,12 @@ export default async function BookPage({ params }: Props) {
               {book.warningsCount} 条解析告警
             </span>
           )}
+          <Link
+            href={`/books/${id}/info`}
+            className="text-zinc-500 underline-offset-4 transition-colors hover:text-zinc-900 hover:underline dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            解析详情
+          </Link>
         </div>
       </header>
 

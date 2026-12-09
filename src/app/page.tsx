@@ -42,10 +42,13 @@ export default async function Home() {
         ) : (
           <ul className="grid gap-3 sm:grid-cols-2">
             {books.map((book) => (
-              <li key={book.id}>
+              <li
+                key={book.id}
+                className="flex flex-col rounded-lg border border-zinc-200 transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700"
+              >
                 <Link
                   href={`/books/${book.id}`}
-                  className="flex h-full flex-col gap-2 rounded-lg border border-zinc-200 p-4 transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
+                  className="flex flex-1 flex-col gap-2 p-4 hover:bg-zinc-50 dark:hover:bg-zinc-900"
                 >
                   <span className="line-clamp-2 text-base font-medium text-zinc-900 dark:text-zinc-100">
                     {book.name}
@@ -59,12 +62,26 @@ export default async function Home() {
                     {book.totalChapters} 章 · {formatCount(book.totalChars)}
                     {book.totalVolumes > 0 && ` · ${book.totalVolumes} 卷`}
                   </span>
-                  {book.warningsCount > 0 && (
-                    <span className="text-xs text-amber-600 dark:text-amber-500">
-                      {book.warningsCount} 条解析告警
-                    </span>
-                  )}
                 </Link>
+                <div className="flex items-center justify-between border-t border-zinc-100 px-4 py-2 text-xs dark:border-zinc-800">
+                  <span
+                    className={
+                      book.warningsCount > 0
+                        ? 'text-amber-600 dark:text-amber-500'
+                        : 'text-zinc-400 dark:text-zinc-500'
+                    }
+                  >
+                    {book.warningsCount > 0
+                      ? `${book.warningsCount} 条解析告警`
+                      : '解析无告警'}
+                  </span>
+                  <Link
+                    href={`/books/${book.id}/info`}
+                    className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  >
+                    详情 →
+                  </Link>
+                </div>
               </li>
             ))}
           </ul>

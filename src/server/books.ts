@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
 import { getDb, nowIso } from './db.ts';
-import type { ChapterKind, NovelData } from './parse/novel.ts';
+import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
 
 export interface BookSummary {
   id: string;
@@ -107,6 +107,20 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
     updatedAt: String(r.updated_at),
   };
 });
+
+/** 解析告警明细，详情页用 */
+export async function getBookWarnings(id: string): Promise<Warning[]> {
+  const r = getDb().prepare('SELECT warnings_json FROM books WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!r?.warnings_json) return [];
+  try {
+    const parsed = JSON.parse(String(r.warnings_json));
+    return Array.isArray(parsed) ? (parsed as Warning[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 /** 目录用：只取轻字段，不读正文 */
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
