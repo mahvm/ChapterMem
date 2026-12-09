@@ -6,9 +6,9 @@ import type { ChapterKind, NovelData } from './parse/novel.ts';
 export interface BookSummary {
   id: string;
   name: string;
-  volume: number | null;
   totalChapters: number;
   totalChars: number;
+  totalVolumes: number;
   warningsCount: number;
   createdAt: string;
 }
@@ -17,6 +17,7 @@ export interface BookMeta extends BookSummary {
   nameSource: 'text' | 'filename';
   nameFromFile: string;
   sourceFile: string;
+  volumes: string[];
   frontMatter: string;
   updatedAt: string;
 }
@@ -28,6 +29,7 @@ export interface ChapterLite {
   label: string;
   title: string;
   chars: number;
+  volumeIdx: number | null;
   gapExpected: number | null;
 }
 
@@ -50,10 +52,20 @@ function uniqueBookId(): string {
   throw new Error('生成书籍 ID 失败：连续 5 次碰撞');
 }
 
+function parseVolumes(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw === '') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const listBooks = cache(async (): Promise<BookSummary[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT id, name, volume, total_chapters, total_chars, warnings_count, created_at
+      `SELECT id, name, total_chapters, total_chars, total_volumes, warnings_count, created_at
          FROM books
         ORDER BY created_at DESC`,
     )
@@ -62,9 +74,9 @@ export const listBooks = cache(async (): Promise<BookSummary[]> => {
   return rows.map((r) => ({
     id: String(r.id),
     name: String(r.name),
-    volume: r.volume === null ? null : Number(r.volume),
     totalChapters: Number(r.total_chapters),
     totalChars: Number(r.total_chars),
+    totalVolumes: Number(r.total_volumes),
     warningsCount: Number(r.warnings_count),
     createdAt: String(r.created_at),
   }));
@@ -81,10 +93,11 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
     name: String(r.name),
     nameSource: String(r.name_source) as 'text' | 'filename',
     nameFromFile: String(r.name_from_file),
-    volume: r.volume === null ? null : Number(r.volume),
     sourceFile: String(r.source_file),
     totalChapters: Number(r.total_chapters),
     totalChars: Number(r.total_chars),
+    totalVolumes: Number(r.total_volumes),
+    volumes: parseVolumes(r.volumes_json),
     warningsCount: Number(r.warnings_count),
     frontMatter: String(r.front_matter ?? ''),
     createdAt: String(r.created_at),
@@ -96,7 +109,7 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT idx, number, kind, label, title, chars, gap_expected
+      `SELECT idx, number, kind, label, title, chars, volume_idx, gap_expected
          FROM chapters
         WHERE book_id = ?
         ORDER BY idx ASC`,
@@ -110,6 +123,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
     label: String(r.label),
     title: String(r.title),
     chars: Number(r.chars),
+    volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
   }));
 });
@@ -117,7 +131,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, number, kind, label, title, chars, gap_expected, body
+      `SELECT idx, number, kind, label, title, chars, volume_idx, gap_expected, body
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
     )
@@ -131,6 +145,7 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
     label: String(r.label),
     title: String(r.title),
     chars: Number(r.chars),
+    volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
     body: String(r.body),
   };
@@ -144,16 +159,16 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertBook = db.prepare(
     `INSERT INTO books
-       (id, name, name_source, name_from_file, volume, source_file,
-        total_chapters, total_chars, warnings_count, warnings_json,
-        front_matter, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, name, name_source, name_from_file, source_file,
+        total_chapters, total_chars, total_volumes, volumes_json,
+        warnings_count, warnings_json, front_matter, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   const insertChapter = db.prepare(
     `INSERT INTO chapters
-       (book_id, idx, number, kind, label, title, body, chars, gap_expected)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (book_id, idx, volume_idx, number, kind, label, title, body, chars, gap_expected)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   db.exec('BEGIN');
@@ -163,10 +178,11 @@ export async function saveBook(data: NovelData): Promise<string> {
       data.novel.name,
       data.novel.nameSource,
       data.novel.nameFromFile,
-      data.novel.volume ?? null,
       data.novel.sourceFile,
       data.novel.totalChapters,
       data.novel.totalChars,
+      data.novel.totalVolumes,
+      data.novel.volumes.length > 0 ? JSON.stringify(data.novel.volumes) : null,
       data.novel.warningsCount,
       data.warnings.length > 0 ? JSON.stringify(data.warnings) : null,
       data.novel.frontMatter || null,
@@ -178,6 +194,7 @@ export async function saveBook(data: NovelData): Promise<string> {
       insertChapter.run(
         id,
         c.index,
+        c.volumeIdx ?? null,
         c.number ?? null,
         c.kind,
         c.label,

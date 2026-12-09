@@ -30,7 +30,7 @@ async function main() {
   const { novel, chapters, warnings } = data;
 
   const outPath = resolve(
-    out || join('data', 'books', `${novel.nameFromFile}${novel.volume ? `-${novel.volume}` : ''}.json`),
+    out || join('data', 'books', `${novel.nameFromFile}.json`),
   );
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, JSON.stringify(data), 'utf8');
@@ -41,7 +41,7 @@ async function main() {
   const gaps = chapters.filter((c) => c.numberGap);
   const periodRejected = warnings.filter((w) => w.kind === 'period-ending');
 
-  console.log(`书名        ${novel.name}${novel.volume ? `（第 ${novel.volume} 卷）` : ''}`);
+  console.log(`书名        ${novel.name}${novel.totalVolumes > 0 ? `（${novel.totalVolumes} 卷）` : ''}`);
   console.log(`章节总数    ${novel.totalChapters}`);
   console.log(`正文总字数  ${novel.totalChars.toLocaleString()}`);
   console.log(`首章        ${first?.label} ${first?.title}`);

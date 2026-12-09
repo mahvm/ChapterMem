@@ -37,6 +37,12 @@ async function main() {
     const raw = await readFile(path.join(BOOKS_DIR, file), 'utf8');
     const data = JSON.parse(raw) as NovelData;
 
+    // 兼容旧版 JSON：补齐卷相关字段，删掉已废弃的 volume
+    data.novel.totalVolumes ??= 0;
+    data.novel.volumes ??= [];
+    delete (data.novel as unknown as Record<string, unknown>).volume;
+    for (const c of data.chapters) c.volumeIdx ??= null;
+
     if (!force && exists.get(data.novel.sourceFile, data.novel.name)) {
       console.log(`跳过（已存在）  ${data.novel.name}`);
       skipped += 1;

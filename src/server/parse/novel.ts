@@ -4,8 +4,9 @@ const NUM = '[0-9一二三四五六七八九十百千零两]';
 
 // 标题必须独占一行：行首锚定 + 行尾锚定
 const CHAPTER_RE = new RegExp(`^第\\s*(${NUM}+)\\s*章\\s*(.*)$`);
+// 卷标题，如「第一卷 起源」
+const VOLUME_RE = new RegExp(`^第\\s*(${NUM}+)\\s*卷\\s*(.*)$`);
 // 番外 / 序章 / 楔子 / 尾声，没有「章」字。
-// 编号只认紧贴的阿拉伯数字（番外2），带空格的「番外 四圣兽」中「四」属于章名。
 const EXTRA_RE = /^(番外|序章|楔子|尾声)([0-9]*)\s*(.*)$/;
 
 export type ChapterKind = 'chapter' | 'extra';
@@ -19,6 +20,8 @@ export interface Chapter {
   title: string;
   body: string;
   chars: number;
+  /** 所属卷序号，从 1 开始；NULL 表示未分卷 */
+  volumeIdx: number | null;
   numberGap?: { expected: number | null; actual: number };
 }
 
@@ -35,7 +38,9 @@ export interface NovelMeta {
   name: string;
   nameSource: 'text' | 'filename';
   nameFromFile: string;
-  volume: number | null;
+  totalVolumes: number;
+  /** 卷名数组，按出现顺序，如 ["第一卷 起源", "第二卷 混沌"] */
+  volumes: string[];
   sourceFile: string;
   totalChapters: number;
   totalChars: number;
@@ -54,28 +59,23 @@ function cleanTitle(s: string): string {
   return s.replace(/^[：:、·・.,，\-—_]+/, '').trim();
 }
 
-/** 从文件名推断卷号与备用书名，如「异能末世1」-> { fileStem: '异能末世', volume: 1 } */
-export function inferFromFilename(fileName: string): {
-  fileStem: string;
-  volume: number | null;
-} {
+/** 从文件名推断备用书名，如「异能末世1」-> 「异能末世」 */
+export function inferFromFilename(fileName: string): string {
   const stem = fileName.replace(/\.[^.]+$/, '').trim();
   const m = stem.match(/^(.*?)[\s_-]*(\d+)?$/);
-  const fileStem = (m?.[1] || stem).trim() || stem;
-  const volume = m?.[2] ? Number(m[2]) : null;
-  return { fileStem, volume };
+  return (m?.[1] || stem).trim() || stem;
 }
 
 /**
  * 书名取文件内第一行可识别文字（第一个非空行）。
  * 去掉为了居中排版而加的 Tab、半角/全角空格。
- * 若第一个非空行本身就是章节标题，说明这本书没有书名行。
+ * 若第一个非空行本身就是章节/卷标题，说明这本书没有书名行。
  */
 function inferNameFromText(text: string): string | null {
   for (const line of text.split(/\r?\n/)) {
     const t = line.replace(/^\uFEFF/, '').trim();
     if (!t) continue;
-    if (CHAPTER_RE.test(t) || EXTRA_RE.test(t)) return null;
+    if (CHAPTER_RE.test(t) || EXTRA_RE.test(t) || VOLUME_RE.test(t)) return null;
     return t;
   }
   return null;
@@ -84,11 +84,15 @@ function inferNameFromText(text: string): string | null {
 /**
  * 解析正文。
  *
- * 判定规则：
+ * 章节判定：
  *  1. 行首锚定，标题必须独占一行（唯一硬条件）
  *  2. 编号一律先转成阿拉伯数字再比较、再存储
- *  3. 行尾是「。」的行不当作标题（正文提及通常带句号）
- *  4. 编号不连续不拒绝：照常保存，并写入 warnings 供人工复核
+ *  3. 行尾是「。」的行不当作标题
+ *  4. 编号不连续不拒绝：照常保存，并写入 warnings
+ *
+ * 卷判定：
+ *  独占一行的「第X卷 卷名」，记录卷名，后续章节归入该卷。
+ *  卷行本身不计入正文。
  */
 export function parseNovelText(text: string, sourceFileName: string): NovelData {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -96,6 +100,8 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
   const chapters: Chapter[] = [];
   const warnings: Warning[] = [];
   const frontMatter: string[] = [];
+  const volumes: string[] = [];
+
   let buffer: string[] = [];
   let expectedNumber: number | null = null;
   let started = false;
@@ -111,6 +117,18 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
   };
 
   lines.forEach((line, i) => {
+    const volumeMatch = line.match(VOLUME_RE);
+    if (volumeMatch && !/。\s*$/.test(line)) {
+      flush();
+      current = null;
+      started = true;
+      const raw = volumeMatch[1];
+      const label = `第${raw}卷`;
+      const title = cleanTitle(volumeMatch[2]);
+      volumes.push(title ? `${label} ${title}` : label);
+      return;
+    }
+
     const chapterMatch = line.match(CHAPTER_RE);
 
     if (chapterMatch) {
@@ -144,13 +162,13 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
           title: cleanTitle(chapterMatch[2]),
           body: '',
           chars: 0,
+          volumeIdx: volumes.length > 0 ? volumes.length : null,
         };
         if (!consecutive) chapter.numberGap = { expected, actual: number };
         current = chapter;
         return;
       }
 
-      // 该编号已被排除；若它正好是期望值，就把期望顺延，避免后续误报断档
       if (expectedNumber !== null && number === expectedNumber) {
         expectedNumber = number + 1;
       }
@@ -166,7 +184,8 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
     }
 
     const extraMatch = line.match(EXTRA_RE);
-    if (extraMatch && !chapterMatch) {
+    // 与章节同样处理：以句号结尾的行是正文，不是番外标题
+    if (extraMatch && !chapterMatch && !/。\s*$/.test(line)) {
       flush();
       started = true;
       const label = extraMatch[1];
@@ -180,6 +199,7 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
         title: cleanTitle(extraMatch[3]),
         body: '',
         chars: 0,
+        volumeIdx: volumes.length > 0 ? volumes.length : null,
       };
       return;
     }
@@ -190,7 +210,7 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
 
   flush();
 
-  const { fileStem, volume } = inferFromFilename(sourceFileName);
+  const fileStem = inferFromFilename(sourceFileName);
   const nameFromText = inferNameFromText(text);
   const totalChars = chapters.reduce((sum, c) => sum + c.chars, 0);
 
@@ -199,7 +219,8 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
       name: nameFromText || fileStem,
       nameSource: nameFromText ? 'text' : 'filename',
       nameFromFile: fileStem,
-      volume,
+      totalVolumes: volumes.length,
+      volumes,
       sourceFile: sourceFileName,
       totalChapters: chapters.length,
       totalChars,

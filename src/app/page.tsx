@@ -52,7 +52,7 @@ export default async function Home() {
                   </span>
                   <span className="text-xs text-zinc-500 dark:text-zinc-400">
                     {book.totalChapters} 章 · {formatCount(book.totalChars)}
-                    {book.volume !== null && ` · 第 ${book.volume} 卷`}
+                    {book.totalVolumes > 0 && ` · ${book.totalVolumes} 卷`}
                   </span>
                   {book.warningsCount > 0 && (
                     <span className="text-xs text-amber-600 dark:text-amber-500">

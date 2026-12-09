@@ -40,7 +40,7 @@ export default async function BookPage({ params }: Props) {
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 dark:text-zinc-400">
           <span>{book.totalChapters} 章</span>
           <span>{formatCount(book.totalChars)}</span>
-          {book.volume !== null && <span>第 {book.volume} 卷</span>}
+          {book.totalVolumes > 0 && <span>{book.totalVolumes} 卷</span>}
           {book.warningsCount > 0 && (
             <span className="text-amber-600 dark:text-amber-500">
               {book.warningsCount} 条解析告警
