@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { formatCount, getChapter, getNovelData } from '@/server/novels';
 import { ChapterTocScroller } from './ChapterTocScroller';
+import { TocToggle } from './TocToggle';
 
 // 章节内容在请求时读取，允许该路由阻塞渲染
 export const instant = false;
@@ -33,21 +34,29 @@ export default async function ChapterPage({ params }: Props) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-1">
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
-        <div className="border-b border-zinc-200 px-4 py-5 dark:border-zinc-800">
-          <Link
-            href="/"
-            className="text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
-            ← 返回目录
-          </Link>
-          <p className="mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+      <aside className="toc-aside sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
+        <div className="toc-head border-b border-zinc-200 px-4 py-5 dark:border-zinc-800">
+          <div className="flex items-center justify-between gap-2">
+            <Link
+              href="/"
+              className="toc-collapsible text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            >
+              ← 返回目录
+            </Link>
+            <TocToggle />
+          </div>
+          <p className="toc-collapsible mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
             {data.novel.name}
           </p>
-          <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">{total} 章</p>
+          <p className="toc-collapsible mt-1 text-xs text-zinc-400 dark:text-zinc-500">
+            {total} 章
+          </p>
         </div>
 
-        <nav data-toc-scroll className="flex-1 overflow-y-auto px-2 py-3 text-sm">
+        <nav
+          data-toc-scroll
+          className="toc-collapsible flex-1 overflow-y-auto px-2 py-3 text-sm"
+        >
           <ul>
             {chapters.map((item) => {
               const active = item.index === current;
@@ -60,6 +69,7 @@ export default async function ChapterPage({ params }: Props) {
                   >
                     <span className="toc-num">{item.label}</span>
                     <span className="toc-name">{item.title || '（无题）'}</span>
+                    <span className="toc-chars">{item.chars}</span>
                   </Link>
                 </li>
               );

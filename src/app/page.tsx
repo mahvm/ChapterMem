@@ -48,16 +48,10 @@ export default async function Home() {
       <ol className="grid grid-cols-2 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">
         {chapters.map((chapter) => (
           <li key={chapter.index}>
-            <Link
-              href={`/chapters/${chapter.index}`}
-              className="group flex items-baseline gap-2 rounded-md px-2 py-2 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-900"
-            >
-              <span className="w-[5.5rem] shrink-0 text-xs tabular-nums text-zinc-400 group-hover:text-zinc-500 dark:text-zinc-500 dark:group-hover:text-zinc-400">
-                {chapter.label}
-              </span>
-              <span className="truncate text-sm text-zinc-700 dark:text-zinc-300">
-                {chapter.title || '（无题）'}
-              </span>
+            <Link href={`/chapters/${chapter.index}`} className="list-link">
+              <span className="list-num">{chapter.label}</span>
+              <span className="list-name">{chapter.title || '（无题）'}</span>
+              <span className="list-chars">{chapter.chars}</span>
             </Link>
           </li>
         ))}
