@@ -1,143 +1,200 @@
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
-import type { Chapter, NovelData } from './parse/novel.ts';
-
-const DATA_DIR = path.join(process.cwd(), 'data');
-const BOOKS_DIR = path.join(DATA_DIR, 'books');
-const INDEX_FILE = path.join(DATA_DIR, 'index.json');
+import { getDb, nowIso } from './db.ts';
+import type { ChapterKind, NovelData } from './parse/novel.ts';
 
 export interface BookSummary {
-  slug: string;
+  id: string;
   name: string;
   volume: number | null;
   totalChapters: number;
   totalChars: number;
   warningsCount: number;
-  addedAt: string;
+  createdAt: string;
 }
 
-/** 把书名/文件名转成可用于 URL 的 slug，保留中文 */
-export function toSlug(input: string): string {
-  const base = input
-    .replace(/\.[^.]+$/, '')
-    .replace(/[\\/:*?"<>|\s]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return base || `book-${Date.now()}`;
+export interface BookMeta extends BookSummary {
+  nameSource: 'text' | 'filename';
+  nameFromFile: string;
+  sourceFile: string;
+  frontMatter: string;
+  updatedAt: string;
 }
 
-function bookPath(slug: string): string {
-  return path.join(BOOKS_DIR, `${slug}.json`);
+export interface ChapterLite {
+  idx: number;
+  number: number | null;
+  kind: ChapterKind;
+  label: string;
+  title: string;
+  chars: number;
+  gapExpected: number | null;
 }
 
-async function ensureDirs(): Promise<void> {
-  await mkdir(BOOKS_DIR, { recursive: true });
+export interface ChapterDetail extends ChapterLite {
+  body: string;
 }
 
-async function readIndex(): Promise<BookSummary[] | null> {
-  try {
-    const raw = await readFile(INDEX_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as BookSummary[]) : null;
-  } catch {
-    return null;
+/** 16 位小写十六进制 ID（64 bit） */
+export function randomBookId(): string {
+  return randomBytes(8).toString('hex');
+}
+
+function uniqueBookId(): string {
+  const db = getDb();
+  const exists = db.prepare('SELECT 1 FROM books WHERE id = ?');
+  for (let i = 0; i < 5; i += 1) {
+    const id = randomBookId();
+    if (!exists.get(id)) return id;
   }
-}
-
-async function writeIndex(list: BookSummary[]): Promise<void> {
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(INDEX_FILE, JSON.stringify(list, null, 2), 'utf8');
-}
-
-async function readBookFile(file: string): Promise<NovelData | null> {
-  try {
-    return JSON.parse(await readFile(file, 'utf8')) as NovelData;
-  } catch {
-    return null;
-  }
-}
-
-function summaryOf(slug: string, data: NovelData, addedAt: string): BookSummary {
-  return {
-    slug,
-    name: data.novel.name,
-    volume: data.novel.volume,
-    totalChapters: data.novel.totalChapters,
-    totalChars: data.novel.totalChars,
-    warningsCount: data.novel.warningsCount,
-    addedAt,
-  };
-}
-
-/** 扫描目录重建索引，并把历史遗留在 data/ 根目录的书籍文件迁到 books/ */
-async function rebuildIndex(): Promise<BookSummary[]> {
-  await ensureDirs();
-  const list: BookSummary[] = [];
-
-  const legacy = (await readdir(DATA_DIR).catch(() => [] as string[])).filter(
-    (f) => f.endsWith('.json') && f !== 'index.json',
-  );
-  for (const file of legacy) {
-    await rename(path.join(DATA_DIR, file), path.join(BOOKS_DIR, file)).catch(() => {});
-  }
-
-  const files = (await readdir(BOOKS_DIR).catch(() => [] as string[])).filter((f) =>
-    f.endsWith('.json'),
-  );
-
-  for (const file of files) {
-    const slug = file.replace(/\.json$/, '');
-    const data = await readBookFile(path.join(BOOKS_DIR, file));
-    if (!data?.novel) continue;
-    list.push(summaryOf(slug, data, new Date().toISOString()));
-  }
-
-  list.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  await writeIndex(list);
-  return list;
+  throw new Error('生成书籍 ID 失败：连续 5 次碰撞');
 }
 
 export const listBooks = cache(async (): Promise<BookSummary[]> => {
-  const cached = await readIndex();
-  return cached && cached.length > 0 ? cached : rebuildIndex();
+  const rows = getDb()
+    .prepare(
+      `SELECT id, name, volume, total_chapters, total_chars, warnings_count, created_at
+         FROM books
+        ORDER BY created_at DESC`,
+    )
+    .all() as Record<string, unknown>[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    volume: r.volume === null ? null : Number(r.volume),
+    totalChapters: Number(r.total_chapters),
+    totalChars: Number(r.total_chars),
+    warningsCount: Number(r.warnings_count),
+    createdAt: String(r.created_at),
+  }));
 });
 
-export const getBook = cache(async (slug: string): Promise<NovelData | null> => {
-  const data = await readBookFile(bookPath(slug));
-  return data?.novel ? data : null;
+export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> => {
+  const r = getDb().prepare('SELECT * FROM books WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!r) return null;
+
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    nameSource: String(r.name_source) as 'text' | 'filename',
+    nameFromFile: String(r.name_from_file),
+    volume: r.volume === null ? null : Number(r.volume),
+    sourceFile: String(r.source_file),
+    totalChapters: Number(r.total_chapters),
+    totalChars: Number(r.total_chars),
+    warningsCount: Number(r.warnings_count),
+    frontMatter: String(r.front_matter ?? ''),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
 });
 
-export async function getChapter(slug: string, index: number): Promise<Chapter | null> {
-  const book = await getBook(slug);
-  if (!book) return null;
-  return book.chapters.find((c) => c.index === index) ?? null;
+/** 目录用：只取轻字段，不读正文 */
+export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
+  const rows = getDb()
+    .prepare(
+      `SELECT idx, number, kind, label, title, chars, gap_expected
+         FROM chapters
+        WHERE book_id = ?
+        ORDER BY idx ASC`,
+    )
+    .all(bookId) as Record<string, unknown>[];
+
+  return rows.map((r) => ({
+    idx: Number(r.idx),
+    number: r.number === null ? null : Number(r.number),
+    kind: String(r.kind) as ChapterKind,
+    label: String(r.label),
+    title: String(r.title),
+    chars: Number(r.chars),
+    gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
+  }));
+});
+
+export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
+  const r = getDb()
+    .prepare(
+      `SELECT idx, number, kind, label, title, chars, gap_expected, body
+         FROM chapters
+        WHERE book_id = ? AND idx = ?`,
+    )
+    .get(bookId, idx) as Record<string, unknown> | undefined;
+  if (!r) return null;
+
+  return {
+    idx: Number(r.idx),
+    number: r.number === null ? null : Number(r.number),
+    kind: String(r.kind) as ChapterKind,
+    label: String(r.label),
+    title: String(r.title),
+    chars: Number(r.chars),
+    gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
+    body: String(r.body),
+  };
 }
 
-/** 保存一本书，并同步更新索引 */
-export async function saveBook(slug: string, data: NovelData): Promise<void> {
-  await ensureDirs();
-  await writeFile(bookPath(slug), JSON.stringify(data), 'utf8');
+/** 写入一本书及其全部章节，返回新书 ID */
+export async function saveBook(data: NovelData): Promise<string> {
+  const db = getDb();
+  const id = uniqueBookId();
+  const now = nowIso();
 
-  const index = (await readIndex()) ?? (await rebuildIndex());
-  const rest = index.filter((b) => b.slug !== slug);
-  rest.push(summaryOf(slug, data, new Date().toISOString()));
-  rest.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  await writeIndex(rest);
-}
+  const insertBook = db.prepare(
+    `INSERT INTO books
+       (id, name, name_source, name_from_file, volume, source_file,
+        total_chapters, total_chars, warnings_count, warnings_json,
+        front_matter, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
 
-/** 生成不冲突的 slug */
-export async function uniqueSlug(base: string): Promise<string> {
-  const index = await listBooks();
-  const taken = new Set(index.map((b) => b.slug));
-  const root = toSlug(base);
-  if (!taken.has(root)) return root;
+  const insertChapter = db.prepare(
+    `INSERT INTO chapters
+       (book_id, idx, number, kind, label, title, body, chars, gap_expected)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
 
-  for (let i = 2; i < 1000; i += 1) {
-    const candidate = `${root}-${i}`;
-    if (!taken.has(candidate)) return candidate;
+  db.exec('BEGIN');
+  try {
+    insertBook.run(
+      id,
+      data.novel.name,
+      data.novel.nameSource,
+      data.novel.nameFromFile,
+      data.novel.volume ?? null,
+      data.novel.sourceFile,
+      data.novel.totalChapters,
+      data.novel.totalChars,
+      data.novel.warningsCount,
+      data.warnings.length > 0 ? JSON.stringify(data.warnings) : null,
+      data.novel.frontMatter || null,
+      now,
+      now,
+    );
+
+    for (const c of data.chapters) {
+      insertChapter.run(
+        id,
+        c.index,
+        c.number ?? null,
+        c.kind,
+        c.label,
+        c.title,
+        c.body,
+        c.chars,
+        c.numberGap?.expected ?? null,
+      );
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
-  return `${root}-${Date.now()}`;
+
+  return id;
 }
 
 /** 格式化数字，如 2405123 -> 240.5 万字 */

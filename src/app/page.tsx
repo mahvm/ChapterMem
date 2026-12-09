@@ -1,10 +1,12 @@
 import Link from 'next/link';
+import { connection } from 'next/server';
 import { formatCount, listBooks } from '@/server/books';
 import { UploadForm } from './upload-form';
 
 export const instant = false;
 
 export default async function Home() {
+  await connection();
   const books = await listBooks();
 
   return (
@@ -40,9 +42,9 @@ export default async function Home() {
         ) : (
           <ul className="grid gap-3 sm:grid-cols-2">
             {books.map((book) => (
-              <li key={book.slug}>
+              <li key={book.id}>
                 <Link
-                  href={`/books/${encodeURIComponent(book.slug)}`}
+                  href={`/books/${book.id}`}
                   className="flex h-full flex-col gap-2 rounded-lg border border-zinc-200 p-4 transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
                 >
                   <span className="line-clamp-2 text-base font-medium text-zinc-900 dark:text-zinc-100">

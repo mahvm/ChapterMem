@@ -1,29 +1,26 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { formatCount, getBook } from '@/server/books';
+import { connection } from 'next/server';
+import { formatCount, getBookMeta, listChapters } from '@/server/books';
 
 export const instant = false;
 
-type Props = { params: Promise<{ slug: string }> };
-
-async function resolveBook(slug: string) {
-  return (await getBook(slug)) ?? (await getBook(decodeURIComponent(slug)));
-}
+type Props = { params: Promise<{ id: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { slug } = await params;
-  const book = await resolveBook(slug);
-  return { title: book?.novel.name ?? '未找到书籍' };
+  const { id } = await params;
+  const book = await getBookMeta(id);
+  return { title: book?.name ?? '未找到书籍' };
 }
 
 export default async function BookPage({ params }: Props) {
-  const { slug } = await params;
-  const book = await resolveBook(slug);
+  await connection();
+  const { id } = await params;
+  const book = await getBookMeta(id);
   if (!book) notFound();
 
-  const { novel, chapters } = book;
-  const href = `/books/${encodeURIComponent(slug)}`;
+  const chapters = await listChapters(id);
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
@@ -38,15 +35,15 @@ export default async function BookPage({ params }: Props) {
 
       <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
-          {novel.name}
+          {book.name}
         </h1>
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 dark:text-zinc-400">
-          <span>{novel.totalChapters} 章</span>
-          <span>{formatCount(novel.totalChars)}</span>
-          {novel.volume !== null && <span>第 {novel.volume} 卷</span>}
-          {novel.warningsCount > 0 && (
+          <span>{book.totalChapters} 章</span>
+          <span>{formatCount(book.totalChars)}</span>
+          {book.volume !== null && <span>第 {book.volume} 卷</span>}
+          {book.warningsCount > 0 && (
             <span className="text-amber-600 dark:text-amber-500">
-              {novel.warningsCount} 条解析告警
+              {book.warningsCount} 条解析告警
             </span>
           )}
         </div>
@@ -54,8 +51,8 @@ export default async function BookPage({ params }: Props) {
 
       <ol className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">
         {chapters.map((chapter) => (
-          <li key={chapter.index}>
-            <Link href={`${href}/chapters/${chapter.index}`} className="list-link">
+          <li key={chapter.idx}>
+            <Link href={`/books/${id}/chapters/${chapter.idx}`} className="list-link">
               <span className="list-num">{chapter.label}</span>
               <span className="list-name">{chapter.title || '（无题）'}</span>
               <span className="list-chars">{chapter.chars}</span>

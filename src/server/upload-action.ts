@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { saveBook, uniqueSlug } from './books.ts';
+import { saveBook } from './books.ts';
 import { parseNovelText } from './parse/novel.ts';
 
 export type UploadState = { error: string } | null;
@@ -46,9 +46,8 @@ export async function uploadNovel(
     return { error: '没有识别到章节，请确认文件里有独占一行的「第X章 标题」' };
   }
 
-  const slug = await uniqueSlug(file.name);
-  await saveBook(slug, data);
+  const id = await saveBook(data);
 
   revalidatePath('/');
-  redirect(`/books/${encodeURIComponent(slug)}`);
+  redirect(`/books/${id}`);
 }
