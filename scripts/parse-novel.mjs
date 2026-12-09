@@ -58,17 +58,19 @@ function inferNameFromText(text) {
 /**
  * 解析正文。
  *
- * 判定标题的三道关：
- *  1. 行首锚定，标题必须独占一行
- *  2. 编号必须与上一章严格连续（lastNumber + 1），挡住正文里「第三章」「第560章」这类提及
- *  3. 行尾不能是句号，真实章名极少以「。」结尾
- * 不满足的候选行记入 suspicious，供人工复核，正文照常保留。
+ * 判定规则：
+ *  1. 行首锚定，标题必须独占一行（唯一硬条件）
+ *  2. 编号一律先转成阿拉伯数字再比较、再存储（章节内数字可以是汉字）
+ *  3. 行尾是「。」的行不当作标题（真实章名几乎不会以句号结尾，正文提及则常带句号）
+ *  4. 编号不连续**不拒绝**：照常保存成章节，把序号基准重置为该章编号，
+ *     同时写入 warnings 供人工复核
+ * 被判定为非标题的候选行不会丢失，仍留在正文里。
  */
 function parse(text) {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
 
   const chapters = [];
-  const suspicious = [];
+  const warnings = [];
   const frontMatter = [];
   let buffer = [];
   let lastNumber = 0;
@@ -89,30 +91,44 @@ function parse(text) {
 
     if (chapterMatch) {
       const raw = chapterMatch[1];
-      const number = cnToInt(raw);
+      const number = cnToInt(raw);          // 汉字数字统一转阿拉伯数字
       const expected = lastNumber + 1;
       const consecutive = lastNumber === 0 || number === expected;
       const endsWithPeriod = /。\s*$/.test(line);
 
-      if (consecutive && number > 0 && !endsWithPeriod) {
+      if (number > 0 && !endsWithPeriod) {
         flush();
         started = true;
+
+        // 编号不连续：不拒绝，记录后把基准重置为当前编号
+        if (!consecutive) {
+          warnings.push({
+            kind: 'number-gap',
+            line: i + 1,
+            expected,
+            actual: number,
+            text: line.trim().slice(0, 60),
+          });
+        }
         lastNumber = number;
+
         current = {
           index: chapters.length + 1,
-          number,
-          numberRaw: raw,
+          number,                            // 阿拉伯数字
+          numberRaw: raw,                    // 原文写法，保留备查
           kind: 'chapter',
           label: `第${raw}章`,
           title: cleanTitle(chapterMatch[2]),
         };
+        if (!consecutive) current.numberGap = { expected, actual: number };
         return;
       }
 
-      suspicious.push({
+      warnings.push({
+        kind: endsWithPeriod ? 'period-ending' : 'zero-number',
         line: i + 1,
-        number,
-        expected: lastNumber === 0 ? '(首章)' : expected,
+        expected,
+        actual: number,
         text: line.trim().slice(0, 60),
       });
     }
@@ -140,7 +156,7 @@ function parse(text) {
 
   flush();
 
-  return { frontMatter: frontMatter.join('\n').trim(), chapters, suspicious };
+  return { frontMatter: frontMatter.join('\n').trim(), chapters, warnings };
 }
 
 async function main() {
@@ -155,7 +171,7 @@ async function main() {
   const { fileStem, volume } = inferFromFilename(absIn);
   const nameFromText = inferNameFromText(text);
   const name = nameFromText || fileStem;
-  const { frontMatter, chapters, suspicious } = parse(text);
+  const { frontMatter, chapters, warnings } = parse(text);
 
   const totalChars = chapters.reduce((s, c) => s + c.chars, 0);
   const payload = {
@@ -167,9 +183,10 @@ async function main() {
       sourceFile: basename(absIn),
       totalChapters: chapters.length,
       totalChars,
-      suspiciousCount: suspicious.length,
+      warningsCount: warnings.length,
       frontMatter,
     },
+    warnings,
     chapters,
   };
 
@@ -191,9 +208,14 @@ async function main() {
   if (empty.length) {
     console.log(`  示例: ${empty.slice(0, 5).map((c) => `${c.label} ${c.title}`).join(' / ')}`);
   }
-  console.log(`疑似正文误判 ${suspicious.length}`);
-  for (const s of suspicious.slice(0, 5)) {
-    console.log(`  行${s.line} 编号${s.number}(应为${s.expected}): ${s.text}`);
+  const gaps = chapters.filter((c) => c.numberGap);
+  console.log(`编号断档章节 ${gaps.length}`);
+  for (const c of gaps.slice(0, 5)) {
+    console.log(`  ${c.label} 期望 ${c.numberGap.expected}，实际 ${c.numberGap.actual}（已按新编号继续）`);
+  }
+  console.log(`其他告警     ${warnings.length - gaps.length}`);
+  for (const w of warnings.filter((w) => w.kind !== 'number-gap').slice(0, 5)) {
+    console.log(`  行${w.line} [${w.kind}] 编号${w.actual}: ${w.text}`);
   }
   console.log(`输出文件    ${outPath}`);
 }
