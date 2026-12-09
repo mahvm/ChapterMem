@@ -38,6 +38,7 @@ async function main() {
     const data = JSON.parse(raw) as NovelData;
 
     // 兼容旧版 JSON：补齐卷相关字段，删掉已废弃的 volume
+    data.novel.author ??= null;
     data.novel.totalVolumes ??= 0;
     data.novel.volumes ??= [];
     delete (data.novel as unknown as Record<string, unknown>).volume;

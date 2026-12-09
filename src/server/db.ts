@@ -9,6 +9,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
   id             TEXT PRIMARY KEY CHECK (length(id) = 16),
   name           TEXT NOT NULL,
+  author         TEXT,
   name_source    TEXT NOT NULL CHECK (name_source IN ('text', 'filename')),
   name_from_file TEXT NOT NULL,
   source_file    TEXT NOT NULL,
@@ -60,8 +61,19 @@ export function getDb(): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
 
+  // 老库补列：CREATE TABLE IF NOT EXISTS 不会修改已存在的表
+  ensureColumn(db, 'books', 'author', 'TEXT');
+
   globalThis.__chaptermemDb = db;
   return db;
+}
+
+/** 幂等补列，用于升级已存在的数据库 */
+function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  }
 }
 
 export function nowIso(): string {

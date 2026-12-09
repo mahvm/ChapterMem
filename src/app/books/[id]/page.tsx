@@ -37,6 +37,9 @@ export default async function BookPage({ params }: Props) {
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
           {book.name}
         </h1>
+        {book.author && (
+          <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{book.author} 著</p>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 dark:text-zinc-400">
           <span>{book.totalChapters} 章</span>
           <span>{formatCount(book.totalChars)}</span>

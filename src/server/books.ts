@@ -6,6 +6,7 @@ import type { ChapterKind, NovelData } from './parse/novel.ts';
 export interface BookSummary {
   id: string;
   name: string;
+  author: string | null;
   totalChapters: number;
   totalChars: number;
   totalVolumes: number;
@@ -65,7 +66,7 @@ function parseVolumes(raw: unknown): string[] {
 export const listBooks = cache(async (): Promise<BookSummary[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT id, name, total_chapters, total_chars, total_volumes, warnings_count, created_at
+      `SELECT id, name, author, total_chapters, total_chars, total_volumes, warnings_count, created_at
          FROM books
         ORDER BY created_at DESC`,
     )
@@ -74,6 +75,7 @@ export const listBooks = cache(async (): Promise<BookSummary[]> => {
   return rows.map((r) => ({
     id: String(r.id),
     name: String(r.name),
+    author: r.author === null ? null : String(r.author),
     totalChapters: Number(r.total_chapters),
     totalChars: Number(r.total_chars),
     totalVolumes: Number(r.total_volumes),
@@ -91,6 +93,7 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   return {
     id: String(r.id),
     name: String(r.name),
+    author: r.author === null ? null : String(r.author),
     nameSource: String(r.name_source) as 'text' | 'filename',
     nameFromFile: String(r.name_from_file),
     sourceFile: String(r.source_file),
@@ -159,10 +162,10 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertBook = db.prepare(
     `INSERT INTO books
-       (id, name, name_source, name_from_file, source_file,
+       (id, name, author, name_source, name_from_file, source_file,
         total_chapters, total_chars, total_volumes, volumes_json,
         warnings_count, warnings_json, front_matter, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   const insertChapter = db.prepare(
@@ -176,6 +179,7 @@ export async function saveBook(data: NovelData): Promise<string> {
     insertBook.run(
       id,
       data.novel.name,
+      data.novel.author ?? null,
       data.novel.nameSource,
       data.novel.nameFromFile,
       data.novel.sourceFile,

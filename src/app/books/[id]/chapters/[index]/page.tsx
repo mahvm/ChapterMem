@@ -53,6 +53,11 @@ export default async function ChapterPage({ params }: Props) {
           <p className="toc-collapsible mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
             {book.name}
           </p>
+          {book.author && (
+            <p className="toc-collapsible mt-1 truncate text-xs text-zinc-400 dark:text-zinc-500">
+              {book.author}
+            </p>
+          )}
           <p className="toc-collapsible mt-1 text-xs text-zinc-400 dark:text-zinc-500">
             {total} 章
           </p>

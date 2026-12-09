@@ -50,6 +50,11 @@ export default async function Home() {
                   <span className="line-clamp-2 text-base font-medium text-zinc-900 dark:text-zinc-100">
                     {book.name}
                   </span>
+                  {book.author && (
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      {book.author}
+                    </span>
+                  )}
                   <span className="text-xs text-zinc-500 dark:text-zinc-400">
                     {book.totalChapters} 章 · {formatCount(book.totalChars)}
                     {book.totalVolumes > 0 && ` · ${book.totalVolumes} 卷`}

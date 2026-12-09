@@ -38,6 +38,7 @@ export interface Warning {
 
 export interface NovelMeta {
   name: string;
+  author: string | null;
   nameSource: 'text' | 'filename';
   nameFromFile: string;
   totalVolumes: number;
@@ -61,11 +62,35 @@ function cleanTitle(s: string): string {
   return s.replace(/^[：:、·・.,，\-—_]+/, '').trim();
 }
 
-/** 从文件名推断备用书名，如「异能末世1」-> 「异能末世」 */
-export function inferFromFilename(fileName: string): string {
+/**
+ * 从文件名推断书名与作者：
+ *   「《完美世界》辰东.txt」 -> 书名「完美世界」、作者「辰东」
+ *   「异能末世1.txt」        -> 书名「异能末世」、作者 null
+ */
+export function inferFromFilename(fileName: string): {
+  rawStem: string;
+  titleFromFile: string;
+  authorFromFile: string | null;
+} {
   const stem = fileName.replace(/\.[^.]+$/, '').trim();
+
+  const bracketed = stem.match(/^《(.+?)》\s*(.*)$/);
+  if (bracketed) {
+    const title = bracketed[1].trim();
+    const author = bracketed[2].replace(/[（(].*?[)）]/g, '').trim();
+    return {
+      rawStem: stem,
+      titleFromFile: title || stem,
+      authorFromFile: author || null,
+    };
+  }
+
   const m = stem.match(/^(.*?)[\s_-]*(\d+)?$/);
-  return (m?.[1] || stem).trim() || stem;
+  return {
+    rawStem: stem,
+    titleFromFile: (m?.[1] || stem).trim() || stem,
+    authorFromFile: null,
+  };
 }
 
 /**
@@ -87,6 +112,16 @@ function inferNameFromText(text: string): string | null {
 
     if (CHAPTER_RE.test(t) || EXTRA_RE.test(t) || VOLUME_RE.test(t)) return null;
     return t;
+  }
+  return null;
+}
+
+/** 从正文前若干行找「作者：xxx」 */
+function inferAuthorFromText(text: string): string | null {
+  const head = text.split(/\r?\n/).slice(0, 40);
+  for (const line of head) {
+    const m = line.replace(/^\uFEFF/, '').trim().match(/^作\s*者\s*[:：]\s*(.{1,30})$/);
+    if (m) return m[1].trim() || null;
   }
   return null;
 }
@@ -220,15 +255,17 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
 
   flush();
 
-  const fileStem = inferFromFilename(sourceFileName);
+  const { rawStem, titleFromFile, authorFromFile } = inferFromFilename(sourceFileName);
   const nameFromText = inferNameFromText(text);
+  const authorFromText = inferAuthorFromText(text);
   const totalChars = chapters.reduce((sum, c) => sum + c.chars, 0);
 
   return {
     novel: {
-      name: nameFromText || fileStem,
+      name: nameFromText || titleFromFile || rawStem,
+      author: authorFromText || authorFromFile,
       nameSource: nameFromText ? 'text' : 'filename',
-      nameFromFile: fileStem,
+      nameFromFile: titleFromFile || rawStem,
       totalVolumes: volumes.length,
       volumes,
       sourceFile: sourceFileName,
