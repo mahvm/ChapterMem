@@ -35,12 +35,14 @@ export function ChapterEditForm({
   kind,
   number,
   title,
+  body,
 }: {
   bookId: string;
   idx: number;
   kind: ChapterKind;
   number: number | null;
   title: string;
+  body: string;
 }) {
   const [state, action] = useActionState<ChapterEditState, FormData>(saveChapter, null);
   const [kindValue, setKindValue] = useState<ChapterKind>(kind);
@@ -99,6 +101,22 @@ export function ChapterEditForm({
           章名
         </label>
         <input id="chapter-title" name="title" defaultValue={title} className={inputClass} />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="chapter-body" className="text-xs text-zinc-500 dark:text-zinc-400">
+          正文
+        </label>
+        <textarea
+          id="chapter-body"
+          name="body"
+          defaultValue={body}
+          rows={16}
+          className={`${inputClass} resize-y leading-7`}
+        />
+        <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+          段落之间用换行分隔。保存后按去掉空白字符数重新计算字数。
+        </p>
       </div>
 
       <div className="flex items-center gap-4">

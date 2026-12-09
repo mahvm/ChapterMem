@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
+import { addChapter } from '@/server/chapter-actions';
 import { chapterLabel } from '@/server/parse/novel';
 
 export const instant = false;
@@ -56,6 +57,15 @@ export default async function BookPage({ params }: Props) {
           >
             解析详情
           </Link>
+          <form action={addChapter}>
+            <input type="hidden" name="bookId" value={id} />
+            <button
+              type="submit"
+              className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            >
+              + 新建章节
+            </button>
+          </form>
         </div>
       </header>
 

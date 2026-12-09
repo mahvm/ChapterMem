@@ -107,18 +107,64 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
-/** 更新单章：类型、编号与章名（显示标签由 kind + number 派生） */
+/** 更新单章：类型、编号、章名与正文 */
 export async function updateChapter(
   bookId: string,
   idx: number,
-  fields: { kind: ChapterKind; number: number | null; title: string },
+  fields: { kind: ChapterKind; number: number | null; title: string; body: string },
 ): Promise<void> {
-  getDb()
-    .prepare(
-      `UPDATE chapters SET kind = ?, number = ?, title = ?
+  const db = getDb();
+  const chars = fields.body.replace(/\s/g, '').length;
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      `UPDATE chapters SET kind = ?, number = ?, title = ?, body = ?, chars = ?
         WHERE book_id = ? AND idx = ?`,
-    )
-    .run(fields.kind, fields.number, fields.title, bookId, idx);
+    ).run(fields.kind, fields.number, fields.title, fields.body, chars, bookId, idx);
+
+    db.prepare(
+      `UPDATE books
+          SET total_chars = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+              updated_at  = ?
+        WHERE id = ?`,
+    ).run(bookId, nowIso(), bookId);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/** 在末尾新建一章，返回新的 idx */
+export async function createChapter(bookId: string): Promise<number> {
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    const row = db
+      .prepare('SELECT COALESCE(MAX(idx), 0) AS maxIdx FROM chapters WHERE book_id = ?')
+      .get(bookId) as { maxIdx: number } | undefined;
+    const idx = Number(row?.maxIdx ?? 0) + 1;
+
+    db.prepare(
+      `INSERT INTO chapters (book_id, idx, volume_idx, number, kind, title, body, chars)
+       VALUES (?, ?, NULL, NULL, 'chapter', '', '', 0)`,
+    ).run(bookId, idx);
+
+    db.prepare(
+      `UPDATE books
+          SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
+              updated_at     = ?
+        WHERE id = ?`,
+    ).run(bookId, nowIso(), bookId);
+
+    db.exec('COMMIT');
+    return idx;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 /** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */

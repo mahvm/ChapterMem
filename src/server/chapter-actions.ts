@@ -2,7 +2,13 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { deleteChapter, getChapter, moveChapter, updateChapter } from './books.ts';
+import {
+  createChapter,
+  deleteChapter,
+  getChapter,
+  moveChapter,
+  updateChapter,
+} from './books.ts';
 import type { ChapterKind } from './parse/novel.ts';
 
 const KINDS: ChapterKind[] = ['chapter', '番外', '序章', '楔子', '尾声'];
@@ -24,10 +30,12 @@ export async function saveChapter(
   const title = String(formData.get('title') ?? '').trim();
   const numberRaw = String(formData.get('number') ?? '').trim();
   const kindRaw = String(formData.get('kind') ?? '').trim();
+  const body = String(formData.get('body') ?? '');
 
   if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
   if (title.length > 120) return { error: '章名超过 120 字' };
   if (!KINDS.includes(kindRaw as ChapterKind)) return { error: '章节类型不合法' };
+  if (body.length > 200_000) return { error: '正文超过 20 万字符' };
 
   let number: number | null = null;
   if (numberRaw !== '') {
@@ -41,12 +49,28 @@ export async function saveChapter(
   const existing = await getChapter(bookId, idx);
   if (!existing) return { error: '章节不存在' };
 
-  await updateChapter(bookId, idx, { kind: kindRaw as ChapterKind, number, title });
+  await updateChapter(bookId, idx, {
+    kind: kindRaw as ChapterKind,
+    number,
+    title,
+    body,
+  });
 
   revalidateBook(bookId);
   revalidatePath(`/books/${bookId}/chapters/${idx}`);
 
   return { ok: true };
+}
+
+/** 在书末尾新建一章，并跳到它的编辑页 */
+export async function addChapter(formData: FormData): Promise<void> {
+  const bookId = String(formData.get('bookId') ?? '').trim();
+  if (!bookId) return;
+
+  const idx = await createChapter(bookId);
+
+  revalidateBook(bookId);
+  redirect(`/books/${bookId}/chapters/${idx}/edit`);
 }
 
 export async function removeChapter(formData: FormData): Promise<void> {

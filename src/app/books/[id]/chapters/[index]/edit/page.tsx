@@ -72,6 +72,7 @@ export default async function ChapterEditPage({ params }: Props) {
         number={chapter.number}
         title={chapter.title}
         kind={chapter.kind}
+        body={chapter.body}
       />
 
       <section className="mt-10 border-t border-zinc-200 pt-6 dark:border-zinc-800">
