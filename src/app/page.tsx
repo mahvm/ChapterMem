@@ -1,6 +1,9 @@
 import Link from 'next/link';
 import { formatCount, getNovelData } from '@/server/novels';
 
+// 数据在请求时读取，允许路由阻塞渲染（Next 16 cacheComponents 的退出开关）
+export const instant = false;
+
 export default async function Home() {
   const data = await getNovelData();
 

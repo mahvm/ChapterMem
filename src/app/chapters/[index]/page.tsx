@@ -3,6 +3,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { formatCount, getChapter, getNovelData } from '@/server/novels';
 
+// 章节内容在请求时读取，允许该路由阻塞渲染
+export const instant = false;
+
 type Props = { params: Promise<{ index: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
