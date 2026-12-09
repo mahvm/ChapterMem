@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, getBookWarnings } from '@/server/books';
+import { BookEditForm } from './BookEditForm';
 
 export const instant = false;
 
@@ -69,6 +70,17 @@ export default async function BookInfoPage({ params }: Props) {
           <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{book.author} 著</p>
         )}
       </header>
+
+      <section className="mb-10">
+        <details className="rounded-lg border border-zinc-200 dark:border-zinc-800">
+          <summary className="cursor-pointer select-none px-4 py-3 text-sm text-zinc-600 dark:text-zinc-300">
+            编辑书籍信息
+          </summary>
+          <div className="border-t border-zinc-200 p-4 dark:border-zinc-800">
+            <BookEditForm id={id} name={book.name} author={book.author} volumes={book.volumes} />
+          </div>
+        </details>
+      </section>
 
       <section className="mb-10">
         <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">基本信息</h2>

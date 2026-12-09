@@ -108,6 +108,27 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
+/** 手工修正书籍信息 */
+export async function updateBookMeta(
+  id: string,
+  fields: { name: string; author: string | null; volumes: string[] },
+): Promise<void> {
+  getDb()
+    .prepare(
+      `UPDATE books
+          SET name = ?, author = ?, total_volumes = ?, volumes_json = ?, updated_at = ?
+        WHERE id = ?`,
+    )
+    .run(
+      fields.name,
+      fields.author,
+      fields.volumes.length,
+      fields.volumes.length > 0 ? JSON.stringify(fields.volumes) : null,
+      nowIso(),
+      id,
+    );
+}
+
 /** 解析告警明细，详情页用 */
 export async function getBookWarnings(id: string): Promise<Warning[]> {
   const r = getDb().prepare('SELECT warnings_json FROM books WHERE id = ?').get(id) as
