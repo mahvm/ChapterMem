@@ -30,7 +30,8 @@ yarn-error.log*
 
 # env files
 .env
-.env*.local
+.env.*
+!.env.example
 
 # vercel
 .vercel
@@ -38,3 +39,16 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local data — never commit runtime data or databases
+/data/
+/uploads/
+/storage/
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# editor — whole directory, regardless of contents
+.vscode/
