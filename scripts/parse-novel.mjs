@@ -73,7 +73,7 @@ function parse(text) {
   const warnings = [];
   const frontMatter = [];
   let buffer = [];
-  let lastNumber = 0;
+  let expectedNumber = null;  // 期望的下一个编号；被排除的号码会顺延消耗
   let started = false;
   let current = null;
 
@@ -92,8 +92,8 @@ function parse(text) {
     if (chapterMatch) {
       const raw = chapterMatch[1];
       const number = cnToInt(raw);          // 汉字数字统一转阿拉伯数字
-      const expected = lastNumber + 1;
-      const consecutive = lastNumber === 0 || number === expected;
+      const expected = expectedNumber;
+      const consecutive = expected === null || number === expected;
       const endsWithPeriod = /。\s*$/.test(line);
 
       if (number > 0 && !endsWithPeriod) {
@@ -110,7 +110,7 @@ function parse(text) {
             text: line.trim().slice(0, 60),
           });
         }
-        lastNumber = number;
+        expectedNumber = number + 1;
 
         current = {
           index: chapters.length + 1,
@@ -124,11 +124,15 @@ function parse(text) {
         return;
       }
 
+      // 该编号已被排除；若它正好是期望值，就把期望顺延，避免后续误报断档
+      if (expectedNumber !== null && number === expectedNumber) expectedNumber = number + 1;
+
       warnings.push({
         kind: endsWithPeriod ? 'period-ending' : 'zero-number',
         line: i + 1,
         expected,
         actual: number,
+        candidateTitle: cleanTitle(chapterMatch[2]),
         text: line.trim().slice(0, 60),
       });
     }
@@ -209,13 +213,25 @@ async function main() {
     console.log(`  示例: ${empty.slice(0, 5).map((c) => `${c.label} ${c.title}`).join(' / ')}`);
   }
   const gaps = chapters.filter((c) => c.numberGap);
+  const periodRejected = warnings.filter((w) => w.kind === 'period-ending');
+  const zeroRejected = warnings.filter((w) => w.kind === 'zero-number');
+
   console.log(`编号断档章节 ${gaps.length}`);
   for (const c of gaps.slice(0, 5)) {
     console.log(`  ${c.label} 期望 ${c.numberGap.expected}，实际 ${c.numberGap.actual}（已按新编号继续）`);
   }
-  console.log(`其他告警     ${warnings.length - gaps.length}`);
-  for (const w of warnings.filter((w) => w.kind !== 'number-gap').slice(0, 5)) {
-    console.log(`  行${w.line} [${w.kind}] 编号${w.actual}: ${w.text}`);
+
+  console.log(`被句号挡下   ${periodRejected.length}`);
+  for (const w of periodRejected.slice(0, 5)) {
+    console.log(`  行${w.line} 编号${w.actual}「${w.candidateTitle}」: ${w.text}`);
+  }
+  if (periodRejected.length > 5) console.log(`  …… 其余 ${periodRejected.length - 5} 条见 JSON 的 warnings`);
+
+  if (zeroRejected.length) {
+    console.log(`编号为零挡下 ${zeroRejected.length}`);
+    for (const w of zeroRejected.slice(0, 5)) {
+      console.log(`  行${w.line}: ${w.text}`);
+    }
   }
   console.log(`输出文件    ${outPath}`);
 }
