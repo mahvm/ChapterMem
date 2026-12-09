@@ -1,8 +1,10 @@
 # ChapterMem
 
-> 一句话说明这个项目是做什么的。<!-- TODO: 功能定了再填 -->
+**English** | [简体中文](./README.zh-CN.md)
 
-<!-- TODO: 截图 / live demo 链接 / 快速开始，等网站建好后补充 -->
+> One-line description of what this project does. <!-- TODO: 功能定了再填 -->
+
+<!-- TODO: screenshot / live demo / quick start, once the site exists -->
 
 ## License
 
@@ -40,31 +42,6 @@ If you need to do something the license doesn't permit, ask first. In most
 cases a friendly conversation is cheaper than being wrong about licensing.
 
 Contact: `astrolabe-code@foxmail.com`, or open an issue in this repository.
-
----
-
-## 中文说明
-
-**源码公开，但不是开源项目。**
-
-本项目采用 [Elastic License 2.0](./LICENSE)，请不要再称它为"开源软件"。
-
-**可以做的事**
-
-- 阅读、学习源码
-- 自己使用，或在公司内部使用（不上公网、不对外提供服务）
-- 按自己的需要修改
-
-**不可以做的事**
-
-- 把本项目或修改版部署成网站、以任何形式对外提供访问并借此获利——包括收费、挂广告、作为付费服务的组成部分
-- 删除或遮挡版权与许可证声明
-
-**想商用怎么办**
-
-先来问。能谈就谈，谈不拢也至少不会产生误会。联系方式见上方。
-
----
 
 ## Contributing
 
