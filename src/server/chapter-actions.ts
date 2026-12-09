@@ -3,6 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { deleteChapter, getChapter, moveChapter, updateChapter } from './books.ts';
+import type { ChapterKind } from './parse/novel.ts';
+
+const KINDS: ChapterKind[] = ['chapter', '番外', '序章', '楔子', '尾声'];
 
 export type ChapterEditState = { error?: string; ok?: boolean } | null;
 
@@ -20,9 +23,11 @@ export async function saveChapter(
   const idx = Number(formData.get('idx'));
   const title = String(formData.get('title') ?? '').trim();
   const numberRaw = String(formData.get('number') ?? '').trim();
+  const kindRaw = String(formData.get('kind') ?? '').trim();
 
   if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
   if (title.length > 120) return { error: '章名超过 120 字' };
+  if (!KINDS.includes(kindRaw as ChapterKind)) return { error: '章节类型不合法' };
 
   let number: number | null = null;
   if (numberRaw !== '') {
@@ -36,7 +41,7 @@ export async function saveChapter(
   const existing = await getChapter(bookId, idx);
   if (!existing) return { error: '章节不存在' };
 
-  await updateChapter(bookId, idx, { number, title });
+  await updateChapter(bookId, idx, { kind: kindRaw as ChapterKind, number, title });
 
   revalidateBook(bookId);
   revalidatePath(`/books/${bookId}/chapters/${idx}`);

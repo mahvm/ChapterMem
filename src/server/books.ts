@@ -107,18 +107,18 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
-/** 更新单章：编号与章名（显示标签由编号派生） */
+/** 更新单章：类型、编号与章名（显示标签由 kind + number 派生） */
 export async function updateChapter(
   bookId: string,
   idx: number,
-  fields: { number: number | null; title: string },
+  fields: { kind: ChapterKind; number: number | null; title: string },
 ): Promise<void> {
   getDb()
     .prepare(
-      `UPDATE chapters SET number = ?, title = ?
+      `UPDATE chapters SET kind = ?, number = ?, title = ?
         WHERE book_id = ? AND idx = ?`,
     )
-    .run(fields.number, fields.title, bookId, idx);
+    .run(fields.kind, fields.number, fields.title, bookId, idx);
 }
 
 /** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */
