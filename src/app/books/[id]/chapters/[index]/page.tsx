@@ -117,7 +117,7 @@ export default async function ChapterPage({ params }: Props) {
             </p>
             <Link
               href={`${base}/chapters/${current}/edit`}
-              className="shrink-0 text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
+              className="shrink-0 rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
             >
               编辑本章
             </Link>
