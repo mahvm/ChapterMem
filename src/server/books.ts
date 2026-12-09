@@ -137,15 +137,37 @@ export async function updateChapter(
   }
 }
 
-/** 在末尾新建一章，返回新的 idx */
-export async function createChapter(bookId: string): Promise<number> {
+/**
+ * 新建一章，返回新的 idx。
+ * 指定 targetIdx 时插入到该位置：>= targetIdx 的章节整体后移一位；
+ * 不指定则追加到末尾。
+ */
+export async function createChapter(
+  bookId: string,
+  targetIdx?: number | null,
+): Promise<number> {
   const db = getDb();
   db.exec('BEGIN');
   try {
-    const row = db
-      .prepare('SELECT COALESCE(MAX(idx), 0) AS maxIdx FROM chapters WHERE book_id = ?')
-      .get(bookId) as { maxIdx: number } | undefined;
-    const idx = Number(row?.maxIdx ?? 0) + 1;
+    let idx: number;
+
+    if (targetIdx && Number.isInteger(targetIdx) && targetIdx > 0) {
+      idx = targetIdx;
+      // 先挪到负数区，避开 UNIQUE(book_id, idx) 的瞬时冲突
+      db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx >= ?').run(
+        bookId,
+        idx,
+      );
+      db.prepare('UPDATE chapters SET idx = -idx + 1 WHERE book_id = ? AND idx <= ?').run(
+        bookId,
+        -idx,
+      );
+    } else {
+      const row = db
+        .prepare('SELECT COALESCE(MAX(idx), 0) AS maxIdx FROM chapters WHERE book_id = ?')
+        .get(bookId) as { maxIdx: number } | undefined;
+      idx = Number(row?.maxIdx ?? 0) + 1;
+    }
 
     db.prepare(
       `INSERT INTO chapters (book_id, idx, volume_idx, number, kind, title, body, chars)
@@ -197,13 +219,24 @@ export async function moveChapter(
   idx: number,
   dir: -1 | 1,
 ): Promise<number> {
-  const target = idx + dir;
   const db = getDb();
 
-  const exists = db
-    .prepare('SELECT 1 FROM chapters WHERE book_id = ? AND idx = ?')
-    .get(bookId, target);
-  if (!exists) return idx;
+  // 取相邻的「已存在」章节，容忍 idx 存在空洞
+  const neighbour =
+    dir === -1
+      ? db
+          .prepare(
+            'SELECT idx FROM chapters WHERE book_id = ? AND idx < ? ORDER BY idx DESC LIMIT 1',
+          )
+          .get(bookId, idx)
+      : db
+          .prepare(
+            'SELECT idx FROM chapters WHERE book_id = ? AND idx > ? ORDER BY idx ASC LIMIT 1',
+          )
+          .get(bookId, idx);
+
+  if (!neighbour) return idx;
+  const target = Number((neighbour as { idx: number }).idx);
 
   // UNIQUE(book_id, idx) 不允许直接互换，先挪到一个临时负数位置
   db.exec('BEGIN');

@@ -62,12 +62,21 @@ export async function saveChapter(
   return { ok: true };
 }
 
-/** 在书末尾新建一章，并跳到它的编辑页 */
+/** 新建一章（可指定位置），并跳到它的编辑页 */
 export async function addChapter(formData: FormData): Promise<void> {
   const bookId = String(formData.get('bookId') ?? '').trim();
   if (!bookId) return;
 
-  const idx = await createChapter(bookId);
+  const idxRaw = String(formData.get('idx') ?? '').trim();
+  let target: number | null = null;
+
+  if (idxRaw !== '') {
+    const parsed = Number(idxRaw);
+    // 位置必须是正整数；非法输入回退到末尾插入
+    if (Number.isInteger(parsed) && parsed > 0) target = parsed;
+  }
+
+  const idx = await createChapter(bookId, target);
 
   revalidateBook(bookId);
   redirect(`/books/${bookId}/chapters/${idx}/edit`);
