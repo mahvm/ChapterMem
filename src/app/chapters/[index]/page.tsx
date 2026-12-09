@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { formatCount, getChapter, getNovelData } from '@/server/novels';
+import { ChapterTocScroller } from './ChapterTocScroller';
 
 // 章节内容在请求时读取，允许该路由阻塞渲染
 export const instant = false;
@@ -25,65 +26,105 @@ export default async function ChapterPage({ params }: Props) {
   if (!chapter || !data) notFound();
 
   const paragraphs = chapter.body.split('\n').filter((line) => line.trim() !== '');
-  const total = data.chapters.length;
+  const { chapters } = data;
+  const total = chapters.length;
   const prev = current > 1 ? current - 1 : null;
   const next = current < total ? current + 1 : null;
 
   return (
-    <div className="mx-auto w-full max-w-3xl flex-1 px-5 py-8 sm:px-8 sm:py-12">
-      <nav className="mb-8 flex items-center justify-between text-sm">
-        <Link
-          href="/"
-          className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-        >
-          ← {data.novel.name}
-        </Link>
-        <span className="tabular-nums text-zinc-400 dark:text-zinc-500">
-          {current} / {total}
-        </span>
-      </nav>
-
-      <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl dark:text-zinc-50">
-          <span className="mr-2 text-zinc-400 dark:text-zinc-500">{chapter.label}</span>
-          {chapter.title}
-        </h1>
-        <p className="mt-3 text-xs text-zinc-400 dark:text-zinc-500">
-          {formatCount(chapter.chars)}
-          {chapter.kind === 'extra' && <span className="ml-3 text-amber-600">番外</span>}
-        </p>
-      </header>
-
-      <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">
-        {paragraphs.map((paragraph, i) => (
-          <p key={i} className="mb-4 indent-8">
-            {paragraph}
+    <div className="mx-auto flex w-full max-w-6xl flex-1">
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
+        <div className="border-b border-zinc-200 px-4 py-5 dark:border-zinc-800">
+          <Link
+            href="/"
+            className="text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            ← 返回目录
+          </Link>
+          <p className="mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            {data.novel.name}
           </p>
-        ))}
-      </article>
+          <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">{total} 章</p>
+        </div>
 
-      <nav className="mt-12 flex items-center justify-between gap-4 border-t border-zinc-200 pt-6 text-sm dark:border-zinc-800">
-        {prev ? (
+        <nav data-toc-scroll className="flex-1 overflow-y-auto px-2 py-3 text-sm">
+          <ul>
+            {chapters.map((item) => {
+              const active = item.index === current;
+              return (
+                <li key={item.index} id={`toc-${item.index}`}>
+                  <Link
+                    href={`/chapters/${item.index}`}
+                    aria-current={active ? 'page' : undefined}
+                    className="toc-link"
+                  >
+                    <span className="toc-num">{item.label}</span>
+                    <span className="toc-name">{item.title || '（无题）'}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <ChapterTocScroller activeId={`toc-${current}`} />
+      </aside>
+
+      <main className="min-w-0 flex-1 px-5 py-8 sm:px-8 sm:py-12">
+        <nav className="mb-8 flex items-center justify-between text-sm lg:hidden">
           <Link
-            href={`/chapters/${prev}`}
-            className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            href="/"
+            className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            ← 上一章
+            ← {data.novel.name}
           </Link>
-        ) : (
-          <span />
-        )}
-        {next ? (
-          <Link
-            href={`/chapters/${next}`}
-            className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-          >
-            下一章 →
-          </Link>
-        ) : (
-          <span />
-        )}
-      </nav>
+          <span className="tabular-nums text-zinc-400 dark:text-zinc-500">
+            {current} / {total}
+          </span>
+        </nav>
+
+        <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl dark:text-zinc-50">
+            <span className="mr-2 text-zinc-400 dark:text-zinc-500">{chapter.label}</span>
+            {chapter.title}
+          </h1>
+          <p className="mt-3 text-xs text-zinc-400 dark:text-zinc-500">
+            {formatCount(chapter.chars)}
+            {chapter.kind === 'extra' && <span className="ml-3 text-amber-600">番外</span>}
+          </p>
+        </header>
+
+        <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">
+          {paragraphs.map((paragraph, i) => (
+            <p key={i} className="mb-4 indent-8">
+              {paragraph}
+            </p>
+          ))}
+        </article>
+
+        <nav className="mt-12 flex items-center justify-between gap-4 border-t border-zinc-200 pt-6 text-sm dark:border-zinc-800">
+          {prev ? (
+            <Link
+              href={`/chapters/${prev}`}
+              className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            >
+              ← 上一章
+            </Link>
+          ) : (
+            <span />
+          )}
+          {next ? (
+            <Link
+              href={`/chapters/${next}`}
+              className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            >
+              下一章 →
+            </Link>
+          ) : (
+            <span />
+          )}
+        </nav>
+      </main>
     </div>
   );
 }
