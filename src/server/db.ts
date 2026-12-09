@@ -66,7 +66,7 @@ function migrateChaptersTable(db: DatabaseSync): void {
   if (!columns.some((c) => c.name === 'label')) return;
 
   db.exec('PRAGMA foreign_keys = OFF');
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     db.exec('ALTER TABLE chapters RENAME TO chapters_old');
     db.exec(CHAPTERS_TABLE);
@@ -118,6 +118,24 @@ export function getDb(): DatabaseSync {
 
   globalThis.__chaptermemDb = db;
   return db;
+}
+
+/**
+ * 统一的事务包装：BEGIN IMMEDIATE 一开始就拿到写锁。
+ * 用默认的 BEGIN（deferred）时，事务先读后写会在升级锁的一刻可能拿到 SQLITE_BUSY，
+ * 而 IMMEDIATE 在事务开始就排队，多进程（服务 + 命令行脚本）写入时更稳。
+ * 注意：不支持嵌套，函数内部不要再调用它。
+ */
+export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function nowIso(): string {

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
-import { getDb, nowIso } from './db.ts';
+import { getDb, nowIso, withTransaction } from './db.ts';
 import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
 
 export interface BookSummary {
@@ -116,8 +116,7 @@ export async function updateChapter(
   const db = getDb();
   const chars = fields.body.replace(/\s/g, '').length;
 
-  db.exec('BEGIN');
-  try {
+  withTransaction(db, () => {
     db.prepare(
       `UPDATE chapters SET kind = ?, number = ?, title = ?, body = ?, chars = ?
         WHERE book_id = ? AND idx = ?`,
@@ -129,12 +128,7 @@ export async function updateChapter(
               updated_at  = ?
         WHERE id = ?`,
     ).run(bookId, nowIso(), bookId);
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /**
@@ -147,8 +141,8 @@ export async function createChapter(
   targetIdx?: number | null,
 ): Promise<number> {
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+
+  return withTransaction(db, () => {
     let idx: number;
 
     if (targetIdx && Number.isInteger(targetIdx) && targetIdx > 0) {
@@ -181,23 +175,25 @@ export async function createChapter(
         WHERE id = ?`,
     ).run(bookId, nowIso(), bookId);
 
-    db.exec('COMMIT');
     return idx;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */
 export async function deleteChapter(bookId: string, idx: number): Promise<void> {
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+  withTransaction(db, () => {
     db.prepare('DELETE FROM chapters WHERE book_id = ? AND idx = ?').run(bookId, idx);
-    db.prepare('UPDATE chapters SET idx = idx - 1 WHERE book_id = ? AND idx > ?').run(
+
+    // 后续章节前移：直接 idx-1 会与尚未移动的相邻行撞唯一约束，
+    // 先整体挪到负数区再翻回来。
+    db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx > ?').run(
       bookId,
       idx,
+    );
+    db.prepare('UPDATE chapters SET idx = -idx - 1 WHERE book_id = ? AND idx <= ?').run(
+      bookId,
+      -idx - 1,
     );
     db.prepare(
       `UPDATE books
@@ -206,11 +202,7 @@ export async function deleteChapter(bookId: string, idx: number): Promise<void> 
               updated_at     = ?
         WHERE id = ?`,
     ).run(bookId, bookId, nowIso(), bookId);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /** 与相邻章节交换位置，dir = -1 上移，1 下移；返回新的 idx */
@@ -239,8 +231,7 @@ export async function moveChapter(
   const target = Number((neighbour as { idx: number }).idx);
 
   // UNIQUE(book_id, idx) 不允许直接互换，先挪到一个临时负数位置
-  db.exec('BEGIN');
-  try {
+  withTransaction(db, () => {
     db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
       -idx,
       bookId,
@@ -256,12 +247,9 @@ export async function moveChapter(
       bookId,
       -idx,
     );
-    db.exec('COMMIT');
-    return target;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
+
+  return target;
 }
 
 /** 手工修正书籍信息 */
@@ -363,8 +351,7 @@ export async function saveBook(data: NovelData): Promise<string> {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
-  db.exec('BEGIN');
-  try {
+  withTransaction(db, () => {
     insertBook.run(
       id,
       data.novel.name,
@@ -396,12 +383,7 @@ export async function saveBook(data: NovelData): Promise<string> {
         c.numberGap?.expected ?? null,
       );
     }
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 
   return id;
 }
