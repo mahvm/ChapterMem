@@ -108,12 +108,20 @@ export default async function ChapterPage({ params }: Props) {
             <span className="mr-2 text-zinc-400 dark:text-zinc-500">{chapter.label}</span>
             {chapter.title}
           </h1>
-          <p className="mt-3 text-xs text-zinc-400 dark:text-zinc-500">
-            {chapter.volumeIdx !== null && book.volumes[chapter.volumeIdx - 1] && (
-              <span className="mr-3">{book.volumes[chapter.volumeIdx - 1]}</span>
-            )}
-            {formatCount(chapter.chars)}
-          </p>
+          <div className="mt-3 flex items-center justify-between gap-4 text-xs text-zinc-400 dark:text-zinc-500">
+            <p>
+              {chapter.volumeIdx !== null && book.volumes[chapter.volumeIdx - 1] && (
+                <span className="mr-3">{book.volumes[chapter.volumeIdx - 1]}</span>
+              )}
+              {formatCount(chapter.chars)}
+            </p>
+            <Link
+              href={`${base}/chapters/${current}/edit`}
+              className="shrink-0 text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
+            >
+              编辑本章
+            </Link>
+          </div>
         </header>
 
         <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">

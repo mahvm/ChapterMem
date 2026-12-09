@@ -108,6 +108,84 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
+/** 更新单章：标签、编号、章名 */
+export async function updateChapter(
+  bookId: string,
+  idx: number,
+  fields: { label: string; number: number | null; title: string },
+): Promise<void> {
+  getDb()
+    .prepare(
+      `UPDATE chapters SET label = ?, number = ?, title = ?
+        WHERE book_id = ? AND idx = ?`,
+    )
+    .run(fields.label, fields.number, fields.title, bookId, idx);
+}
+
+/** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */
+export async function deleteChapter(bookId: string, idx: number): Promise<void> {
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM chapters WHERE book_id = ? AND idx = ?').run(bookId, idx);
+    db.prepare('UPDATE chapters SET idx = idx - 1 WHERE book_id = ? AND idx > ?').run(
+      bookId,
+      idx,
+    );
+    db.prepare(
+      `UPDATE books
+          SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
+              total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+              updated_at     = ?
+        WHERE id = ?`,
+    ).run(bookId, bookId, nowIso(), bookId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/** 与相邻章节交换位置，dir = -1 上移，1 下移；返回新的 idx */
+export async function moveChapter(
+  bookId: string,
+  idx: number,
+  dir: -1 | 1,
+): Promise<number> {
+  const target = idx + dir;
+  const db = getDb();
+
+  const exists = db
+    .prepare('SELECT 1 FROM chapters WHERE book_id = ? AND idx = ?')
+    .get(bookId, target);
+  if (!exists) return idx;
+
+  // UNIQUE(book_id, idx) 不允许直接互换，先挪到一个临时负数位置
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
+      -idx,
+      bookId,
+      idx,
+    );
+    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
+      idx,
+      bookId,
+      target,
+    );
+    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
+      target,
+      bookId,
+      -idx,
+    );
+    db.exec('COMMIT');
+    return target;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 /** 手工修正书籍信息 */
 export async function updateBookMeta(
   id: string,
