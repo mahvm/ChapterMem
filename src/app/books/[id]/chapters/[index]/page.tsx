@@ -108,7 +108,6 @@ export default async function ChapterPage({ params }: Props) {
               <span className="mr-3">{book.volumes[chapter.volumeIdx - 1]}</span>
             )}
             {formatCount(chapter.chars)}
-            {chapter.kind === 'extra' && <span className="ml-3 text-amber-600">番外</span>}
           </p>
         </header>
 

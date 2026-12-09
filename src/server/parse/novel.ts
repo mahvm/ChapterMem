@@ -8,6 +8,8 @@ const CHAPTER_RE = new RegExp(`^第\\s*(${NUM}+)\\s*章\\s*(.*)$`);
 const VOLUME_RE = new RegExp(`^第\\s*(${NUM}+)\\s*卷\\s*(.*)$`);
 // 番外 / 序章 / 楔子 / 尾声，没有「章」字。
 const EXTRA_RE = /^(番外|序章|楔子|尾声)([0-9]*)\s*(.*)$/;
+// 书名位置常见的占位/噪音行
+const NOISE_LINE_RE = /^(正文|目录|简介|内容简介|作品简介|作品相关|声明|下载|TXT)[:：]?$/;
 
 export type ChapterKind = 'chapter' | 'extra';
 
@@ -75,6 +77,14 @@ function inferNameFromText(text: string): string | null {
   for (const line of text.split(/\r?\n/)) {
     const t = line.replace(/^\uFEFF/, '').trim();
     if (!t) continue;
+
+    // 纯符号的分隔线（如 -------------）不算书名
+    if (!/\p{L}/u.test(t)) continue;
+    // 常见的非书名占位行
+    if (NOISE_LINE_RE.test(t)) continue;
+    // 单字标题几乎不存在，多半是噪音
+    if (t.length < 2) continue;
+
     if (CHAPTER_RE.test(t) || EXTRA_RE.test(t) || VOLUME_RE.test(t)) return null;
     return t;
   }
