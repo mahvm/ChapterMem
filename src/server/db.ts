@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = process.env.CHAPTERMEM_DB ?? path.join(DATA_DIR, 'chaptermem.db');
 
-const SCHEMA = `
+const BOOKS_TABLE = `
 CREATE TABLE IF NOT EXISTS books (
   id             TEXT PRIMARY KEY CHECK (length(id) = 16),
   name           TEXT NOT NULL,
@@ -22,16 +22,16 @@ CREATE TABLE IF NOT EXISTS books (
   front_matter   TEXT,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
-);
+);`;
 
+const CHAPTERS_TABLE = `
 CREATE TABLE IF NOT EXISTS chapters (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   book_id           TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   idx               INTEGER NOT NULL,
   volume_idx        INTEGER,
   number            INTEGER,
-  kind              TEXT NOT NULL CHECK (kind IN ('chapter', 'extra')),
-  label             TEXT NOT NULL,
+  kind              TEXT NOT NULL CHECK (kind IN ('chapter', '番外', '序章', '楔子', '尾声')),
   title             TEXT NOT NULL DEFAULT '',
   body              TEXT NOT NULL,
   body_compressed   TEXT,
@@ -41,10 +41,59 @@ CREATE TABLE IF NOT EXISTS chapters (
   UNIQUE (book_id, idx),
   -- 压缩正文为空时，压缩率必须是 100%，防止写入不一致
   CHECK (body_compressed IS NOT NULL OR compression_ratio = 1.0)
-);
+);`;
 
+const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_chapters_book_number ON chapters (book_id, number);
 `;
+
+/** 幂等补列，用于升级已存在的数据库 */
+function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  }
+}
+
+/**
+ * 旧版 chapters 表带 label 列、kind 只有 chapter/extra 两值。
+ * 新版本删掉了 label（由 number 派生显示），kind 扩展成「chapter + 番外/序章/楔子/尾声」。
+ * 这里做一次结构重建，把旧数据迁移过来。
+ */
+function migrateChaptersTable(db: DatabaseSync): void {
+  const columns = db.prepare('PRAGMA table_info(chapters)').all() as { name: string }[];
+  if (columns.length === 0) return;
+  if (!columns.some((c) => c.name === 'label')) return;
+
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN');
+  try {
+    db.exec('ALTER TABLE chapters RENAME TO chapters_old');
+    db.exec(CHAPTERS_TABLE);
+    db.exec(`
+      INSERT INTO chapters
+        (id, book_id, idx, volume_idx, number, kind, title, body,
+         body_compressed, compression_ratio, chars, gap_expected)
+      SELECT
+        id, book_id, idx, volume_idx, number,
+        CASE
+          WHEN label LIKE '番外%' THEN '番外'
+          WHEN label LIKE '序章%' THEN '序章'
+          WHEN label LIKE '楔子%' THEN '楔子'
+          WHEN label LIKE '尾声%' THEN '尾声'
+          ELSE 'chapter'
+        END,
+        title, body, body_compressed, compression_ratio, chars, gap_expected
+      FROM chapters_old
+    `);
+    db.exec('DROP TABLE chapters_old');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  db.exec('PRAGMA foreign_keys = ON');
+}
 
 declare global {
   // eslint-disable-next-line no-var
@@ -59,21 +108,16 @@ export function getDb(): DatabaseSync {
   const db = new DatabaseSync(DB_FILE);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
 
-  // 老库补列：CREATE TABLE IF NOT EXISTS 不会修改已存在的表
+  db.exec(BOOKS_TABLE);
   ensureColumn(db, 'books', 'author', 'TEXT');
+
+  db.exec(CHAPTERS_TABLE);
+  migrateChaptersTable(db);
+  db.exec(INDEXES);
 
   globalThis.__chaptermemDb = db;
   return db;
-}
-
-/** 幂等补列，用于升级已存在的数据库 */
-function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (!columns.some((c) => c.name === column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
-  }
 }
 
 export function nowIso(): string {

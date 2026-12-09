@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/books';
 import { removeChapter, shiftChapter } from '@/server/chapter-actions';
+import { chapterLabel } from '@/server/parse/novel';
 import { ChapterEditForm } from './ChapterEditForm';
 
 export const instant = false;
@@ -13,7 +14,9 @@ type Props = { params: Promise<{ id: string; index: string }> };
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, index } = await params;
   const chapter = await getChapter(id, Number(index));
-  return { title: chapter ? `编辑 ${chapter.label}` : '未找到章节' };
+  return {
+    title: chapter ? `编辑 ${chapterLabel(chapter.kind, chapter.number)}` : '未找到章节',
+  };
 }
 
 const ghostButton =
@@ -66,9 +69,9 @@ export default async function ChapterEditPage({ params }: Props) {
       <ChapterEditForm
         bookId={id}
         idx={current}
-        label={chapter.label}
         number={chapter.number}
         title={chapter.title}
+        kind={chapter.kind}
       />
 
       <section className="mt-10 border-t border-zinc-200 pt-6 dark:border-zinc-800">

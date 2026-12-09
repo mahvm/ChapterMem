@@ -42,7 +42,16 @@ async function main() {
     data.novel.totalVolumes ??= 0;
     data.novel.volumes ??= [];
     delete (data.novel as unknown as Record<string, unknown>).volume;
-    for (const c of data.chapters) c.volumeIdx ??= null;
+    for (const c of data.chapters as unknown as Record<string, unknown>[]) {
+      // 旧版结构：kind 只有 chapter/extra，另带 label
+      if (c.kind === 'extra') {
+        const label = String(c.label ?? '');
+        c.kind = ['番外', '序章', '楔子', '尾声'].find((w) => label.startsWith(w)) ?? 'chapter';
+      }
+      delete c.label;
+      delete c.numberRaw;
+      c.volumeIdx ??= null;
+    }
 
     if (!force && exists.get(data.novel.sourceFile, data.novel.name)) {
       console.log(`跳过（已存在）  ${data.novel.name}`);

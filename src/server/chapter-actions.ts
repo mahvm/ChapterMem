@@ -18,13 +18,10 @@ export async function saveChapter(
 ): Promise<ChapterEditState> {
   const bookId = String(formData.get('bookId') ?? '').trim();
   const idx = Number(formData.get('idx'));
-  const label = String(formData.get('label') ?? '').trim();
   const title = String(formData.get('title') ?? '').trim();
   const numberRaw = String(formData.get('number') ?? '').trim();
 
   if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
-  if (!label) return { error: '章节标记不能为空（如「第12章」「番外2」）' };
-  if (label.length > 40) return { error: '章节标记超过 40 字' };
   if (title.length > 120) return { error: '章名超过 120 字' };
 
   let number: number | null = null;
@@ -39,7 +36,7 @@ export async function saveChapter(
   const existing = await getChapter(bookId, idx);
   if (!existing) return { error: '章节不存在' };
 
-  await updateChapter(bookId, idx, { label, number, title });
+  await updateChapter(bookId, idx, { number, title });
 
   revalidateBook(bookId);
   revalidatePath(`/books/${bookId}/chapters/${idx}`);

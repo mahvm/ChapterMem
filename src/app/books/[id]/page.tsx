@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
+import { chapterLabel } from '@/server/parse/novel';
 
 export const instant = false;
 
@@ -62,7 +63,9 @@ export default async function BookPage({ params }: Props) {
         {chapters.map((chapter) => (
           <li key={chapter.idx}>
             <Link href={`/books/${id}/chapters/${chapter.idx}`} className="list-link">
-              <span className="list-num">{chapter.label}</span>
+              <span className="list-num">
+                {chapterLabel(chapter.kind, chapter.number)}
+              </span>
               <span className="list-name">{chapter.title || '（无题）'}</span>
               <span className="list-chars">{chapter.chars}</span>
             </Link>

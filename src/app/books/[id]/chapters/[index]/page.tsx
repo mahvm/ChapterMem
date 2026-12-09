@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/books';
+import { chapterLabel } from '@/server/parse/novel';
 import { ChapterTocScroller } from './ChapterTocScroller';
 import { TocToggle } from './TocToggle';
 
@@ -14,7 +15,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, index } = await params;
   const chapter = await getChapter(id, Number(index));
   if (!chapter) return { title: '未找到章节' };
-  return { title: `${chapter.label} ${chapter.title}`.trim() };
+  return { title: `${chapterLabel(chapter.kind, chapter.number)} ${chapter.title}`.trim() };
 }
 
 export default async function ChapterPage({ params }: Props) {
@@ -77,7 +78,9 @@ export default async function ChapterPage({ params }: Props) {
                     aria-current={active ? 'page' : undefined}
                     className="toc-link"
                   >
-                    <span className="toc-num">{item.label}</span>
+                    <span className="toc-num">
+                      {chapterLabel(item.kind, item.number)}
+                    </span>
                     <span className="toc-name">{item.title || '（无题）'}</span>
                     <span className="toc-chars">{item.chars}</span>
                   </Link>
@@ -105,7 +108,9 @@ export default async function ChapterPage({ params }: Props) {
 
         <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
           <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl dark:text-zinc-50">
-            <span className="mr-2 text-zinc-400 dark:text-zinc-500">{chapter.label}</span>
+            <span className="mr-2 text-zinc-400 dark:text-zinc-500">
+              {chapterLabel(chapter.kind, chapter.number)}
+            </span>
             {chapter.title}
           </h1>
           <div className="mt-3 flex items-center justify-between gap-4 text-xs text-zinc-400 dark:text-zinc-500">

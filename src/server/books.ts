@@ -27,7 +27,6 @@ export interface ChapterLite {
   idx: number;
   number: number | null;
   kind: ChapterKind;
-  label: string;
   title: string;
   chars: number;
   volumeIdx: number | null;
@@ -108,18 +107,18 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
-/** 更新单章：标签、编号、章名 */
+/** 更新单章：编号与章名（显示标签由编号派生） */
 export async function updateChapter(
   bookId: string,
   idx: number,
-  fields: { label: string; number: number | null; title: string },
+  fields: { number: number | null; title: string },
 ): Promise<void> {
   getDb()
     .prepare(
-      `UPDATE chapters SET label = ?, number = ?, title = ?
+      `UPDATE chapters SET number = ?, title = ?
         WHERE book_id = ? AND idx = ?`,
     )
-    .run(fields.label, fields.number, fields.title, bookId, idx);
+    .run(fields.number, fields.title, bookId, idx);
 }
 
 /** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */
@@ -225,7 +224,7 @@ export async function getBookWarnings(id: string): Promise<Warning[]> {
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT idx, number, kind, label, title, chars, volume_idx, gap_expected
+      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected
          FROM chapters
         WHERE book_id = ?
         ORDER BY idx ASC`,
@@ -236,7 +235,6 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
     idx: Number(r.idx),
     number: r.number === null ? null : Number(r.number),
     kind: String(r.kind) as ChapterKind,
-    label: String(r.label),
     title: String(r.title),
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
@@ -247,7 +245,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, number, kind, label, title, chars, volume_idx, gap_expected, body
+      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected, body
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
     )
@@ -258,7 +256,6 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
     idx: Number(r.idx),
     number: r.number === null ? null : Number(r.number),
     kind: String(r.kind) as ChapterKind,
-    label: String(r.label),
     title: String(r.title),
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
@@ -283,8 +280,8 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertChapter = db.prepare(
     `INSERT INTO chapters
-       (book_id, idx, volume_idx, number, kind, label, title, body, chars, gap_expected)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (book_id, idx, volume_idx, number, kind, title, body, chars, gap_expected)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   db.exec('BEGIN');
@@ -314,7 +311,6 @@ export async function saveBook(data: NovelData): Promise<string> {
         c.volumeIdx ?? null,
         c.number ?? null,
         c.kind,
-        c.label,
         c.title,
         c.body,
         c.chars,

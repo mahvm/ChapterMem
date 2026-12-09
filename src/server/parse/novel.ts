@@ -11,20 +11,25 @@ const EXTRA_RE = /^(番外|序章|楔子|尾声)([0-9]*)\s*(.*)$/;
 // 书名位置常见的占位/噪音行
 const NOISE_LINE_RE = /^(正文|目录|简介|内容简介|作品简介|作品相关|声明|下载|TXT)[:：]?$/;
 
-export type ChapterKind = 'chapter' | 'extra';
+/** 章节类型：正文用 chapter，其余按原标题词汇存 */
+export type ChapterKind = 'chapter' | '番外' | '序章' | '楔子' | '尾声';
 
 export interface Chapter {
   index: number;
   number: number | null;
-  numberRaw: string;
   kind: ChapterKind;
-  label: string;
   title: string;
   body: string;
   chars: number;
   /** 所属卷序号，从 1 开始；NULL 表示未分卷 */
   volumeIdx: number | null;
   numberGap?: { expected: number | null; actual: number };
+}
+
+/** 显示用标签：正文「第12章」，番外「番外2」，序章「序章」 */
+export function chapterLabel(kind: ChapterKind, number: number | null): string {
+  if (kind === 'chapter') return number === null ? '未编号' : `第${number}章`;
+  return number === null ? kind : `${kind}${number}`;
 }
 
 export interface Warning {
@@ -201,9 +206,7 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
         const chapter: Chapter = {
           index: chapters.length + 1,
           number,
-          numberRaw: raw,
           kind: 'chapter',
-          label: `第${raw}章`,
           title: cleanTitle(chapterMatch[2]),
           body: '',
           chars: 0,
@@ -233,14 +236,12 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
     if (extraMatch && !chapterMatch && !/。\s*$/.test(line)) {
       flush();
       started = true;
-      const label = extraMatch[1];
+      const kind = extraMatch[1] as ChapterKind;
       const raw = extraMatch[2] || '';
       current = {
         index: chapters.length + 1,
         number: raw ? cnToInt(raw) : null,
-        numberRaw: raw,
-        kind: 'extra',
-        label: raw ? `${label}${raw}` : label,
+        kind,
         title: cleanTitle(extraMatch[3]),
         body: '',
         chars: 0,

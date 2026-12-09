@@ -8,7 +8,7 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { parseNovelText } from '../src/server/parse/novel.ts';
+import { chapterLabel, parseNovelText, type ChapterKind } from '../src/server/parse/novel.ts';
 
 function parseArgs(argv: string[]) {
   const args = argv.slice(2);
@@ -44,13 +44,15 @@ async function main() {
   console.log(`书名        ${novel.name}${novel.totalVolumes > 0 ? `（${novel.totalVolumes} 卷）` : ''}`);
   console.log(`章节总数    ${novel.totalChapters}`);
   console.log(`正文总字数  ${novel.totalChars.toLocaleString()}`);
-  console.log(`首章        ${first?.label} ${first?.title}`);
-  console.log(`末章        ${last?.label} ${last?.title}`);
+  const labelOf = (c?: { kind: string; number: number | null }) =>
+    c ? chapterLabel(c.kind as ChapterKind, c.number) : '';
+  console.log(`首章        ${labelOf(first)} ${first?.title}`);
+  console.log(`末章        ${labelOf(last)} ${last?.title}`);
   console.log(`空正文章节  ${empty.length}`);
   console.log(`编号断档章节 ${gaps.length}`);
   for (const c of gaps.slice(0, 5)) {
     console.log(
-      `  ${c.label} 期望 ${c.numberGap?.expected}，实际 ${c.numberGap?.actual}（已按新编号继续）`,
+      `  ${labelOf(c)} 期望 ${c.numberGap?.expected}，实际 ${c.numberGap?.actual}（已按新编号继续）`,
     );
   }
   console.log(`被句号挡下   ${periodRejected.length}`);
