@@ -31,13 +31,28 @@ function cleanTitle(s) {
   return s.replace(/^[：:、·・.,，\-—_]+/, '').trim();
 }
 
-/** 从文件名推断书名与卷号，如「异能末世1」-> { name: '异能末世', volume: 1 } */
-function inferNovelMeta(file) {
+/** 从文件名推断卷号与备用书名，如「异能末世1」-> { fileStem: '异能末世', volume: 1 } */
+function inferFromFilename(file) {
   const stem = basename(file, extname(file)).trim();
   const m = stem.match(/^(.*?)[\s_-]*(\d+)?$/);
-  const name = (m?.[1] || stem).trim();
+  const fileStem = (m?.[1] || stem).trim();
   const volume = m?.[2] ? Number(m[2]) : null;
-  return { name, volume };
+  return { fileStem, volume };
+}
+
+/**
+ * 书名取文件内第一行可识别文字（第一个非空行）。
+ * 去掉为了居中排版而加的 Tab、半角/全角空格。
+ * 若第一个非空行本身就是章节标题，说明这本书没有书名行。
+ */
+function inferNameFromText(text) {
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.replace(/^\uFEFF/, '').trim();
+    if (!t) continue;
+    if (CHAPTER_RE.test(t) || EXTRA_RE.test(t)) return null;
+    return t;
+  }
+  return null;
 }
 
 /**
@@ -137,13 +152,17 @@ async function main() {
 
   const absIn = resolve(input);
   const text = await readFile(absIn, 'utf8');
-  const { name, volume } = inferNovelMeta(absIn);
+  const { fileStem, volume } = inferFromFilename(absIn);
+  const nameFromText = inferNameFromText(text);
+  const name = nameFromText || fileStem;
   const { frontMatter, chapters, suspicious } = parse(text);
 
   const totalChars = chapters.reduce((s, c) => s + c.chars, 0);
   const payload = {
     novel: {
       name,
+      nameSource: nameFromText ? 'text' : 'filename',
+      nameFromFile: fileStem,
       volume,
       sourceFile: basename(absIn),
       totalChapters: chapters.length,
@@ -154,7 +173,8 @@ async function main() {
     chapters,
   };
 
-  const outPath = resolve(out || join('data', `${name}${volume ? `-${volume}` : ''}.json`));
+  // 输出文件名用文件名主干，避免书名变动导致产物路径漂移
+  const outPath = resolve(out || join('data', `${fileStem}${volume ? `-${volume}` : ''}.json`));
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, JSON.stringify(payload, null, 2), 'utf8');
 
@@ -162,7 +182,7 @@ async function main() {
   const first = chapters[0];
   const last = chapters[chapters.length - 1];
 
-  console.log(`书名        ${name}${volume ? `（第 ${volume} 卷）` : ''}`);
+  console.log(`书名        ${name}${volume ? `（第 ${volume} 卷）` : ''}${nameFromText ? '' : '  [取自文件名]'}`);
   console.log(`章节总数    ${chapters.length}`);
   console.log(`正文总字数  ${totalChars.toLocaleString()}`);
   console.log(`首章        ${first?.label} ${first?.title}`);
