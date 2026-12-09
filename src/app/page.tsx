@@ -1,61 +1,68 @@
 import Link from 'next/link';
-import { formatCount, getNovelData } from '@/server/novels';
+import { formatCount, listBooks } from '@/server/books';
+import { UploadForm } from './upload-form';
 
-// 数据在请求时读取，允许路由阻塞渲染（Next 16 cacheComponents 的退出开关）
 export const instant = false;
 
 export default async function Home() {
-  const data = await getNovelData();
-
-  if (!data) {
-    return (
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-3 px-6 py-24 text-center">
-        <h1 className="text-xl font-semibold">还没有可展示的书</h1>
-        <p className="text-sm leading-7 text-zinc-500">
-          先运行
-          <code className="mx-1 rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-            node scripts/parse-novel.mjs storage/书名.txt
-          </code>
-          生成章节数据
-        </p>
-      </main>
-    );
-  }
-
-  const { novel, chapters } = data;
+  const books = await listBooks();
 
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
-      <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
+    <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+      <header className="mb-8">
         <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-zinc-400">
           ChapterMem
         </p>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
-          {novel.name}
+          书库
         </h1>
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 dark:text-zinc-400">
-          <span>{novel.totalChapters} 章</span>
-          <span>{formatCount(novel.totalChars)}</span>
-          {novel.volume !== null && <span>第 {novel.volume} 卷</span>}
-          {novel.warningsCount > 0 && (
-            <span className="text-amber-600 dark:text-amber-500">
-              {novel.warningsCount} 条解析告警
-            </span>
-          )}
-        </div>
+        <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
+          上传一本 TXT，自动切分成章节。
+        </p>
       </header>
 
-      <ol className="grid grid-cols-2 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">
-        {chapters.map((chapter) => (
-          <li key={chapter.index}>
-            <Link href={`/chapters/${chapter.index}`} className="list-link">
-              <span className="list-num">{chapter.label}</span>
-              <span className="list-name">{chapter.title || '（无题）'}</span>
-              <span className="list-chars">{chapter.chars}</span>
-            </Link>
-          </li>
-        ))}
-      </ol>
+      <section className="mb-10 rounded-lg border border-zinc-200 p-4 sm:p-5 dark:border-zinc-800">
+        <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">
+          添加小说
+        </h2>
+        <UploadForm />
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">
+          已有小说 <span className="text-zinc-400">{books.length}</span>
+        </h2>
+
+        {books.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-zinc-300 px-4 py-10 text-center text-sm text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+            还没有书，先上传一个 TXT 试试
+          </p>
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {books.map((book) => (
+              <li key={book.slug}>
+                <Link
+                  href={`/books/${encodeURIComponent(book.slug)}`}
+                  className="flex h-full flex-col gap-2 rounded-lg border border-zinc-200 p-4 transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
+                >
+                  <span className="line-clamp-2 text-base font-medium text-zinc-900 dark:text-zinc-100">
+                    {book.name}
+                  </span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    {book.totalChapters} 章 · {formatCount(book.totalChars)}
+                    {book.volume !== null && ` · 第 ${book.volume} 卷`}
+                  </span>
+                  {book.warningsCount > 0 && (
+                    <span className="text-xs text-amber-600 dark:text-amber-500">
+                      {book.warningsCount} 条解析告警
+                    </span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }

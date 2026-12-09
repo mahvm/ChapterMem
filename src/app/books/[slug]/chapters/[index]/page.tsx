@@ -1,36 +1,44 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { formatCount, getChapter, getNovelData } from '@/server/novels';
+import { formatCount, getBook } from '@/server/books';
 import { ChapterTocScroller } from './ChapterTocScroller';
 import { TocToggle } from './TocToggle';
 
-// 章节内容在请求时读取，允许该路由阻塞渲染
 export const instant = false;
 
-type Props = { params: Promise<{ index: string }> };
+type Props = { params: Promise<{ slug: string; index: string }> };
+
+async function resolveBook(slug: string) {
+  return (await getBook(slug)) ?? (await getBook(decodeURIComponent(slug)));
+}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { index } = await params;
-  const chapter = await getChapter(Number(index));
-  if (!chapter) return { title: '未找到章节' };
+  const { slug, index } = await params;
+  const book = await resolveBook(slug);
+  const chapter = book?.chapters.find((c) => c.index === Number(index));
+  if (!book || !chapter) return { title: '未找到章节' };
   return { title: `${chapter.label} ${chapter.title}`.trim() };
 }
 
 export default async function ChapterPage({ params }: Props) {
-  const { index } = await params;
+  const { slug, index } = await params;
   const current = Number(index);
 
   if (!Number.isInteger(current) || current < 1) notFound();
 
-  const [chapter, data] = await Promise.all([getChapter(current), getNovelData()]);
-  if (!chapter || !data) notFound();
+  const book = await resolveBook(slug);
+  if (!book) notFound();
+
+  const chapter = book.chapters.find((c) => c.index === current);
+  if (!chapter) notFound();
 
   const paragraphs = chapter.body.split('\n').filter((line) => line.trim() !== '');
-  const { chapters } = data;
+  const chapters = book.chapters;
   const total = chapters.length;
   const prev = current > 1 ? current - 1 : null;
   const next = current < total ? current + 1 : null;
+  const base = `/books/${encodeURIComponent(slug)}`;
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-1">
@@ -38,7 +46,7 @@ export default async function ChapterPage({ params }: Props) {
         <div className="toc-head border-b border-zinc-200 px-4 py-5 dark:border-zinc-800">
           <div className="flex items-center justify-between gap-2">
             <Link
-              href="/"
+              href={base}
               className="toc-collapsible text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             >
               ← 返回目录
@@ -46,7 +54,7 @@ export default async function ChapterPage({ params }: Props) {
             <TocToggle />
           </div>
           <p className="toc-collapsible mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            {data.novel.name}
+            {book.novel.name}
           </p>
           <p className="toc-collapsible mt-1 text-xs text-zinc-400 dark:text-zinc-500">
             {total} 章
@@ -63,7 +71,7 @@ export default async function ChapterPage({ params }: Props) {
               return (
                 <li key={item.index} id={`toc-${item.index}`}>
                   <Link
-                    href={`/chapters/${item.index}`}
+                    href={`${base}/chapters/${item.index}`}
                     aria-current={active ? 'page' : undefined}
                     className="toc-link"
                   >
@@ -83,10 +91,10 @@ export default async function ChapterPage({ params }: Props) {
       <main className="min-w-0 flex-1 px-5 py-8 sm:px-8 sm:py-12">
         <nav className="mb-8 flex items-center justify-between text-sm lg:hidden">
           <Link
-            href="/"
+            href={base}
             className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            ← {data.novel.name}
+            ← {book.novel.name}
           </Link>
           <span className="tabular-nums text-zinc-400 dark:text-zinc-500">
             {current} / {total}
@@ -115,7 +123,7 @@ export default async function ChapterPage({ params }: Props) {
         <nav className="mt-12 flex items-center justify-between gap-4 border-t border-zinc-200 pt-6 text-sm dark:border-zinc-800">
           {prev ? (
             <Link
-              href={`/chapters/${prev}`}
+              href={`${base}/chapters/${prev}`}
               className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
             >
               ← 上一章
@@ -125,7 +133,7 @@ export default async function ChapterPage({ params }: Props) {
           )}
           {next ? (
             <Link
-              href={`/chapters/${next}`}
+              href={`${base}/chapters/${next}`}
               className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
             >
               下一章 →
