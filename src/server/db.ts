@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS chapters (
   body              TEXT NOT NULL,
   body_compressed   TEXT,
   compression_ratio REAL NOT NULL DEFAULT 1.0,
+  -- 生成该压缩文本时使用的约束与模型，便于回溯与批量重压
+  compression_ratio_max REAL NOT NULL DEFAULT 0.4,
+  compression_ratio_min REAL NOT NULL DEFAULT 0.1,
+  compression_model     TEXT,
+  compression_thinking  INTEGER NOT NULL DEFAULT 0,
   chars             INTEGER NOT NULL DEFAULT 0,
   gap_expected      INTEGER,
   UNIQUE (book_id, idx),
@@ -114,6 +119,13 @@ export function getDb(): DatabaseSync {
 
   db.exec(CHAPTERS_TABLE);
   migrateChaptersTable(db);
+
+  // 老库补列：压缩元信息
+  ensureColumn(db, 'chapters', 'compression_ratio_max', 'REAL NOT NULL DEFAULT 0.4');
+  ensureColumn(db, 'chapters', 'compression_ratio_min', 'REAL NOT NULL DEFAULT 0.1');
+  ensureColumn(db, 'chapters', 'compression_model', 'TEXT');
+  ensureColumn(db, 'chapters', 'compression_thinking', 'INTEGER NOT NULL DEFAULT 0');
+
   db.exec(INDEXES);
 
   globalThis.__chaptermemDb = db;

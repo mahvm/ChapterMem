@@ -27,6 +27,10 @@ export function CompressPanel({
   initialContent,
   initialChars,
   initialRatio,
+  initialModel,
+  initialThinking,
+  ratioMax,
+  ratioMin,
   originalChars,
   model,
 }: {
@@ -35,6 +39,10 @@ export function CompressPanel({
   initialContent: string | null;
   initialChars: number | null;
   initialRatio: number | null;
+  initialModel: string | null;
+  initialThinking: boolean;
+  ratioMax: number;
+  ratioMin: number;
   originalChars: number;
   model: string;
 }) {
@@ -51,6 +59,10 @@ export function CompressPanel({
     : initialRatio
       ? Math.round(initialRatio * 100)
       : null;
+
+  // 老数据没有记录模型，显示「未记录」而不是拿当前配置冒充
+  const shownModel = state?.ok ? (state.model ?? model) : (initialModel ?? '未记录');
+  const shownThinking = state?.ok ? (state.thinking ?? false) : initialThinking;
 
   if (!content) {
     return (
@@ -78,9 +90,15 @@ export function CompressPanel({
           <span>
             {chars} 字 / 原文 {originalChars} 字{ratio ? `（${ratio}%）` : ''}
           </span>
-          {ratio !== null && ratio > 40 && (
-            <span className="text-amber-600 dark:text-amber-500">超出 40% 上限</span>
+          {ratio !== null && ratio > Math.round(ratioMax * 100) && (
+            <span className="text-amber-600 dark:text-amber-500">
+              超出 {Math.round(ratioMax * 100)}% 上限
+            </span>
           )}
+          <span className="text-zinc-400 dark:text-zinc-500">
+            {shownModel} · {shownThinking ? '思考' : '未思考'} · 上限{' '}
+            {Math.round(ratioMax * 100)}% / 下限 {Math.round(ratioMin * 100)}%
+          </span>
           <button
             type="button"
             onClick={() => setOpen((value) => !value)}

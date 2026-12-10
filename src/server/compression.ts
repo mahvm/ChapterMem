@@ -7,6 +7,14 @@ export interface ChapterCompression {
   chars: number;
   /** 压缩后 / 原始，0–1 */
   ratio: number;
+  /** 生成时允许的压缩率上限（如 0.4） */
+  ratioMax: number;
+  /** 生成时允许的压缩率下限（如 0.1） */
+  ratioMin: number;
+  /** 生成该文本的模型名 */
+  model: string | null;
+  /** 生成时是否开启了思考模式 */
+  thinking: boolean;
 }
 
 /** 读取某章的浓缩正文（存在 chapters.body_compressed） */
@@ -16,7 +24,9 @@ export async function getCompression(
 ): Promise<ChapterCompression | null> {
   const row = getDb()
     .prepare(
-      `SELECT idx, body_compressed, compression_ratio
+      `SELECT idx, body_compressed, compression_ratio,
+              compression_ratio_max, compression_ratio_min,
+              compression_model, compression_thinking
          FROM chapters
         WHERE book_id = ? AND idx = ? AND body_compressed IS NOT NULL`,
     )
@@ -28,10 +38,12 @@ export async function getCompression(
   return {
     idx: Number(row.idx),
     content,
-    chars: Number(row.compression_ratio) > 0
-      ? Math.round(content.replace(/\s/g, '').length)
-      : content.length,
+    chars: Math.round(content.replace(/\s/g, '').length),
     ratio: Number(row.compression_ratio),
+    ratioMax: Number(row.compression_ratio_max ?? 0.4),
+    ratioMin: Number(row.compression_ratio_min ?? 0.1),
+    model: row.compression_model === null ? null : String(row.compression_model),
+    thinking: Number(row.compression_thinking ?? 0) === 1,
   };
 }
 
@@ -51,6 +63,12 @@ export async function saveCompression(input: {
   idx: number;
   content: string;
   originalChars: number;
+  /** 本次使用的压缩率上限，默认 0.4 */
+  ratioMax?: number;
+  /** 本次使用的压缩率下限，默认 0.1 */
+  ratioMin?: number;
+  model?: string | null;
+  thinking?: boolean;
 }): Promise<number> {
   const compressedChars = input.content.replace(/\s/g, '').length;
   const ratio =
@@ -61,10 +79,24 @@ export async function saveCompression(input: {
   getDb()
     .prepare(
       `UPDATE chapters
-          SET body_compressed = ?, compression_ratio = ?
+          SET body_compressed = ?,
+              compression_ratio = ?,
+              compression_ratio_max = ?,
+              compression_ratio_min = ?,
+              compression_model = ?,
+              compression_thinking = ?
         WHERE book_id = ? AND idx = ?`,
     )
-    .run(input.content, ratio, input.bookId, input.idx);
+    .run(
+      input.content,
+      ratio,
+      input.ratioMax ?? 0.4,
+      input.ratioMin ?? 0.1,
+      input.model ?? null,
+      input.thinking ? 1 : 0,
+      input.bookId,
+      input.idx,
+    );
 
   getDb()
     .prepare('UPDATE books SET updated_at = ? WHERE id = ?')
@@ -78,7 +110,10 @@ export async function deleteCompression(bookId: string, idx: number): Promise<vo
   getDb()
     .prepare(
       `UPDATE chapters
-          SET body_compressed = NULL, compression_ratio = 1.0
+          SET body_compressed = NULL,
+              compression_ratio = 1.0,
+              compression_model = NULL,
+              compression_thinking = 0
         WHERE book_id = ? AND idx = ?`,
     )
     .run(bookId, idx);

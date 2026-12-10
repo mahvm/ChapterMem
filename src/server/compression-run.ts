@@ -13,7 +13,13 @@ export type CompressionState = {
   limit?: number;
   /** 重试后仍超过上限 */
   overLimit?: boolean;
+  /** 本次使用的模型与思考设置 */
+  model?: string;
+  thinking?: boolean;
 } | null;
+
+export const RATIO_MAX = 0.4;
+export const RATIO_MIN = 0.1;
 
 const countChars = (text: string) => text.replace(/\s/g, '').length;
 
@@ -92,14 +98,31 @@ export async function runCompression(
     }
 
     // 压不下来就如实保存，超限的事实由页面标注，不做机械裁剪
-    await saveCompression({ bookId, idx, content, originalChars });
+    await saveCompression({
+      bookId,
+      idx,
+      content,
+      originalChars,
+      ratioMax: RATIO_MAX,
+      ratioMin: RATIO_MIN,
+      model: settings.model,
+      thinking: settings.taskThinking,
+    });
 
     console.log(
       `[compress] 完成 idx=${idx} ${chars} 字 / ${originalChars} 字 = ` +
         `${((chars / originalChars) * 100).toFixed(1)}%${chars > maxChars ? '（仍超限）' : ''}`,
     );
 
-    return { ok: true, content, chars, limit: maxChars, overLimit: chars > maxChars };
+    return {
+      ok: true,
+      content,
+      chars,
+      limit: maxChars,
+      overLimit: chars > maxChars,
+      model: settings.model,
+      thinking: settings.taskThinking,
+    };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
