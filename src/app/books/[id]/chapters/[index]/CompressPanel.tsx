@@ -78,6 +78,9 @@ export function CompressPanel({
           <span>
             {chars} 字 / 原文 {originalChars} 字{ratio ? `（${ratio}%）` : ''}
           </span>
+          {ratio !== null && ratio > 40 && (
+            <span className="text-amber-600 dark:text-amber-500">超出 40% 上限</span>
+          )}
           <button
             type="button"
             onClick={() => setOpen((value) => !value)}
