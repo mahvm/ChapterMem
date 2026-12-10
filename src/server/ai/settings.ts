@@ -1,0 +1,109 @@
+import { cache } from 'react';
+import { getDb, nowIso } from '../db.ts';
+
+export interface AiSettings {
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+  /** 上下文预算（token），超出后触发压缩 */
+  contextBudget: number;
+}
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  needsKey: boolean;
+}
+
+/** 常见服务商预设，全部走 OpenAI 兼容协议 */
+export const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'ollama',
+    label: 'Ollama（本地）',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'qwen2.5:7b',
+    needsKey: false,
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    needsKey: true,
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    needsKey: true,
+  },
+  {
+    id: 'dashscope',
+    label: '阿里通义（DashScope）',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    needsKey: true,
+  },
+  {
+    id: 'moonshot',
+    label: 'Kimi（Moonshot）',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+    needsKey: true,
+  },
+];
+
+const DEFAULTS: AiSettings = {
+  baseUrl: PROVIDER_PRESETS[0].baseUrl,
+  model: PROVIDER_PRESETS[0].model,
+  apiKey: null,
+  contextBudget: 24000,
+};
+
+function ensureTable(): void {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS ai_settings (
+      id             INTEGER PRIMARY KEY CHECK (id = 1),
+      base_url       TEXT NOT NULL,
+      model          TEXT NOT NULL,
+      api_key        TEXT,
+      context_budget INTEGER NOT NULL DEFAULT 24000,
+      updated_at     TEXT NOT NULL
+    );
+  `);
+}
+
+export const getAiSettings = cache(async (): Promise<AiSettings> => {
+  ensureTable();
+  const row = getDb().prepare('SELECT * FROM ai_settings WHERE id = 1').get() as
+    | Record<string, unknown>
+    | undefined;
+
+  if (!row) return { ...DEFAULTS };
+
+  return {
+    baseUrl: String(row.base_url),
+    model: String(row.model),
+    apiKey: row.api_key === null ? null : String(row.api_key),
+    contextBudget: Number(row.context_budget),
+  };
+});
+
+export async function saveAiSettings(input: AiSettings): Promise<void> {
+  ensureTable();
+  getDb()
+    .prepare(
+      `INSERT INTO ai_settings (id, base_url, model, api_key, context_budget, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         base_url = excluded.base_url,
+         model = excluded.model,
+         api_key = excluded.api_key,
+         context_budget = excluded.context_budget,
+         updated_at = excluded.updated_at`,
+    )
+    .run(input.baseUrl, input.model, input.apiKey, input.contextBudget, nowIso());
+}

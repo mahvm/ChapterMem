@@ -1,0 +1,103 @@
+import { appendMessage, getSession, renameSession } from '@/server/chat';
+import { buildContext } from '@/server/ai/context';
+import { streamChat } from '@/server/ai/client';
+import { getAiSettings } from '@/server/ai/settings';
+
+type Body = { sessionId?: string; content?: string };
+
+export async function POST(request: Request) {
+  let body: Body;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response('Invalid JSON', { status: 400 });
+  }
+
+  const sessionId = String(body.sessionId ?? '').trim();
+  const content = String(body.content ?? '').trim();
+
+  if (!sessionId || !content) {
+    return new Response('sessionId 和 content 必填', { status: 400 });
+  }
+
+  const session = await getSession(sessionId);
+  if (!session) return new Response('会话不存在', { status: 404 });
+
+  const settings = await getAiSettings();
+
+  await appendMessage({ sessionId, role: 'user', content, status: 'done' });
+
+  // 首条消息用作会话标题
+  if (!session.title) {
+    const title = content.replace(/\s+/g, ' ').slice(0, 24);
+    await renameSession(sessionId, title);
+  }
+
+  const messages = await buildContext(session, settings);
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (payload: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // 客户端已断开
+        }
+      };
+
+      let text = '';
+      let status: 'done' | 'stopped' | 'error' = 'done';
+      let error: string | null = null;
+
+      try {
+        const result = await streamChat({
+          settings,
+          messages,
+          signal: request.signal,
+          onDelta: (piece) => {
+            text += piece;
+            send({ type: 'delta', text: piece });
+          },
+        });
+        text = result.text || text;
+        send({ type: 'usage', usage: result.usage });
+      } catch (err) {
+        if (request.signal.aborted) {
+          status = 'stopped';
+        } else {
+          status = 'error';
+          error = err instanceof Error ? err.message : String(err);
+          send({ type: 'error', message: error });
+        }
+      } finally {
+        if (text.trim() || status === 'error') {
+          const id = await appendMessage({
+            sessionId,
+            role: 'assistant',
+            content: text,
+            status,
+          });
+          send({ type: 'done', messageId: id, status });
+        }
+        try {
+          controller.close();
+        } catch {
+          // 已关闭
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    },
+  });
+}
+
+export async function GET() {
+  return Response.json({ ok: true });
+}

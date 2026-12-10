@@ -15,9 +15,25 @@ export default async function Home() {
         <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-zinc-400">
           ChapterMem
         </p>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
-          书库
-        </h1>
+        <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
+            书库
+          </h1>
+          <div className="flex items-center gap-4 text-sm">
+            <Link
+              href="/chat"
+              className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            >
+              AI 对话
+            </Link>
+            <Link
+              href="/settings/ai"
+              className="text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
+            >
+              设置
+            </Link>
+          </div>
+        </div>
         <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
           上传一本 TXT，自动切分成章节。
         </p>

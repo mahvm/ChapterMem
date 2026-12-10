@@ -1,0 +1,181 @@
+import { randomBytes } from 'node:crypto';
+import { getDb, nowIso } from './db.ts';
+
+export type MessageRole = 'user' | 'assistant';
+export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  /** 更早对话的压缩摘要 */
+  summary: string | null;
+  /** 摘要已覆盖到的消息 id（含） */
+  summaryUpto: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  sessionId: string;
+  role: MessageRole;
+  content: string;
+  status: MessageStatus;
+  error: string | null;
+  createdAt: string;
+}
+
+let ensured = false;
+
+function ensureTables(): void {
+  if (ensured) return;
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+      id           TEXT PRIMARY KEY,
+      title        TEXT NOT NULL DEFAULT '',
+      summary      TEXT,
+      summary_upto INTEGER NOT NULL DEFAULT 0,
+      created_at   TEXT NOT NULL,
+      updated_at   TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      content    TEXT NOT NULL DEFAULT '',
+      status     TEXT NOT NULL DEFAULT 'done'
+                 CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
+      error      TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_session
+      ON chat_messages (session_id, id);
+  `);
+  ensured = true;
+}
+
+function toSession(r: Record<string, unknown>): ChatSession {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    summary: r.summary === null ? null : String(r.summary),
+    summaryUpto: Number(r.summary_upto),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function toMessage(r: Record<string, unknown>): ChatMessage {
+  return {
+    id: Number(r.id),
+    sessionId: String(r.session_id),
+    role: String(r.role) as MessageRole,
+    content: String(r.content),
+    status: String(r.status) as MessageStatus,
+    error: r.error === null ? null : String(r.error),
+    createdAt: String(r.created_at),
+  };
+}
+
+export async function listSessions(): Promise<ChatSession[]> {
+  ensureTables();
+  const rows = getDb()
+    .prepare('SELECT * FROM chat_sessions ORDER BY updated_at DESC')
+    .all() as Record<string, unknown>[];
+  return rows.map(toSession);
+}
+
+export async function getSession(id: string): Promise<ChatSession | null> {
+  ensureTables();
+  const row = getDb().prepare('SELECT * FROM chat_sessions WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? toSession(row) : null;
+}
+
+export async function createSession(title = ''): Promise<ChatSession> {
+  ensureTables();
+  const id = randomBytes(8).toString('hex');
+  const now = nowIso();
+  getDb()
+    .prepare(
+      'INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)',
+    )
+    .run(id, title, now, now);
+  return {
+    id,
+    title,
+    summary: null,
+    summaryUpto: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
+  ensureTables();
+  const rows = getDb()
+    .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY id ASC')
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map(toMessage);
+}
+
+export async function appendMessage(input: {
+  sessionId: string;
+  role: MessageRole;
+  content: string;
+  status?: MessageStatus;
+}): Promise<number> {
+  ensureTables();
+  const now = nowIso();
+  const info = getDb()
+    .prepare(
+      `INSERT INTO chat_messages (session_id, role, content, status, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(input.sessionId, input.role, input.content, input.status ?? 'done', now);
+
+  getDb()
+    .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
+    .run(now, input.sessionId);
+
+  return Number(info.lastInsertRowid);
+}
+
+export async function updateMessage(
+  id: number,
+  content: string,
+  status: MessageStatus,
+  error: string | null = null,
+): Promise<void> {
+  ensureTables();
+  getDb()
+    .prepare('UPDATE chat_messages SET content = ?, status = ?, error = ? WHERE id = ?')
+    .run(content, status, error, id);
+}
+
+export async function deleteSession(id: string): Promise<void> {
+  ensureTables();
+  getDb().prepare('DELETE FROM chat_messages WHERE session_id = ?').run(id);
+  getDb().prepare('DELETE FROM chat_sessions WHERE id = ?').run(id);
+}
+
+export async function renameSession(id: string, title: string): Promise<void> {
+  ensureTables();
+  getDb()
+    .prepare('UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?')
+    .run(title, nowIso(), id);
+}
+
+export async function updateSummary(
+  id: string,
+  summary: string,
+  uptoMessageId: number,
+): Promise<void> {
+  ensureTables();
+  getDb()
+    .prepare('UPDATE chat_sessions SET summary = ?, summary_upto = ? WHERE id = ?')
+    .run(summary, uptoMessageId, id);
+}
