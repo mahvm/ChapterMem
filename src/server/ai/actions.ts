@@ -31,8 +31,12 @@ export async function saveAiSettingsAction(
 
   const maxOutputRaw = String(formData.get('maxOutputTokens') ?? '').trim();
   const maxOutputTokens = Number(maxOutputRaw);
-  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > 65536) {
-    return { error: '最大输出 token 需在 256–65536 之间' };
+  const unlimited = maxOutputTokens === -1;
+  if (
+    !Number.isInteger(maxOutputTokens) ||
+    (!unlimited && (maxOutputTokens < 256 || maxOutputTokens > 65536))
+  ) {
+    return { error: '最大输出 token 填 -1 表示不限制，或填 256–65536' };
   }
 
   await saveAiSettings({

@@ -63,7 +63,8 @@ const DEFAULTS: AiSettings = {
   model: PROVIDER_PRESETS[0].model,
   apiKey: null,
   contextBudget: 24000,
-  maxOutputTokens: 16384,
+  /** -1 表示不限制，由模型自己决定何时结束 */
+  maxOutputTokens: -1,
 };
 
 function ensureTable(): void {
@@ -74,7 +75,7 @@ function ensureTable(): void {
       model          TEXT NOT NULL,
       api_key        TEXT,
       context_budget INTEGER NOT NULL DEFAULT 24000,
-      max_output_tokens INTEGER NOT NULL DEFAULT 16384,
+      max_output_tokens INTEGER NOT NULL DEFAULT -1,
       updated_at     TEXT NOT NULL
     );
   `);
@@ -85,7 +86,7 @@ function ensureTable(): void {
   }[];
   if (!columns.some((c) => c.name === 'max_output_tokens')) {
     getDb().exec(
-      'ALTER TABLE ai_settings ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 16384',
+      'ALTER TABLE ai_settings ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT -1',
     );
   }
 }
@@ -103,7 +104,7 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
     model: String(row.model),
     apiKey: row.api_key === null ? null : String(row.api_key),
     contextBudget: Number(row.context_budget),
-    maxOutputTokens: Number(row.max_output_tokens ?? 16384),
+    maxOutputTokens: Number(row.max_output_tokens ?? -1),
   };
 });
 

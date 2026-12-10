@@ -26,10 +26,13 @@ export interface StreamResult {
  */
 const COMPLETE_MAX_TOKENS = 2048;
 
-/** 单次生成上限由配置决定：不同模型的思考长度差异极大，不能写死 */
-function chatTokenLimit(settings: AiSettings): number {
-  const value = Number(settings.maxOutputTokens ?? 16384);
-  if (!Number.isFinite(value)) return 16384;
+/**
+ * 单次生成上限。
+ * 返回 null 表示不限制，由模型自己决定停在哪里（配置值 <= 0 时为不限制）。
+ */
+function chatTokenLimit(settings: AiSettings): number | null {
+  const value = Number(settings.maxOutputTokens ?? -1);
+  if (!Number.isFinite(value) || value <= 0) return null;
   return Math.min(65536, Math.max(256, Math.round(value)));
 }
 
@@ -119,6 +122,8 @@ async function streamOpenAI(options: {
 }): Promise<StreamResult> {
   const { settings, messages, signal, onDelta, onReasoning } = options;
 
+  const limit = chatTokenLimit(settings);
+
   const res = await fetch(`${originOf(settings.baseUrl)}/v1/chat/completions`, {
     method: 'POST',
     headers: headers(settings),
@@ -128,7 +133,8 @@ async function streamOpenAI(options: {
       messages,
       stream: true,
       stream_options: { include_usage: true },
-      max_tokens: chatTokenLimit(settings),
+      // 不限制时不传 max_tokens，交给模型自己收尾
+      ...(limit === null ? {} : { max_tokens: limit }),
       ...extraBody(settings, false),
     }),
   });
@@ -217,6 +223,7 @@ async function streamOllama(options: {
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
   const { settings, messages, signal, onDelta, onReasoning } = options;
+  const limit = chatTokenLimit(settings);
 
   const res = await fetch(`${originOf(settings.baseUrl)}/api/chat`, {
     method: 'POST',
@@ -227,7 +234,8 @@ async function streamOllama(options: {
       messages,
       stream: true,
       think: true,
-      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: chatTokenLimit(settings) },
+      // Ollama 用 -1 表示不限制
+      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit ?? -1 },
     }),
   });
 
@@ -272,7 +280,7 @@ async function streamOllama(options: {
           const evalCount = Number(json.eval_count ?? 0);
           truncated =
             json.done_reason === 'length' ||
-            (evalCount > 0 && evalCount >= chatTokenLimit(settings) - 8);
+            (limit !== null && evalCount > 0 && evalCount >= limit - 8);
 
           usage = {
             promptTokens: json.prompt_eval_count,

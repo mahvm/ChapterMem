@@ -153,14 +153,14 @@ export function AiSettingsForm({
             id="maxOutputTokens"
             name="maxOutputTokens"
             type="number"
-            min={256}
             max={65536}
             step={1024}
             defaultValue={initial.maxOutputTokens}
             className={inputClass}
           />
           <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
-            思考型模型会把思考也算进这个额度。如果正文经常被截断，说明思考吃光了额度，把它调大（例如 32768）。
+            填 <code className="rounded bg-black/[.06] px-1 dark:bg-white/[.08]">-1</code>{' '}
+            表示不限制，由模型自己决定何时结束（推荐）。填正数则强制上限，思考型模型会把思考也算进这个额度，容易把正文挤掉。
           </p>
         </div>
 
