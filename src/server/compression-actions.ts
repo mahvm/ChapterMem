@@ -31,6 +31,12 @@ export async function compressChapter(
   const settings = await getAiSettings();
   const maxChars = compressionLimit(chapter.chars || chapter.body.length);
 
+  // 便于排查「这次压缩到底有没有思考」
+  console.log(
+    `[compress] book=${bookId} idx=${idx} model=${settings.model} ` +
+      `thinking=${settings.taskThinking ? 'on' : 'off'} maxChars=${maxChars}`,
+  );
+
   const prompt = buildCompressionPrompt({
     id: chapter.number ?? idx,
     title: chapter.title || '',
@@ -44,6 +50,8 @@ export async function compressChapter(
       messages: [{ role: 'user', content: prompt }],
       // 输出约为 maxChars 字，预留足够 token
       maxTokens: Math.min(32768, Math.ceil(maxChars * 2) + 512),
+      // 是否思考由设置决定（默认关闭，思考会显著变慢）
+      disableThinking: !settings.taskThinking,
     });
 
     const content = raw.trim();

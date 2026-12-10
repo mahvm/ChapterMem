@@ -48,6 +48,7 @@ export default async function AiSettingsPage() {
           model: settings.model,
           contextBudget: settings.contextBudget,
           maxOutputTokens: settings.maxOutputTokens,
+          taskThinking: settings.taskThinking,
         }}
         hasKey={Boolean(settings.apiKey)}
       />

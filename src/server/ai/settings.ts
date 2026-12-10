@@ -9,6 +9,8 @@ export interface AiSettings {
   contextBudget: number;
   /** 单次生成的最大输出 token（含思考内容），太小会导致正文被截断 */
   maxOutputTokens: number;
+  /** 内部任务（章节浓缩、上下文摘要）是否使用思考模式 */
+  taskThinking: boolean;
 }
 
 export interface ProviderPreset {
@@ -65,6 +67,8 @@ const DEFAULTS: AiSettings = {
   contextBudget: 24000,
   /** -1 表示不限制，由模型自己决定何时结束 */
   maxOutputTokens: -1,
+  /** 默认关闭：浓缩/摘要属于执行型任务，思考会显著变慢 */
+  taskThinking: false,
 };
 
 function ensureTable(): void {
@@ -76,6 +80,7 @@ function ensureTable(): void {
       api_key        TEXT,
       context_budget INTEGER NOT NULL DEFAULT 24000,
       max_output_tokens INTEGER NOT NULL DEFAULT -1,
+      task_thinking  INTEGER NOT NULL DEFAULT 0,
       updated_at     TEXT NOT NULL
     );
   `);
@@ -87,6 +92,11 @@ function ensureTable(): void {
   if (!columns.some((c) => c.name === 'max_output_tokens')) {
     getDb().exec(
       'ALTER TABLE ai_settings ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT -1',
+    );
+  }
+  if (!columns.some((c) => c.name === 'task_thinking')) {
+    getDb().exec(
+      'ALTER TABLE ai_settings ADD COLUMN task_thinking INTEGER NOT NULL DEFAULT 0',
     );
   }
 }
@@ -105,6 +115,7 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
     apiKey: row.api_key === null ? null : String(row.api_key),
     contextBudget: Number(row.context_budget),
     maxOutputTokens: Number(row.max_output_tokens ?? -1),
+    taskThinking: Number(row.task_thinking ?? 0) === 1,
   };
 });
 
@@ -113,14 +124,16 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
   getDb()
     .prepare(
       `INSERT INTO ai_settings
-         (id, base_url, model, api_key, context_budget, max_output_tokens, updated_at)
-       VALUES (1, ?, ?, ?, ?, ?, ?)
+         (id, base_url, model, api_key, context_budget, max_output_tokens,
+          task_thinking, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          base_url = excluded.base_url,
          model = excluded.model,
          api_key = excluded.api_key,
          context_budget = excluded.context_budget,
          max_output_tokens = excluded.max_output_tokens,
+         task_thinking = excluded.task_thinking,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -129,6 +142,7 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
       input.apiKey,
       input.contextBudget,
       input.maxOutputTokens,
+      input.taskThinking ? 1 : 0,
       nowIso(),
     );
 }

@@ -39,12 +39,15 @@ export async function saveAiSettingsAction(
     return { error: '最大输出 token 填 -1 表示不限制，或填 256–65536' };
   }
 
+  const taskThinking = formData.get('taskThinking') === 'on';
+
   await saveAiSettings({
     baseUrl,
     model,
     apiKey: finalKey,
     contextBudget,
     maxOutputTokens,
+    taskThinking,
   });
 
   revalidatePath('/settings/ai');

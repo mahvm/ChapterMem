@@ -37,6 +37,7 @@ export function AiSettingsForm({
     model: string;
     contextBudget: number;
     maxOutputTokens: number;
+    taskThinking: boolean;
   };
   hasKey: boolean;
 }) {
@@ -163,6 +164,21 @@ export function AiSettingsForm({
             表示不限制，由模型自己决定何时结束（推荐）。填正数则强制上限，思考型模型会把思考也算进这个额度，容易把正文挤掉。
           </p>
         </div>
+
+        <label className="flex items-start gap-2 rounded-md border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
+          <input
+            type="checkbox"
+            name="taskThinking"
+            defaultChecked={initial.taskThinking}
+            className="mt-1 size-3.5"
+          />
+          <span className="text-xs leading-6 text-zinc-600 dark:text-zinc-300">
+            章节浓缩 / 上下文摘要等内部任务也使用思考模式
+            <span className="mt-0.5 block text-zinc-400 dark:text-zinc-500">
+              关闭（推荐）：直接产出结果，速度快；开启：质量可能更好，但耗时和费用明显增加。
+            </span>
+          </span>
+        </label>
 
         <div className="flex items-center gap-4">
           <SubmitButton />

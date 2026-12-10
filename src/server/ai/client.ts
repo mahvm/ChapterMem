@@ -316,8 +316,11 @@ export async function completeChat(options: {
   signal?: AbortSignal;
   /** 输出上限，默认 2048；长文本任务（如章节浓缩）需要调大 */
   maxTokens?: number;
+  /** 是否禁用思考，默认 true（内部任务不需要思考过程） */
+  disableThinking?: boolean;
 }): Promise<string> {
   const limit = Math.min(65536, Math.max(256, options.maxTokens ?? COMPLETE_MAX_TOKENS));
+  const disableThinking = options.disableThinking ?? true;
 
   if (await isOllamaNative(options.settings)) {
     const res = await fetch(`${originOf(options.settings.baseUrl)}/api/chat`, {
@@ -328,7 +331,7 @@ export async function completeChat(options: {
         model: options.settings.model,
         messages: options.messages,
         stream: false,
-        think: false,
+        think: !disableThinking,
         options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit },
       }),
     });
@@ -351,7 +354,7 @@ export async function completeChat(options: {
       messages: options.messages,
       stream: false,
       max_tokens: limit,
-      ...extraBody(options.settings, true),
+      ...extraBody(options.settings, disableThinking),
     }),
   });
 
