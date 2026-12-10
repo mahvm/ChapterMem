@@ -2,10 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
-import { refreshWarnings } from '@/server/book-actions';
 import { formatCount, getBookMeta, getBookWarnings } from '@/server/books';
 import { BookEditForm } from './BookEditForm';
 import { DeleteBookButton } from './DeleteBookButton';
+import { RefreshWarningsButton } from './RefreshWarningsButton';
 
 export const instant = false;
 
@@ -129,15 +129,7 @@ export default async function BookInfoPage({ params }: Props) {
           <h2 className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
             解析告警（{warnings.length}）
           </h2>
-          <form action={refreshWarnings}>
-            <input type="hidden" name="id" value={id} />
-            <button
-              type="submit"
-              className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-            >
-              重新检查
-            </button>
-          </form>
+          <RefreshWarningsButton id={id} />
         </div>
 
         {Object.keys(kinds).length > 0 && (

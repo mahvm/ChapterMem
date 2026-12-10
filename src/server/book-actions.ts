@@ -17,16 +17,23 @@ export async function removeBook(formData: FormData): Promise<void> {
   redirect('/');
 }
 
-/** 手动重新计算解析告警 */
-export async function refreshWarnings(formData: FormData): Promise<void> {
-  const id = String(formData.get('id') ?? '').trim();
-  if (!id) return;
+export type RefreshState = { count: number } | { error: string } | null;
 
-  await recomputeWarnings(id);
+/** 手动重新计算解析告警，返回最新条数供前端提示 */
+export async function refreshWarnings(
+  _prev: RefreshState,
+  formData: FormData,
+): Promise<RefreshState> {
+  const id = String(formData.get('id') ?? '').trim();
+  if (!id) return { error: '缺少书籍 ID' };
+
+  const count = await recomputeWarnings(id);
 
   revalidatePath('/');
   revalidatePath(`/books/${id}`);
   revalidatePath(`/books/${id}/info`);
+
+  return { count };
 }
 
 export async function saveBookMeta(
