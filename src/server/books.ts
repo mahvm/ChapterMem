@@ -300,6 +300,15 @@ export async function recomputeWarnings(bookId: string): Promise<number> {
   return warnings.length;
 }
 
+/** 删除整本书及其全部章节，不可恢复 */
+export async function deleteBook(bookId: string): Promise<void> {
+  const db = getDb();
+  withTransaction(db, () => {
+    db.prepare('DELETE FROM chapters WHERE book_id = ?').run(bookId);
+    db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
+  });
+}
+
 /** 手工修正书籍信息 */
 export async function updateBookMeta(
   id: string,

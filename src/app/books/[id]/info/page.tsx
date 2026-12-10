@@ -5,6 +5,7 @@ import { connection } from 'next/server';
 import { refreshWarnings } from '@/server/book-actions';
 import { formatCount, getBookMeta, getBookWarnings } from '@/server/books';
 import { BookEditForm } from './BookEditForm';
+import { DeleteBookButton } from './DeleteBookButton';
 
 export const instant = false;
 
@@ -124,18 +125,10 @@ export default async function BookInfoPage({ params }: Props) {
       )}
 
       <section>
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
             解析告警（{warnings.length}）
           </h2>
-          {Object.entries(kinds).map(([kind, count]) => (
-            <span
-              key={kind}
-              className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs text-amber-700 dark:bg-amber-950 dark:text-amber-400"
-            >
-              {KIND_LABEL[kind] ?? kind} {count}
-            </span>
-          ))}
           <form action={refreshWarnings}>
             <input type="hidden" name="id" value={id} />
             <button
@@ -146,6 +139,19 @@ export default async function BookInfoPage({ params }: Props) {
             </button>
           </form>
         </div>
+
+        {Object.keys(kinds).length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {Object.entries(kinds).map(([kind, count]) => (
+              <span
+                key={kind}
+                className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs text-amber-700 dark:bg-amber-950 dark:text-amber-400"
+              >
+                {KIND_LABEL[kind] ?? kind} {count}
+              </span>
+            ))}
+          </div>
+        )}
 
         {warnings.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 px-4 py-10 text-center text-sm text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
@@ -192,6 +198,11 @@ export default async function BookInfoPage({ params }: Props) {
             </div>
           </>
         )}
+      </section>
+
+      <section className="mt-12 border-t border-zinc-200 pt-6 dark:border-zinc-800">
+        <h2 className="mb-3 text-sm font-medium text-red-600 dark:text-red-400">危险操作</h2>
+        <DeleteBookButton bookId={id} bookName={book.name} />
       </section>
     </main>
   );

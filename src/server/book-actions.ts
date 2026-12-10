@@ -1,9 +1,21 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { getBookMeta, recomputeWarnings, updateBookMeta } from './books.ts';
+import { redirect } from 'next/navigation';
+import { deleteBook, getBookMeta, recomputeWarnings, updateBookMeta } from './books.ts';
 
 export type EditBookState = { error?: string; ok?: boolean } | null;
+
+/** 删除整本书（含全部章节） */
+export async function removeBook(formData: FormData): Promise<void> {
+  const id = String(formData.get('id') ?? '').trim();
+  if (!id) return;
+
+  await deleteBook(id);
+
+  revalidatePath('/');
+  redirect('/');
+}
 
 /** 手动重新计算解析告警 */
 export async function refreshWarnings(formData: FormData): Promise<void> {
