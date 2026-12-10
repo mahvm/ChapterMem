@@ -36,6 +36,48 @@
   }
 }
 
+/* 「正在思考」文字流光 */
+@keyframes thinking-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+.thinking-shimmer {
+  color: transparent;
+  background: linear-gradient(
+      90deg,
+      #71717a 0%,
+      #71717a 40%,
+      #d4d4d8 50%,
+      #71717a 60%,
+      #71717a 100%
+    )
+    0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: thinking-shimmer 2s ease-out infinite;
+}
+
+@media (prefers-color-scheme: dark) {
+  .thinking-shimmer {
+    background: linear-gradient(
+        90deg,
+        #a1a1aa 0%,
+        #a1a1aa 40%,
+        #52525b 50%,
+        #a1a1aa 60%,
+        #a1a1aa 100%
+      )
+      0 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+}
+
 /* 章节目录页条目 */
 .list-link {
   display: flex;

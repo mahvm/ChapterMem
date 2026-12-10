@@ -48,6 +48,8 @@ export async function POST(request: Request) {
 
       let text = '';
       let thinking = '';
+      let firstReasoningAt = 0;
+      let firstContentAt = 0;
       let status: 'done' | 'stopped' | 'error' = 'done';
       let error: string | null = null;
 
@@ -57,10 +59,12 @@ export async function POST(request: Request) {
           messages,
           signal: request.signal,
           onReasoning: (piece) => {
+            if (!firstReasoningAt) firstReasoningAt = Date.now();
             thinking += piece;
             send({ type: 'reasoning', text: piece });
           },
           onDelta: (piece) => {
+            if (!firstContentAt) firstContentAt = Date.now();
             text += piece;
             send({ type: 'delta', text: piece });
           },
@@ -78,11 +82,17 @@ export async function POST(request: Request) {
         }
       } finally {
         if (text.trim() || thinking.trim() || status === 'error') {
+          const thinkingMs =
+            thinking.trim() && firstReasoningAt
+              ? Math.max(0, (firstContentAt || Date.now()) - firstReasoningAt)
+              : undefined;
+
           const id = await appendMessage({
             sessionId,
             role: 'assistant',
             content: text,
             thinking: thinking.trim() ? thinking : undefined,
+            thinkingMs,
             status,
           });
           send({ type: 'done', messageId: id, status });

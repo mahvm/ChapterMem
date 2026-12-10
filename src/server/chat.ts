@@ -22,6 +22,8 @@ export interface ChatMessage {
   content: string;
   /** 思考过程（模型可见的推理内容），可能为空 */
   thinking: string | null;
+  /** 思考耗时（毫秒），用于显示「已思考（用时 N 秒）」 */
+  thinkingMs: number | null;
   status: MessageStatus;
   error: string | null;
   createdAt: string;
@@ -47,6 +49,7 @@ function ensureTables(): void {
       role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
       content    TEXT NOT NULL DEFAULT '',
       thinking   TEXT,
+      thinking_ms INTEGER,
       status     TEXT NOT NULL DEFAULT 'done'
                  CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
       error      TEXT,
@@ -63,6 +66,9 @@ function ensureTables(): void {
     .all() as { name: string }[];
   if (!columns.some((c) => c.name === 'thinking')) {
     getDb().exec('ALTER TABLE chat_messages ADD COLUMN thinking TEXT');
+  }
+  if (!columns.some((c) => c.name === 'thinking_ms')) {
+    getDb().exec('ALTER TABLE chat_messages ADD COLUMN thinking_ms INTEGER');
   }
 
   ensured = true;
@@ -86,6 +92,7 @@ function toMessage(r: Record<string, unknown>): ChatMessage {
     role: String(r.role) as MessageRole,
     content: String(r.content),
     thinking: r.thinking === null || r.thinking === undefined ? null : String(r.thinking),
+    thinkingMs: r.thinking_ms === null || r.thinking_ms === undefined ? null : Number(r.thinking_ms),
     status: String(r.status) as MessageStatus,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
@@ -140,20 +147,22 @@ export async function appendMessage(input: {
   role: MessageRole;
   content: string;
   thinking?: string;
+  thinkingMs?: number;
   status?: MessageStatus;
 }): Promise<number> {
   ensureTables();
   const now = nowIso();
   const info = getDb()
     .prepare(
-      `INSERT INTO chat_messages (session_id, role, content, thinking, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO chat_messages (session_id, role, content, thinking, thinking_ms, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.sessionId,
       input.role,
       input.content,
       input.thinking ?? null,
+      input.thinkingMs ?? null,
       input.status ?? 'done',
       now,
     );

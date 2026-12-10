@@ -27,6 +27,7 @@ export default async function ChatPage({ searchParams }: Props) {
       role: m.role,
       content: m.content,
       thinking: m.thinking ?? undefined,
+      thinkingMs: m.thinkingMs ?? undefined,
       failed: m.status === 'error',
     }));
 

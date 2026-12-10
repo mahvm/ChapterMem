@@ -8,9 +8,81 @@ export type PanelMessage = {
   content: string;
   /** 模型的思考过程，浅色折叠展示 */
   thinking?: string;
+  /** 思考耗时（毫秒） */
+  thinkingMs?: number;
   pending?: boolean;
   failed?: boolean;
 };
+
+/** 思考块：图标 + 标题 + 折叠箭头，展开后是竖线时间线样式 */
+function ThinkingBlock({
+  text,
+  pending,
+  durationMs,
+}: {
+  text: string;
+  pending?: boolean;
+  durationMs?: number;
+}) {
+  const [open, setOpen] = useState(true);
+  const seconds = durationMs && durationMs > 0 ? Math.max(1, Math.round(durationMs / 1000)) : null;
+  const title = pending
+    ? '正在思考'
+    : seconds
+      ? `已思考（用时 ${seconds} 秒）`
+      : '已思考';
+
+  return (
+    <div className="mb-3">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="flex h-8 w-full items-center gap-1.5 text-left text-sm text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+      >
+        <svg
+          viewBox="0 0 16 16"
+          className="size-4 shrink-0"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M8 1.8a4.4 4.4 0 0 0-2.5 8v1.5h5V9.8A4.4 4.4 0 0 0 8 1.8Z" />
+          <path d="M6.3 13.4h3.4" />
+        </svg>
+        <span className={pending ? 'thinking-shimmer' : undefined}>{title}</span>
+        <svg
+          viewBox="0 0 16 16"
+          className={`size-3.5 shrink-0 transition-transform ${open ? '' : '-rotate-90'}`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M4 6.5 8 10.5l4-4" />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="relative pl-6">
+          <span className="absolute top-0 left-[7px] h-full w-px bg-zinc-200 dark:bg-zinc-800" />
+          <span className="absolute top-1.5 left-0 flex size-4 items-center justify-center">
+            <span
+              className={`size-[5px] rounded-full ${
+                pending ? 'animate-pulse bg-zinc-400' : 'bg-zinc-300 dark:bg-zinc-600'
+              }`}
+            />
+          </span>
+          <div className="max-h-80 overflow-y-auto py-1 text-[13px] leading-6 whitespace-pre-wrap text-zinc-500 dark:text-zinc-400">
+            {text}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ChatPanel({
   sessionId,
@@ -53,6 +125,9 @@ export function ChatPanel({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let thinkStart = 0;
+    let contentStart = 0;
+
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -89,6 +164,7 @@ export function ChatPanel({
           }
 
           if (payload.type === 'reasoning' && payload.text) {
+            if (!thinkStart) thinkStart = Date.now();
             const piece = payload.text;
             setMessages((list) => {
               const copy = [...list];
@@ -98,6 +174,7 @@ export function ChatPanel({
               return copy;
             });
           } else if (payload.type === 'delta' && payload.text) {
+            if (!contentStart) contentStart = Date.now();
             const piece = payload.text;
             setMessages((list) => {
               const copy = [...list];
@@ -140,10 +217,15 @@ export function ChatPanel({
         });
       }
     } finally {
+      const thinkingMs =
+        thinkStart > 0 ? Math.max(0, (contentStart || Date.now()) - thinkStart) : undefined;
+
       setBusy(false);
       abortRef.current = null;
       setMessages((list) =>
-        list.map((m) => (m.pending ? { ...m, pending: false } : m)),
+        list.map((m) =>
+          m.pending ? { ...m, pending: false, thinkingMs: m.thinkingMs ?? thinkingMs } : m,
+        ),
       );
       router.refresh();
     }
@@ -159,54 +241,45 @@ export function ChatPanel({
             </p>
           )}
 
-          {messages.map((message, index) => (
-            <div
-              key={index}
-              className={message.role === 'user' ? 'flex justify-end' : 'flex justify-start'}
-            >
-              <div
-                className={
-                  message.role === 'user'
-                    ? 'max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-zinc-900 px-4 py-2.5 text-sm leading-7 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                    : `max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-bl-sm border px-4 py-2.5 text-sm leading-7 ${
-                        message.failed
-                          ? 'border-red-200 text-red-600 dark:border-red-900 dark:text-red-400'
-                          : 'border-zinc-200 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200'
-                      }`
-                }
-              >
-                {message.role === 'assistant' && message.thinking && (
-                  <div className="mb-2">
-                    {message.pending ? (
-                      <div className="max-h-52 overflow-y-auto rounded-md bg-zinc-50 px-2.5 py-2 dark:bg-zinc-900">
-                        <span className="mb-1 block text-[11px] text-zinc-400 dark:text-zinc-500">
-                          思考中…
-                        </span>
-                        <div className="whitespace-pre-wrap text-xs leading-6 text-zinc-500 dark:text-zinc-400">
-                          {message.thinking}
-                        </div>
-                      </div>
-                    ) : (
-                      <details>
-                        <summary className="cursor-pointer select-none text-xs text-zinc-400 transition-colors hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300">
-                          思考过程
-                        </summary>
-                        <div className="mt-1.5 max-h-52 overflow-y-auto rounded-md bg-zinc-50 px-2.5 py-2 whitespace-pre-wrap text-xs leading-6 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                          {message.thinking}
-                        </div>
-                      </details>
-                    )}
-                  </div>
-                )}
-
-                {message.content ||
-                  (message.pending && !message.thinking ? '…' : '')}
-                {message.pending && (message.content || message.thinking) && (
-                  <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-current align-middle" />
-                )}
+          {messages.map((message, index) =>
+            message.role === 'user' ? (
+              <div key={index} className="flex justify-end">
+                <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-zinc-900 px-4 py-2.5 text-sm leading-7 text-white dark:bg-zinc-100 dark:text-zinc-900">
+                  {message.content}
+                </div>
               </div>
-            </div>
-          ))}
+            ) : (
+              <div key={index} className="flex justify-start">
+                <div className="w-full min-w-0">
+                  {message.thinking && (
+                    <ThinkingBlock
+                      text={message.thinking}
+                      pending={message.pending}
+                      durationMs={message.thinkingMs}
+                    />
+                  )}
+
+                  {message.content ? (
+                    <div
+                      className={`whitespace-pre-wrap text-[15px] leading-8 ${
+                        message.failed
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-zinc-800 dark:text-zinc-200'
+                      }`}
+                    >
+                      {message.content}
+                    </div>
+                  ) : message.pending ? (
+                    <span className="text-sm text-zinc-400 dark:text-zinc-500">…</span>
+                  ) : null}
+
+                  {message.pending && message.content && (
+                    <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                  )}
+                </div>
+              </div>
+            ),
+          )}
           <div ref={bottomRef} />
         </div>
       </div>
