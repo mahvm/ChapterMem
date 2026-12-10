@@ -73,7 +73,7 @@ export function CompressPanel({
           <RunButton hasContent={false} />
         </form>
         <span className="text-xs text-zinc-400 dark:text-zinc-500">
-          用 {model} 压成原文 40% 以内的「缩微版」
+          用 {model} 压成原文 {Math.round(ratioMax * 100)}% 以内的「缩微版」
         </span>
         {state?.error && (
           <span className="text-xs text-red-600 dark:text-red-400">{state.error}</span>

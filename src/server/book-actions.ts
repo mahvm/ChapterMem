@@ -61,10 +61,23 @@ export async function saveBookMeta(
   if (volumes.length > 100) return { error: '卷数过多（上限 100）' };
   if (volumes.some((v) => v.length > 60)) return { error: '单个卷名超过 60 字' };
 
+  // 压缩率按百分数填写（40 表示 40%），落库时换算成 0–1
+  const maxPct = Number(String(formData.get('ratioMax') ?? book.ratioMax * 100).trim());
+  const minPct = Number(String(formData.get('ratioMin') ?? book.ratioMin * 100).trim());
+
+  if (!Number.isFinite(maxPct) || !Number.isFinite(minPct)) {
+    return { error: '压缩率上限与下限必须是数字' };
+  }
+  if (maxPct <= 0 || maxPct > 100) return { error: '压缩率上限需在 1–100% 之间' };
+  if (minPct < 0 || minPct >= 100) return { error: '压缩率下限需在 0–99% 之间' };
+  if (maxPct <= minPct) return { error: '压缩率上限必须大于下限' };
+
   await updateBookMeta(id, {
     name,
     author: authorRaw || null,
     volumes,
+    ratioMax: maxPct / 100,
+    ratioMin: minPct / 100,
   });
 
   revalidatePath('/');

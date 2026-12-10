@@ -48,7 +48,4 @@ export function buildCompressionPrompt(input: CompressionPromptInput): string {
     .replaceAll('{chapter_text}', input.text);
 }
 
-/** 浓缩字数上限：原文的 40% */
-export function compressionLimit(originalChars: number): number {
-  return Math.max(1, Math.floor(originalChars * 0.4));
-}
+

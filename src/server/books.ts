@@ -20,6 +20,10 @@ export interface BookMeta extends BookSummary {
   sourceFile: string;
   volumes: string[];
   frontMatter: string;
+  /** 章节浓缩默认上限（0–1），必须大于下限 */
+  ratioMax: number;
+  /** 章节浓缩默认下限（0–1） */
+  ratioMin: number;
   updatedAt: string;
 }
 
@@ -102,6 +106,8 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
     volumes: parseVolumes(r.volumes_json),
     warningsCount: Number(r.warnings_count),
     frontMatter: String(r.front_matter ?? ''),
+    ratioMax: Number(r.compression_ratio_max ?? 0.4),
+    ratioMin: Number(r.compression_ratio_min ?? 0.1),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -312,12 +318,24 @@ export async function deleteBook(bookId: string): Promise<void> {
 /** 手工修正书籍信息 */
 export async function updateBookMeta(
   id: string,
-  fields: { name: string; author: string | null; volumes: string[] },
+  fields: {
+    name: string;
+    author: string | null;
+    volumes: string[];
+    ratioMax: number;
+    ratioMin: number;
+  },
 ): Promise<void> {
+  // 最后一道防线：上限必须严格大于下限
+  if (!(fields.ratioMax > fields.ratioMin)) {
+    throw new Error('压缩率上限必须大于下限');
+  }
+
   getDb()
     .prepare(
       `UPDATE books
-          SET name = ?, author = ?, total_volumes = ?, volumes_json = ?, updated_at = ?
+          SET name = ?, author = ?, total_volumes = ?, volumes_json = ?,
+              compression_ratio_max = ?, compression_ratio_min = ?, updated_at = ?
         WHERE id = ?`,
     )
     .run(
@@ -325,6 +343,8 @@ export async function updateBookMeta(
       fields.author,
       fields.volumes.length,
       fields.volumes.length > 0 ? JSON.stringify(fields.volumes) : null,
+      fields.ratioMax,
+      fields.ratioMin,
       nowIso(),
       id,
     );

@@ -20,8 +20,12 @@ CREATE TABLE IF NOT EXISTS books (
   warnings_count INTEGER NOT NULL DEFAULT 0,
   warnings_json  TEXT,
   front_matter   TEXT,
+  -- 章节浓缩的默认比例区间：上限必须大于下限
+  compression_ratio_max REAL NOT NULL DEFAULT 0.4,
+  compression_ratio_min REAL NOT NULL DEFAULT 0.1,
   created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
+  updated_at     TEXT NOT NULL,
+  CHECK (compression_ratio_max > compression_ratio_min)
 );`;
 
 const CHAPTERS_TABLE = `
@@ -116,6 +120,9 @@ export function getDb(): DatabaseSync {
 
   db.exec(BOOKS_TABLE);
   ensureColumn(db, 'books', 'author', 'TEXT');
+  // 老库补列（ALTER 加不了 CHECK，上限大于下限由应用层保证）
+  ensureColumn(db, 'books', 'compression_ratio_max', 'REAL NOT NULL DEFAULT 0.4');
+  ensureColumn(db, 'books', 'compression_ratio_min', 'REAL NOT NULL DEFAULT 0.1');
 
   db.exec(CHAPTERS_TABLE);
   migrateChaptersTable(db);

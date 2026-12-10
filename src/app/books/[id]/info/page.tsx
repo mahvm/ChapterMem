@@ -80,7 +80,14 @@ export default async function BookInfoPage({ params }: Props) {
             编辑书籍信息
           </summary>
           <div className="border-t border-zinc-200 p-4 dark:border-zinc-800">
-            <BookEditForm id={id} name={book.name} author={book.author} volumes={book.volumes} />
+            <BookEditForm
+              id={id}
+              name={book.name}
+              author={book.author}
+              volumes={book.volumes}
+              ratioMax={book.ratioMax}
+              ratioMin={book.ratioMin}
+            />
           </div>
         </details>
       </section>

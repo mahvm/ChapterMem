@@ -1,7 +1,7 @@
-import { getChapter } from './books.ts';
+import { getBookMeta, getChapter } from './books.ts';
 import { saveCompression } from './compression.ts';
 import { completeChat } from './ai/client.ts';
-import { buildCompressionPrompt, compressionLimit } from './ai/prompts.ts';
+import { buildCompressionPrompt } from './ai/prompts.ts';
 import { getAiSettings } from './ai/settings.ts';
 
 export type CompressionState = {
@@ -35,13 +35,19 @@ export async function runCompression(
   if (!chapter) return { error: '章节不存在' };
   if (!chapter.body.trim()) return { error: '本章没有正文，无法压缩' };
 
-  const settings = await getAiSettings();
+  const [settings, book] = await Promise.all([getAiSettings(), getBookMeta(bookId)]);
+
+  // 比例区间来自书籍配置，书本缺失时退回默认值
+  const ratioMax = book?.ratioMax ?? RATIO_MAX;
+  const ratioMin = book?.ratioMin ?? RATIO_MIN;
+
   const originalChars = chapter.chars || chapter.body.length;
-  const maxChars = compressionLimit(originalChars);
+  const maxChars = Math.max(1, Math.floor(originalChars * ratioMax));
 
   console.log(
     `[compress] book=${bookId} idx=${idx} model=${settings.model} ` +
-      `thinking=${settings.taskThinking ? 'on' : 'off'} 原文=${originalChars} 上限=${maxChars}`,
+      `thinking=${settings.taskThinking ? 'on' : 'off'} 原文=${originalChars} ` +
+      `区间=${(ratioMin * 100).toFixed(0)}%~${(ratioMax * 100).toFixed(0)}% 上限=${maxChars}`,
   );
 
   const prompt = buildCompressionPrompt({
@@ -103,8 +109,8 @@ export async function runCompression(
       idx,
       content,
       originalChars,
-      ratioMax: RATIO_MAX,
-      ratioMin: RATIO_MIN,
+      ratioMax,
+      ratioMin,
       model: settings.model,
       thinking: settings.taskThinking,
     });
