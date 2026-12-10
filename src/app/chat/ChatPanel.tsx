@@ -6,6 +6,8 @@ import { useRouter } from 'next/navigation';
 export type PanelMessage = {
   role: 'user' | 'assistant';
   content: string;
+  /** 模型的思考过程，浅色折叠展示 */
+  thinking?: string;
   pending?: boolean;
   failed?: boolean;
 };
@@ -86,7 +88,16 @@ export function ChatPanel({
             continue;
           }
 
-          if (payload.type === 'delta' && payload.text) {
+          if (payload.type === 'reasoning' && payload.text) {
+            const piece = payload.text;
+            setMessages((list) => {
+              const copy = [...list];
+              const last = copy[copy.length - 1];
+              if (last?.role !== 'assistant') return list;
+              copy[copy.length - 1] = { ...last, thinking: (last.thinking ?? '') + piece };
+              return copy;
+            });
+          } else if (payload.type === 'delta' && payload.text) {
             const piece = payload.text;
             setMessages((list) => {
               const copy = [...list];
@@ -164,8 +175,33 @@ export function ChatPanel({
                       }`
                 }
               >
-                {message.content || (message.pending ? '…' : '')}
-                {message.pending && message.content && (
+                {message.role === 'assistant' && message.thinking && (
+                  <div className="mb-2">
+                    {message.pending ? (
+                      <div className="max-h-52 overflow-y-auto rounded-md bg-zinc-50 px-2.5 py-2 dark:bg-zinc-900">
+                        <span className="mb-1 block text-[11px] text-zinc-400 dark:text-zinc-500">
+                          思考中…
+                        </span>
+                        <div className="whitespace-pre-wrap text-xs leading-6 text-zinc-500 dark:text-zinc-400">
+                          {message.thinking}
+                        </div>
+                      </div>
+                    ) : (
+                      <details>
+                        <summary className="cursor-pointer select-none text-xs text-zinc-400 transition-colors hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300">
+                          思考过程
+                        </summary>
+                        <div className="mt-1.5 max-h-52 overflow-y-auto rounded-md bg-zinc-50 px-2.5 py-2 whitespace-pre-wrap text-xs leading-6 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                          {message.thinking}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                )}
+
+                {message.content ||
+                  (message.pending && !message.thinking ? '…' : '')}
+                {message.pending && (message.content || message.thinking) && (
                   <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-current align-middle" />
                 )}
               </div>

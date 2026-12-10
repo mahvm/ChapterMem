@@ -22,10 +22,11 @@ export default async function ChatPage({ searchParams }: Props) {
   const history = active ? await getMessages(active.id) : [];
 
   const initialMessages = history
-    .filter((m) => m.content.trim() !== '')
+    .filter((m) => m.content.trim() !== '' || (m.thinking ?? '').trim() !== '')
     .map((m) => ({
       role: m.role,
       content: m.content,
+      thinking: m.thinking ?? undefined,
       failed: m.status === 'error',
     }));
 

@@ -21,14 +21,16 @@ function headers(settings: AiSettings): Record<string, string> {
 }
 
 /**
- * 本地 Ollama 专用参数：关闭「思考」直接给答案。
- * 思考模型（如 qwen3 系列）在默认模式下会把内容放进 reasoning、content 为空。
- * 只对本地地址附加，避免云端服务因未知字段报错。
+ * 本地 Ollama 专用参数。
+ * 只在「不需要给用户看思考过程」的内部任务（摘要、标题等）里关闭思考，
+ * 对话本身保留思考，由前端以浅色折叠块展示。
  */
-function extraBody(settings: AiSettings): Record<string, unknown> {
+function extraBody(
+  settings: AiSettings,
+  disableThinking: boolean,
+): Record<string, unknown> {
+  if (!disableThinking) return {};
   const local = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(settings.baseUrl);
-  // reasoning_effort: 'none' 是 Ollama 较新版本真正关闭思考的开关；
-  // 只发 think:false 时模型仍会把内容写进 reasoning，导致正文为空。
   return local ? { think: false, reasoning_effort: 'none' } : {};
 }
 
@@ -58,9 +60,12 @@ export async function streamChat(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
+  /** 正文增量 */
   onDelta?: (text: string) => void;
-}): Promise<{ text: string; usage: AiUsage }> {
-  const { settings, messages, signal, onDelta } = options;
+  /** 思考过程增量（Ollama 的 reasoning / DeepSeek 的 reasoning_content） */
+  onReasoning?: (text: string) => void;
+}): Promise<{ text: string; reasoning: string; usage: AiUsage }> {
+  const { settings, messages, signal, onDelta, onReasoning } = options;
 
   const res = await fetch(endpoint(settings.baseUrl), {
     method: 'POST',
@@ -72,7 +77,8 @@ export async function streamChat(options: {
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: CHAT_MAX_TOKENS,
-      ...extraBody(settings),
+      // 对话保留思考过程，前端会以浅色折叠块展示
+      ...extraBody(settings, false),
     }),
   });
 
@@ -84,6 +90,7 @@ export async function streamChat(options: {
   const decoder = new TextDecoder();
   let buffer = '';
   let text = '';
+  let reasoning = '';
   let usage: AiUsage = {};
 
   while (true) {
@@ -100,12 +107,20 @@ export async function streamChat(options: {
       if (!line.startsWith('data:')) continue;
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') {
-        return { text, usage };
+        return { text, reasoning, usage };
       }
 
       try {
         const json = JSON.parse(payload);
         const delta = json?.choices?.[0]?.delta;
+
+        // 思考增量：Ollama 用 reasoning，DeepSeek 用 reasoning_content
+        const think: string | undefined = delta?.reasoning ?? delta?.reasoning_content;
+        if (think) {
+          reasoning += think;
+          onReasoning?.(think);
+        }
+
         const piece: string | undefined = delta?.content;
         if (piece) {
           text += piece;
@@ -123,7 +138,7 @@ export async function streamChat(options: {
     }
   }
 
-  return { text, usage };
+  return { text, reasoning, usage };
 }
 
 /** 非流式对话，用于生成标题、压缩上下文等后台任务 */
@@ -141,7 +156,8 @@ export async function completeChat(options: {
       messages: options.messages,
       stream: false,
       max_tokens: COMPLETE_MAX_TOKENS,
-      ...extraBody(options.settings),
+      // 内部任务（摘要、标题）不需要思考过程，直接给结果
+      ...extraBody(options.settings, true),
     }),
   });
 

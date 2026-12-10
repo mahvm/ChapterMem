@@ -20,6 +20,8 @@ export interface ChatMessage {
   sessionId: string;
   role: MessageRole;
   content: string;
+  /** 思考过程（模型可见的推理内容），可能为空 */
+  thinking: string | null;
   status: MessageStatus;
   error: string | null;
   createdAt: string;
@@ -44,6 +46,7 @@ function ensureTables(): void {
       session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
       role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
       content    TEXT NOT NULL DEFAULT '',
+      thinking   TEXT,
       status     TEXT NOT NULL DEFAULT 'done'
                  CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
       error      TEXT,
@@ -53,6 +56,15 @@ function ensureTables(): void {
     CREATE INDEX IF NOT EXISTS idx_chat_messages_session
       ON chat_messages (session_id, id);
   `);
+
+  // 老库补列：思考过程随消息一起保存，刷新后仍可展开查看
+  const columns = getDb()
+    .prepare('PRAGMA table_info(chat_messages)')
+    .all() as { name: string }[];
+  if (!columns.some((c) => c.name === 'thinking')) {
+    getDb().exec('ALTER TABLE chat_messages ADD COLUMN thinking TEXT');
+  }
+
   ensured = true;
 }
 
@@ -73,6 +85,7 @@ function toMessage(r: Record<string, unknown>): ChatMessage {
     sessionId: String(r.session_id),
     role: String(r.role) as MessageRole,
     content: String(r.content),
+    thinking: r.thinking === null || r.thinking === undefined ? null : String(r.thinking),
     status: String(r.status) as MessageStatus,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
@@ -126,16 +139,24 @@ export async function appendMessage(input: {
   sessionId: string;
   role: MessageRole;
   content: string;
+  thinking?: string;
   status?: MessageStatus;
 }): Promise<number> {
   ensureTables();
   const now = nowIso();
   const info = getDb()
     .prepare(
-      `INSERT INTO chat_messages (session_id, role, content, status, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO chat_messages (session_id, role, content, thinking, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .run(input.sessionId, input.role, input.content, input.status ?? 'done', now);
+    .run(
+      input.sessionId,
+      input.role,
+      input.content,
+      input.thinking ?? null,
+      input.status ?? 'done',
+      now,
+    );
 
   getDb()
     .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
@@ -149,11 +170,14 @@ export async function updateMessage(
   content: string,
   status: MessageStatus,
   error: string | null = null,
+  thinking: string | null = null,
 ): Promise<void> {
   ensureTables();
   getDb()
-    .prepare('UPDATE chat_messages SET content = ?, status = ?, error = ? WHERE id = ?')
-    .run(content, status, error, id);
+    .prepare(
+      'UPDATE chat_messages SET content = ?, thinking = ?, status = ?, error = ? WHERE id = ?',
+    )
+    .run(content, thinking, status, error, id);
 }
 
 export async function deleteSession(id: string): Promise<void> {
