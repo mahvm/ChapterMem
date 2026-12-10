@@ -2,6 +2,25 @@ import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
+import { countDialogueChars } from './text-metrics.ts';
+
+export const DEFAULT_RATIO_MAX = 0.4;
+export const DEFAULT_RATIO_MIN = 0.1;
+
+/**
+ * 本章适用的压缩率上限：
+ * 对话（含引号）占比高时，正文能压的空间就小，取「书配置上限」与「对话占比」中较大者。
+ * 例如对话占 55%，那么这一章最多只能压到 55%，否则会把对话删掉。
+ */
+export function chapterRatioMax(
+  body: string,
+  chars: number,
+  bookRatioMax: number,
+): number {
+  const dialogue = countDialogueChars(body);
+  const ratio = chars > 0 ? dialogue / chars : 0;
+  return Math.min(1, Math.max(bookRatioMax, Number(ratio.toFixed(4))));
+}
 
 export interface BookSummary {
   id: string;
@@ -35,6 +54,10 @@ export interface ChapterLite {
   chars: number;
   volumeIdx: number | null;
   gapExpected: number | null;
+  /** 本章适用的压缩率上限（对话多时会被抬高） */
+  ratioMax: number;
+  /** 本章适用的压缩率下限 */
+  ratioMin: number;
 }
 
 export interface ChapterDetail extends ChapterLite {
@@ -122,11 +145,27 @@ export async function updateChapter(
   const db = getDb();
   const chars = fields.body.replace(/\s/g, '').length;
 
+  const bookRow = db
+    .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
+    .get(bookId) as { compression_ratio_max?: number } | undefined;
+  const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
+
   withTransaction(db, () => {
     db.prepare(
-      `UPDATE chapters SET kind = ?, number = ?, title = ?, body = ?, chars = ?
+      `UPDATE chapters
+          SET kind = ?, number = ?, title = ?, body = ?, chars = ?,
+              compression_ratio_max = ?
         WHERE book_id = ? AND idx = ?`,
-    ).run(fields.kind, fields.number, fields.title, fields.body, chars, bookId, idx);
+    ).run(
+      fields.kind,
+      fields.number,
+      fields.title,
+      fields.body,
+      chars,
+      chapterRatioMax(fields.body, chars, bookMax),
+      bookId,
+      idx,
+    );
 
     db.prepare(
       `UPDATE books
@@ -331,14 +370,15 @@ export async function updateBookMeta(
     throw new Error('压缩率上限必须大于下限');
   }
 
-  getDb()
-    .prepare(
+  const db = getDb();
+
+  withTransaction(db, () => {
+    db.prepare(
       `UPDATE books
           SET name = ?, author = ?, total_volumes = ?, volumes_json = ?,
               compression_ratio_max = ?, compression_ratio_min = ?, updated_at = ?
         WHERE id = ?`,
-    )
-    .run(
+    ).run(
       fields.name,
       fields.author,
       fields.volumes.length,
@@ -348,6 +388,27 @@ export async function updateBookMeta(
       nowIso(),
       id,
     );
+
+    // 书的区间改了，各章的上限跟着重算（仍取「书上限」与「对话占比」的较大者）
+    const rows = db
+      .prepare('SELECT idx, body, chars FROM chapters WHERE book_id = ?')
+      .all(id) as { idx: number; body: string; chars: number }[];
+
+    const updateChapterRatio = db.prepare(
+      `UPDATE chapters
+          SET compression_ratio_max = ?, compression_ratio_min = ?
+        WHERE book_id = ? AND idx = ?`,
+    );
+
+    for (const row of rows) {
+      updateChapterRatio.run(
+        chapterRatioMax(String(row.body), Number(row.chars), fields.ratioMax),
+        fields.ratioMin,
+        id,
+        Number(row.idx),
+      );
+    }
+  });
 }
 
 /** 解析告警明细，详情页用 */
@@ -368,7 +429,8 @@ export async function getBookWarnings(id: string): Promise<Warning[]> {
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected
+      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected,
+              compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ?
         ORDER BY idx ASC`,
@@ -383,13 +445,16 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
+    ratioMax: Number(r.compression_ratio_max ?? DEFAULT_RATIO_MAX),
+    ratioMin: Number(r.compression_ratio_min ?? DEFAULT_RATIO_MIN),
   }));
 });
 
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected, body
+      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected, body,
+              compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
     )
@@ -404,6 +469,8 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
+    ratioMax: Number(r.compression_ratio_max ?? DEFAULT_RATIO_MAX),
+    ratioMin: Number(r.compression_ratio_min ?? DEFAULT_RATIO_MIN),
     body: String(r.body),
   };
 }
@@ -424,8 +491,9 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertChapter = db.prepare(
     `INSERT INTO chapters
-       (book_id, idx, volume_idx, number, kind, title, body, chars, gap_expected)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (book_id, idx, volume_idx, number, kind, title, body, chars,
+        compression_ratio_max, compression_ratio_min, gap_expected)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   withTransaction(db, () => {
@@ -457,6 +525,8 @@ export async function saveBook(data: NovelData): Promise<string> {
         c.title,
         c.body,
         c.chars,
+        chapterRatioMax(c.body, c.chars, DEFAULT_RATIO_MAX),
+        DEFAULT_RATIO_MIN,
         c.numberGap?.expected ?? null,
       );
     }

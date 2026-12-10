@@ -1,4 +1,5 @@
 import { cnToInt } from './cn-number.ts';
+import { countChars } from '../text-metrics.ts';
 
 const NUM = '[0-9一二三四五六七八九十百千零两]';
 
@@ -161,7 +162,7 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
     if (!current) return;
     const body = buffer.join('\n').replace(/^[\s\n]+|[\s\n]+$/g, '');
     current.body = body;
-    current.chars = body.replace(/\s/g, '').length;
+    current.chars = countChars(body);
     chapters.push(current);
     buffer = [];
   };

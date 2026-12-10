@@ -1,4 +1,4 @@
-import { getBookMeta, getChapter } from './books.ts';
+import { getChapter } from './books.ts';
 import { saveCompression } from './compression.ts';
 import { completeChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
@@ -35,11 +35,11 @@ export async function runCompression(
   if (!chapter) return { error: '章节不存在' };
   if (!chapter.body.trim()) return { error: '本章没有正文，无法压缩' };
 
-  const [settings, book] = await Promise.all([getAiSettings(), getBookMeta(bookId)]);
+  const settings = await getAiSettings();
 
-  // 比例区间来自书籍配置，书本缺失时退回默认值
-  const ratioMax = book?.ratioMax ?? RATIO_MAX;
-  const ratioMin = book?.ratioMin ?? RATIO_MIN;
+  // 每章的上限在解析时已按对话占比算好（对话多则上限更高），直接用它
+  const ratioMax = chapter.ratioMax ?? RATIO_MAX;
+  const ratioMin = chapter.ratioMin ?? RATIO_MIN;
 
   const originalChars = chapter.chars || chapter.body.length;
   const maxChars = Math.max(1, Math.floor(originalChars * ratioMax));

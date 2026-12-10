@@ -142,8 +142,8 @@ export default async function ChapterPage({ params }: Props) {
           initialRatio={compression?.ratio ?? null}
           initialModel={compression?.model ?? null}
           initialThinking={compression?.thinking ?? false}
-          ratioMax={compression?.ratioMax ?? book.ratioMax}
-          ratioMin={compression?.ratioMin ?? book.ratioMin}
+          ratioMax={compression?.ratioMax ?? chapter.ratioMax}
+          ratioMin={compression?.ratioMin ?? chapter.ratioMin}
           originalChars={chapter.chars}
           model={aiSettings.model}
         />
