@@ -3,6 +3,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/books';
+import { getCompression } from '@/server/compression';
+import { getAiSettings } from '@/server/ai/settings';
+import { CompressPanel } from './CompressPanel';
 import { chapterLabel } from '@/server/parse/novel';
 import { ChapterTocScroller } from './ChapterTocScroller';
 import { TocToggle } from './TocToggle';
@@ -24,10 +27,12 @@ export default async function ChapterPage({ params }: Props) {
   const current = Number(index);
   if (!Number.isInteger(current) || current < 1) notFound();
 
-  const [book, chapters, chapter] = await Promise.all([
+  const [book, chapters, chapter, compression, aiSettings] = await Promise.all([
     getBookMeta(id),
     listChapters(id),
     getChapter(id, current),
+    getCompression(id, current),
+    getAiSettings(),
   ]);
   if (!book || !chapter) notFound();
 
@@ -128,6 +133,15 @@ export default async function ChapterPage({ params }: Props) {
             </Link>
           </div>
         </header>
+
+        <CompressPanel
+          bookId={id}
+          idx={current}
+          initialContent={compression?.content ?? null}
+          initialChars={compression?.chars ?? null}
+          originalChars={chapter.chars}
+          model={aiSettings.model}
+        />
 
         <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">
           {paragraphs.map((paragraph, i) => (
