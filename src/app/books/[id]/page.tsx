@@ -5,6 +5,8 @@ import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
 import { addChapter } from '@/server/chapter-actions';
 import { chapterLabel } from '@/server/parse/novel';
+import { countPending, getActiveJob, getLatestJob } from '@/server/compression-jobs';
+import { BatchCompress } from './BatchCompress';
 
 export const instant = false;
 
@@ -22,7 +24,24 @@ export default async function BookPage({ params }: Props) {
   const book = await getBookMeta(id);
   if (!book) notFound();
 
-  const chapters = await listChapters(id);
+  const [chapters, activeJob, latestJob, pendingCount] = await Promise.all([
+    listChapters(id),
+    getActiveJob(id),
+    getLatestJob(id),
+    countPending(id),
+  ]);
+
+  const job = activeJob ?? latestJob;
+  const jobView = job
+    ? {
+        id: job.id,
+        status: job.status,
+        total: job.total,
+        done: job.done,
+        failed: job.failed,
+        currentIdx: job.currentIdx,
+      }
+    : null;
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
@@ -76,6 +95,10 @@ export default async function BookPage({ params }: Props) {
           </form>
         </div>
       </header>
+
+      <section className="mb-8">
+        <BatchCompress bookId={id} initialJob={jobView} pendingCount={pendingCount} />
+      </section>
 
       <ol className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">
         {chapters.map((chapter) => (
