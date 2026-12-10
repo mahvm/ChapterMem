@@ -43,11 +43,14 @@ export async function runCompression(
 
   const originalChars = chapter.chars || chapter.body.length;
   const maxChars = Math.max(1, Math.floor(originalChars * ratioMax));
+  // 下限也要落成具体字数，且必须小于上限
+  const minChars = Math.min(Math.floor(originalChars * ratioMin), Math.max(0, maxChars - 1));
 
   console.log(
     `[compress] book=${bookId} idx=${idx} model=${settings.model} ` +
       `thinking=${settings.taskThinking ? 'on' : 'off'} 原文=${originalChars} ` +
-      `区间=${(ratioMin * 100).toFixed(0)}%~${(ratioMax * 100).toFixed(0)}% 上限=${maxChars}`,
+      `区间=${(ratioMin * 100).toFixed(0)}%~${(ratioMax * 100).toFixed(0)}% ` +
+      `字数=${minChars}~${maxChars}`,
   );
 
   const prompt = buildCompressionPrompt({
@@ -55,6 +58,7 @@ export async function runCompression(
     title: chapter.title || '',
     text: chapter.body,
     maxChars,
+    minChars,
   });
 
   const maxTokens = Math.min(32768, Math.ceil(maxChars * 2) + 512);
