@@ -252,6 +252,54 @@ export async function moveChapter(
   return target;
 }
 
+/**
+ * 按当前章节重新计算编号断档告警。
+ * 章节被编辑、移动、删除、新建后都应调用，否则告警会停留在解析时的快照。
+ * 只重新检测「编号断档」——句号挡下、编号为零两类针对的是未被采纳的行，
+ * 章节改动后已无法复现，重新计算时自然清除。
+ */
+export async function recomputeWarnings(bookId: string): Promise<number> {
+  const db = getDb();
+
+  const rows = db
+    .prepare(
+      `SELECT idx, kind, number
+         FROM chapters
+        WHERE book_id = ?
+        ORDER BY idx ASC`,
+    )
+    .all(bookId) as { idx: number; kind: string; number: number | null }[];
+
+  const warnings: Warning[] = [];
+  let expected: number | null = null;
+
+  for (const row of rows) {
+    if (row.kind !== 'chapter' || row.number === null) continue;
+
+    if (expected !== null && row.number !== expected) {
+      warnings.push({
+        kind: 'number-gap',
+        line: Number(row.idx),
+        expected,
+        actual: Number(row.number),
+        text: `第${row.number}章`,
+      });
+    }
+    expected = Number(row.number) + 1;
+  }
+
+  db.prepare(
+    `UPDATE books SET warnings_count = ?, warnings_json = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+    warnings.length,
+    warnings.length > 0 ? JSON.stringify(warnings) : null,
+    nowIso(),
+    bookId,
+  );
+
+  return warnings.length;
+}
+
 /** 手工修正书籍信息 */
 export async function updateBookMeta(
   id: string,

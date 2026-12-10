@@ -1,9 +1,21 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { getBookMeta, updateBookMeta } from './books.ts';
+import { getBookMeta, recomputeWarnings, updateBookMeta } from './books.ts';
 
 export type EditBookState = { error?: string; ok?: boolean } | null;
+
+/** 手动重新计算解析告警 */
+export async function refreshWarnings(formData: FormData): Promise<void> {
+  const id = String(formData.get('id') ?? '').trim();
+  if (!id) return;
+
+  await recomputeWarnings(id);
+
+  revalidatePath('/');
+  revalidatePath(`/books/${id}`);
+  revalidatePath(`/books/${id}/info`);
+}
 
 export async function saveBookMeta(
   _prev: EditBookState,

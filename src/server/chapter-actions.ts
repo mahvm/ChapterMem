@@ -7,6 +7,7 @@ import {
   deleteChapter,
   getChapter,
   moveChapter,
+  recomputeWarnings,
   updateChapter,
 } from './books.ts';
 import type { ChapterKind } from './parse/novel.ts';
@@ -15,7 +16,9 @@ const KINDS: ChapterKind[] = ['chapter', '番外', '序章', '楔子', '尾声']
 
 export type ChapterEditState = { error?: string; ok?: boolean } | null;
 
-function revalidateBook(bookId: string): void {
+/** 章节改动后：重算告警 + 刷新相关页面 */
+async function afterChapterChange(bookId: string): Promise<void> {
+  await recomputeWarnings(bookId);
   revalidatePath('/');
   revalidatePath(`/books/${bookId}`);
   revalidatePath(`/books/${bookId}/info`);
@@ -56,7 +59,7 @@ export async function saveChapter(
     body,
   });
 
-  revalidateBook(bookId);
+  await afterChapterChange(bookId);
   revalidatePath(`/books/${bookId}/chapters/${idx}`);
 
   return { ok: true };
@@ -78,7 +81,7 @@ export async function addChapter(formData: FormData): Promise<void> {
 
   const idx = await createChapter(bookId, target);
 
-  revalidateBook(bookId);
+  await afterChapterChange(bookId);
   redirect(`/books/${bookId}/chapters/${idx}/edit`);
 }
 
@@ -90,7 +93,7 @@ export async function removeChapter(formData: FormData): Promise<void> {
 
   await deleteChapter(bookId, idx);
 
-  revalidateBook(bookId);
+  await afterChapterChange(bookId);
   redirect(`/books/${bookId}`);
 }
 
@@ -103,6 +106,6 @@ export async function shiftChapter(formData: FormData): Promise<void> {
 
   const nextIdx = await moveChapter(bookId, idx, dir);
 
-  revalidateBook(bookId);
+  await afterChapterChange(bookId);
   redirect(`/books/${bookId}/chapters/${nextIdx}/edit`);
 }
