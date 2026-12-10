@@ -1,111 +1,89 @@
 import { getDb, nowIso } from './db.ts';
 
 export interface ChapterCompression {
-  chapterId: number;
-  bookId: string;
   idx: number;
   content: string;
+  /** 压缩后字数 */
   chars: number;
-  model: string | null;
-  createdAt: string;
-  updatedAt: string;
+  /** 压缩后 / 原始，0–1 */
+  ratio: number;
 }
 
-let ensured = false;
-
-function ensureTable(): void {
-  if (ensured) return;
-  getDb().exec(`
-    CREATE TABLE IF NOT EXISTS chapter_compressions (
-      chapter_id INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
-      book_id    TEXT NOT NULL,
-      idx        INTEGER NOT NULL,
-      content    TEXT NOT NULL,
-      chars      INTEGER NOT NULL,
-      model      TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_compressions_book
-      ON chapter_compressions (book_id, idx);
-  `);
-  ensured = true;
-}
-
-function toRecord(r: Record<string, unknown>): ChapterCompression {
-  return {
-    chapterId: Number(r.chapter_id),
-    bookId: String(r.book_id),
-    idx: Number(r.idx),
-    content: String(r.content),
-    chars: Number(r.chars),
-    model: r.model === null ? null : String(r.model),
-    createdAt: String(r.created_at),
-    updatedAt: String(r.updated_at),
-  };
-}
-
+/** 读取某章的浓缩正文（存在 chapters.body_compressed） */
 export async function getCompression(
   bookId: string,
   idx: number,
 ): Promise<ChapterCompression | null> {
-  ensureTable();
   const row = getDb()
-    .prepare('SELECT * FROM chapter_compressions WHERE book_id = ? AND idx = ?')
+    .prepare(
+      `SELECT idx, body_compressed, compression_ratio
+         FROM chapters
+        WHERE book_id = ? AND idx = ? AND body_compressed IS NOT NULL`,
+    )
     .get(bookId, idx) as Record<string, unknown> | undefined;
-  return row ? toRecord(row) : null;
+
+  if (!row) return null;
+  const content = String(row.body_compressed);
+
+  return {
+    idx: Number(row.idx),
+    content,
+    chars: Number(row.compression_ratio) > 0
+      ? Math.round(content.replace(/\s/g, '').length)
+      : content.length,
+    ratio: Number(row.compression_ratio),
+  };
 }
 
-/** 已压缩的章节序号集合，用于目录打标 */
+/** 已浓缩的章节序号集合，用于目录打标 */
 export async function listCompressedIdx(bookId: string): Promise<Set<number>> {
-  ensureTable();
   const rows = getDb()
-    .prepare('SELECT idx FROM chapter_compressions WHERE book_id = ?')
+    .prepare(
+      'SELECT idx FROM chapters WHERE book_id = ? AND body_compressed IS NOT NULL',
+    )
     .all(bookId) as { idx: number }[];
   return new Set(rows.map((r) => Number(r.idx)));
 }
 
+/** 写入浓缩正文与压缩率（压缩率 = 压缩后字数 / 原始字数） */
 export async function saveCompression(input: {
   bookId: string;
   idx: number;
   content: string;
-  model: string | null;
-}): Promise<void> {
-  ensureTable();
-  const now = nowIso();
-  const chars = input.content.replace(/\s/g, '').length;
+  originalChars: number;
+}): Promise<number> {
+  const compressedChars = input.content.replace(/\s/g, '').length;
+  const ratio =
+    input.originalChars > 0
+      ? Math.min(1, Math.max(0.01, compressedChars / input.originalChars))
+      : 0.4;
 
   getDb()
     .prepare(
-      `INSERT INTO chapter_compressions
-         (chapter_id, book_id, idx, content, chars, model, created_at, updated_at)
-       VALUES (
-         (SELECT id FROM chapters WHERE book_id = ? AND idx = ?),
-         ?, ?, ?, ?, ?, ?, ?
-       )
-       ON CONFLICT(chapter_id) DO UPDATE SET
-         content    = excluded.content,
-         chars      = excluded.chars,
-         model      = excluded.model,
-         updated_at = excluded.updated_at`,
+      `UPDATE chapters
+          SET body_compressed = ?, compression_ratio = ?
+        WHERE book_id = ? AND idx = ?`,
     )
-    .run(
-      input.bookId,
-      input.idx,
-      input.bookId,
-      input.idx,
-      input.content,
-      chars,
-      input.model,
-      now,
-      now,
-    );
+    .run(input.content, ratio, input.bookId, input.idx);
+
+  getDb()
+    .prepare('UPDATE books SET updated_at = ? WHERE id = ?')
+    .run(nowIso(), input.bookId);
+
+  return ratio;
 }
 
+/** 删除浓缩：压缩正文置空、压缩率回到 100%（满足表上的 CHECK 约束） */
 export async function deleteCompression(bookId: string, idx: number): Promise<void> {
-  ensureTable();
   getDb()
-    .prepare('DELETE FROM chapter_compressions WHERE book_id = ? AND idx = ?')
+    .prepare(
+      `UPDATE chapters
+          SET body_compressed = NULL, compression_ratio = 1.0
+        WHERE book_id = ? AND idx = ?`,
+    )
     .run(bookId, idx);
+
+  getDb()
+    .prepare('UPDATE books SET updated_at = ? WHERE id = ?')
+    .run(nowIso(), bookId);
 }

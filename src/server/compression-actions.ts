@@ -53,7 +53,7 @@ export async function compressChapter(
       bookId,
       idx,
       content,
-      model: settings.model,
+      originalChars: chapter.chars || chapter.body.length,
     });
 
     revalidatePath(`/books/${bookId}`);

@@ -26,6 +26,7 @@ export function CompressPanel({
   idx,
   initialContent,
   initialChars,
+  initialRatio,
   originalChars,
   model,
 }: {
@@ -33,6 +34,7 @@ export function CompressPanel({
   idx: number;
   initialContent: string | null;
   initialChars: number | null;
+  initialRatio: number | null;
   originalChars: number;
   model: string;
 }) {
@@ -42,9 +44,12 @@ export function CompressPanel({
   const content = state?.ok ? (state.content ?? null) : initialContent;
   const chars = state?.ok ? (state.chars ?? null) : initialChars;
 
-  const ratio =
-    content && chars && originalChars > 0
-      ? `${Math.round((chars / originalChars) * 100)}%`
+  const ratio = state?.ok
+    ? chars && originalChars > 0
+      ? Math.round((chars / originalChars) * 100)
+      : null
+    : initialRatio
+      ? Math.round(initialRatio * 100)
       : null;
 
   if (!content) {
@@ -71,7 +76,7 @@ export function CompressPanel({
         <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <span className="font-medium text-zinc-700 dark:text-zinc-200">浓缩版</span>
           <span>
-            {chars} 字 / 原文 {originalChars} 字{ratio ? `（${ratio}）` : ''}
+            {chars} 字 / 原文 {originalChars} 字{ratio ? `（${ratio}%）` : ''}
           </span>
           <button
             type="button"

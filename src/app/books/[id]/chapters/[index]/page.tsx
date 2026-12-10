@@ -139,6 +139,7 @@ export default async function ChapterPage({ params }: Props) {
           idx={current}
           initialContent={compression?.content ?? null}
           initialChars={compression?.chars ?? null}
+          initialRatio={compression?.ratio ?? null}
           originalChars={chapter.chars}
           model={aiSettings.model}
         />
