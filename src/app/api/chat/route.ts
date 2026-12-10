@@ -3,7 +3,7 @@ import { buildContext } from '@/server/ai/context';
 import { streamChat } from '@/server/ai/client';
 import { getAiSettings } from '@/server/ai/settings';
 
-type Body = { sessionId?: string; content?: string };
+type Body = { sessionId?: string; content?: string; thinking?: boolean };
 
 export async function POST(request: Request) {
   let body: Body;
@@ -58,6 +58,7 @@ export async function POST(request: Request) {
           settings,
           messages,
           signal: request.signal,
+          disableThinking: body.thinking === false,
           onReasoning: (piece) => {
             if (!firstReasoningAt) firstReasoningAt = Date.now();
             thinking += piece;

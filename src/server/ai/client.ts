@@ -68,7 +68,11 @@ async function readError(res: Response): Promise<string> {
 function extraBody(settings: AiSettings, disableThinking: boolean): Record<string, unknown> {
   if (!disableThinking) return {};
   const local = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(settings.baseUrl);
-  return local ? { think: false, reasoning_effort: 'none' } : {};
+
+  // 本地 Ollama 用 think 关；云端用通用字段，未知字段一般会被忽略
+  return local
+    ? { think: false, reasoning_effort: 'none' }
+    : { reasoning_effort: 'none', enable_thinking: false };
 }
 
 /* ------------------------------------------------------------------ */
@@ -104,6 +108,8 @@ export async function streamChat(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
+  /** true 时本次请求不产出思考内容 */
+  disableThinking?: boolean;
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -117,6 +123,7 @@ async function streamOpenAI(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
+  disableThinking?: boolean;
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -135,7 +142,7 @@ async function streamOpenAI(options: {
       stream_options: { include_usage: true },
       // 不限制时不传 max_tokens，交给模型自己收尾
       ...(limit === null ? {} : { max_tokens: limit }),
-      ...extraBody(settings, false),
+      ...extraBody(settings, options.disableThinking ?? false),
     }),
   });
 
@@ -219,6 +226,7 @@ async function streamOllama(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
+  disableThinking?: boolean;
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -233,7 +241,7 @@ async function streamOllama(options: {
       model: settings.model,
       messages,
       stream: true,
-      think: true,
+      think: !(options.disableThinking ?? false),
       // Ollama 用 -1 表示不限制
       options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit ?? -1 },
     }),

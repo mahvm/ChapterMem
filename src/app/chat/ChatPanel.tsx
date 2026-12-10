@@ -98,6 +98,7 @@ export function ChatPanel({
   const [messages, setMessages] = useState<PanelMessage[]>(initialMessages);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [thinkingOn, setThinkingOn] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
@@ -109,6 +110,19 @@ export function ChatPanel({
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
+
+  // 思考开关记在本机，刷新后保持上次选择
+  useEffect(() => {
+    if (localStorage.getItem('chaptermem:thinking') === '0') setThinkingOn(false);
+  }, []);
+
+  const toggleThinking = () => {
+    setThinkingOn((value) => {
+      const next = !value;
+      localStorage.setItem('chaptermem:thinking', next ? '1' : '0');
+      return next;
+    });
+  };
 
   const stop = () => abortRef.current?.abort();
 
@@ -134,7 +148,7 @@ export function ChatPanel({
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, content }),
+        body: JSON.stringify({ sessionId, content, thinking: thinkingOn }),
         signal: controller.signal,
       });
 
@@ -300,7 +314,38 @@ export function ChatPanel({
         </div>
       </div>
 
-      <div className="border-t border-zinc-200 px-4 py-4 sm:px-8 dark:border-zinc-800">
+      <div className="border-t border-zinc-200 px-4 py-3 sm:px-8 dark:border-zinc-800">
+        <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleThinking}
+            aria-pressed={thinkingOn}
+            title={thinkingOn ? '点击关闭，之后不再展示思考过程' : '点击开启，让模型先思考再回答'}
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+              thinkingOn
+                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                : 'border-zinc-200 text-zinc-500 hover:border-zinc-300 hover:text-zinc-700 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200'
+            }`}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              className="size-3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M8 1.8a4.4 4.4 0 0 0-2.5 8v1.5h5V9.8A4.4 4.4 0 0 0 8 1.8Z" />
+              <path d="M6.3 13.4h3.4" />
+            </svg>
+            深度思考
+          </button>
+          <span className="text-xs text-zinc-400 dark:text-zinc-500">
+            {thinkingOn ? '已开启，回答前会先思考' : '已关闭，直接作答'}
+          </span>
+        </div>
+
         <div className="mx-auto flex max-w-3xl items-end gap-2">
           <textarea
             value={input}
