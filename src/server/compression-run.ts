@@ -17,65 +17,6 @@ export type CompressionState = {
 
 const countChars = (text: string) => text.replace(/\s/g, '').length;
 
-/** 按句子切分，保留标点 */
-function splitSentences(text: string): string[] {
-  return text
-    .split(/(?<=[。！？!?…；;])/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-/**
- * 兜底压缩：模型不守字数上限时，按句子挑到上限以内。
- * 优先级：对话原话 > 章末钩子 > 原文顺序中的其他句子。
- * 结果保证不超过上限，但连贯性不如模型改写。
- */
-export function fitToLimit(text: string, maxChars: number): string {
-  if (countChars(text) <= maxChars) return text;
-
-  const paragraphs = text.split(/\n+/).filter((p) => p.trim());
-  const sentences = paragraphs.flatMap((p) => splitSentences(p));
-  if (sentences.length === 0) return text.slice(0, maxChars);
-
-  const isDialogue = (s: string) => /[“"「]/.test(s);
-
-  const picked = new Set<number>();
-
-  // 1) 章末钩子必留
-  picked.add(sentences.length - 1);
-
-  // 2) 对话原话优先
-  sentences.forEach((s, i) => {
-    if (isDialogue(s)) picked.add(i);
-  });
-
-  const used = () =>
-    [...picked].reduce((sum, i) => sum + countChars(sentences[i]), 0);
-
-  // 3) 对话已超限时，从最长的对话开始砍（保留最短的几句）
-  if (used() > maxChars) {
-    const dialogueIdx = [...picked]
-      .filter((i) => i !== sentences.length - 1)
-      .sort((a, b) => countChars(sentences[b]) - countChars(sentences[a]));
-    for (const i of dialogueIdx) {
-      if (used() <= maxChars) break;
-      picked.delete(i);
-    }
-  }
-
-  // 4) 还有余量就按原顺序补叙述句
-  for (let i = 0; i < sentences.length && used() < maxChars; i += 1) {
-    if (picked.has(i)) continue;
-    if (used() + countChars(sentences[i]) > maxChars) continue;
-    picked.add(i);
-  }
-
-  return [...picked]
-    .sort((a, b) => a - b)
-    .map((i) => sentences[i])
-    .join('');
-}
-
 /**
  * 执行一次章节浓缩：生成 → 超限则带反馈重压一次 → 落库。
  * 不含页面刷新，可脱离请求上下文调用（便于脚本验证）。
@@ -150,16 +91,7 @@ export async function runCompression(
       chars = next;
     }
 
-    // 模型仍压不下来时，用句子级挑选强制压到上限以内
-    if (chars > maxChars) {
-      const fitted = fitToLimit(content, maxChars);
-      const fittedChars = countChars(fitted);
-      if (fittedChars < chars) {
-        content = fitted;
-        chars = fittedChars;
-      }
-    }
-
+    // 压不下来就如实保存，超限的事实由页面标注，不做机械裁剪
     await saveCompression({ bookId, idx, content, originalChars });
 
     console.log(
