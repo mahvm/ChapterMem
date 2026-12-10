@@ -48,7 +48,8 @@ export async function buildContext(
   let summary = session.summary;
   let upto = session.summaryUpto;
 
-  const budget = Math.max(2000, settings.contextBudget);
+  // 压缩预算上限受模型上下文窗口制约（本地 Ollama 开到 16384），留出输出空间
+  const budget = Math.max(2000, Math.min(settings.contextBudget, 12000));
   const keepBudget = Math.floor(budget * 0.45);
   const compressThreshold = Math.floor(budget * 0.75);
 

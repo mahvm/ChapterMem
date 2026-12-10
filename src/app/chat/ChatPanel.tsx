@@ -10,6 +10,8 @@ export type PanelMessage = {
   thinking?: string;
   /** 思考耗时（毫秒） */
   thinkingMs?: number;
+  /** 输出达到上限被截断 */
+  truncated?: boolean;
   pending?: boolean;
   failed?: boolean;
 };
@@ -183,6 +185,14 @@ export function ChatPanel({
               copy[copy.length - 1] = { ...last, content: last.content + piece };
               return copy;
             });
+          } else if (payload.type === 'truncated') {
+            setMessages((list) => {
+              const copy = [...list];
+              const last = copy[copy.length - 1];
+              if (last?.role !== 'assistant') return list;
+              copy[copy.length - 1] = { ...last, truncated: true };
+              return copy;
+            });
           } else if (payload.type === 'error') {
             const message = payload.message ?? '请求失败';
             setMessages((list) => {
@@ -275,6 +285,12 @@ export function ChatPanel({
 
                   {message.pending && message.content && (
                     <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                  )}
+
+                  {message.truncated && (
+                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-500">
+                      输出达到长度上限，回答被截断
+                    </p>
                   )}
                 </div>
               </div>

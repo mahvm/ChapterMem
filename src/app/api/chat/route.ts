@@ -72,6 +72,15 @@ export async function POST(request: Request) {
         thinking = result.reasoning || thinking;
         text = result.text || text;
         send({ type: 'usage', usage: result.usage });
+
+        if (result.truncated) {
+          // 输出达到上限被截断：多半是上下文窗口不够，记录到日志便于排查
+          console.warn(
+            `[chat] 输出被截断 session=${sessionId} model=${settings.model} ` +
+              `思考=${thinking.length}字 正文=${text.length}字 usage=${JSON.stringify(result.usage)}`,
+          );
+          send({ type: 'truncated' });
+        }
       } catch (err) {
         if (request.signal.aborted) {
           status = 'stopped';

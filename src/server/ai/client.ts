@@ -10,8 +10,30 @@ export interface AiUsage {
   completionTokens?: number;
 }
 
-function endpoint(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+export interface StreamResult {
+  text: string;
+  reasoning: string;
+  usage: AiUsage;
+  /** 是否因为达到输出上限而被截断 */
+  truncated: boolean;
+}
+
+/**
+ * 输出上限（token）。思考模型会把思考也算进去，
+ * 给得太小会出现「思考到一半就被切断、正文为空」。
+ */
+const CHAT_MAX_TOKENS = 8192;
+const COMPLETE_MAX_TOKENS = 2048;
+
+/**
+ * 本地 Ollama 的上下文窗口。
+ * Ollama 默认以 4096 加载模型，思考内容很容易占满；
+ * 走原生接口可以按请求指定 num_ctx，让它用更大的上下文重新加载模型。
+ */
+const OLLAMA_NUM_CTX = 16384;
+
+function originOf(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
 function headers(settings: AiSettings): Record<string, string> {
@@ -19,27 +41,6 @@ function headers(settings: AiSettings): Record<string, string> {
   if (settings.apiKey) h.Authorization = `Bearer ${settings.apiKey}`;
   return h;
 }
-
-/**
- * 本地 Ollama 专用参数。
- * 只在「不需要给用户看思考过程」的内部任务（摘要、标题等）里关闭思考，
- * 对话本身保留思考，由前端以浅色折叠块展示。
- */
-function extraBody(
-  settings: AiSettings,
-  disableThinking: boolean,
-): Record<string, unknown> {
-  if (!disableThinking) return {};
-  const local = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(settings.baseUrl);
-  return local ? { think: false, reasoning_effort: 'none' } : {};
-}
-
-/**
- * 输出上限。思考模型会把「思考」也算进这个额度，
- * 太小会导致正文为空（内容全被推理占满），所以给一个宽松值。
- */
-const CHAT_MAX_TOKENS = 4096;
-const COMPLETE_MAX_TOKENS = 2048;
 
 async function readError(res: Response): Promise<string> {
   const text = await res.text().catch(() => '');
@@ -52,22 +53,65 @@ async function readError(res: Response): Promise<string> {
   }
 }
 
-/**
- * 流式对话。返回完整文本与用量。
- * 兼容 OpenAI / DeepSeek / Ollama / 通义 等所有 OpenAI 兼容服务。
- */
+/** 云端 / 通用服务商：OpenAI 兼容协议；本地 Ollama 额外关闭思考（仅内部任务） */
+function extraBody(settings: AiSettings, disableThinking: boolean): Record<string, unknown> {
+  if (!disableThinking) return {};
+  const local = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(settings.baseUrl);
+  return local ? { think: false, reasoning_effort: 'none' } : {};
+}
+
+/* ------------------------------------------------------------------ */
+/* 传输层探测：本地 Ollama 走原生接口，其余走 OpenAI 兼容接口           */
+/* ------------------------------------------------------------------ */
+
+let ollamaProbe: { origin: string; ok: boolean } | null = null;
+
+async function isOllamaNative(settings: AiSettings): Promise<boolean> {
+  const origin = originOf(settings.baseUrl);
+  if (!/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(origin)) return false;
+  if (ollamaProbe?.origin === origin) return ollamaProbe.ok;
+
+  try {
+    const res = await fetch(`${origin}/api/version`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    const json = res.ok ? await res.json().catch(() => null) : null;
+    const ok = Boolean(json?.version);
+    ollamaProbe = { origin, ok };
+    return ok;
+  } catch {
+    ollamaProbe = { origin, ok: false };
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 流式对话                                                           */
+/* ------------------------------------------------------------------ */
+
 export async function streamChat(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
-  /** 正文增量 */
   onDelta?: (text: string) => void;
-  /** 思考过程增量（Ollama 的 reasoning / DeepSeek 的 reasoning_content） */
   onReasoning?: (text: string) => void;
-}): Promise<{ text: string; reasoning: string; usage: AiUsage }> {
+}): Promise<StreamResult> {
+  if (await isOllamaNative(options.settings)) {
+    return streamOllama(options);
+  }
+  return streamOpenAI(options);
+}
+
+async function streamOpenAI(options: {
+  settings: AiSettings;
+  messages: ChatTurn[];
+  signal?: AbortSignal;
+  onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
+}): Promise<StreamResult> {
   const { settings, messages, signal, onDelta, onReasoning } = options;
 
-  const res = await fetch(endpoint(settings.baseUrl), {
+  const res = await fetch(`${originOf(settings.baseUrl)}/v1/chat/completions`, {
     method: 'POST',
     headers: headers(settings),
     signal,
@@ -77,14 +121,11 @@ export async function streamChat(options: {
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: CHAT_MAX_TOKENS,
-      // 对话保留思考过程，前端会以浅色折叠块展示
       ...extraBody(settings, false),
     }),
   });
 
-  if (!res.ok || !res.body) {
-    throw new Error(await readError(res));
-  }
+  if (!res.ok || !res.body) throw new Error(await readError(res));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -92,6 +133,9 @@ export async function streamChat(options: {
   let text = '';
   let reasoning = '';
   let usage: AiUsage = {};
+  let truncated = false;
+
+  const finish = (): StreamResult => ({ text, reasoning, usage, truncated });
 
   while (true) {
     const { value, done } = await reader.read();
@@ -106,15 +150,13 @@ export async function streamChat(options: {
 
       if (!line.startsWith('data:')) continue;
       const payload = line.slice(5).trim();
-      if (payload === '[DONE]') {
-        return { text, reasoning, usage };
-      }
+      if (payload === '[DONE]') return finish();
 
       try {
         const json = JSON.parse(payload);
-        const delta = json?.choices?.[0]?.delta;
+        const choice = json?.choices?.[0];
+        const delta = choice?.delta;
 
-        // 思考增量：Ollama 用 reasoning，DeepSeek 用 reasoning_content
         const think: string | undefined = delta?.reasoning ?? delta?.reasoning_content;
         if (think) {
           reasoning += think;
@@ -126,6 +168,9 @@ export async function streamChat(options: {
           text += piece;
           onDelta?.(piece);
         }
+
+        if (choice?.finish_reason === 'length') truncated = true;
+
         if (json?.usage) {
           usage = {
             promptTokens: json.usage.prompt_tokens,
@@ -138,16 +183,121 @@ export async function streamChat(options: {
     }
   }
 
-  return { text, reasoning, usage };
+  return finish();
 }
 
-/** 非流式对话，用于生成标题、压缩上下文等后台任务 */
+/**
+ * Ollama 原生流式接口。
+ * 它支持按请求传 num_ctx / num_predict，能突破默认 4096 上下文，
+ * 避免思考把窗口占满导致正文为空。
+ */
+async function streamOllama(options: {
+  settings: AiSettings;
+  messages: ChatTurn[];
+  signal?: AbortSignal;
+  onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
+}): Promise<StreamResult> {
+  const { settings, messages, signal, onDelta, onReasoning } = options;
+
+  const res = await fetch(`${originOf(settings.baseUrl)}/api/chat`, {
+    method: 'POST',
+    headers: headers(settings),
+    signal,
+    body: JSON.stringify({
+      model: settings.model,
+      messages,
+      stream: true,
+      think: true,
+      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: CHAT_MAX_TOKENS },
+    }),
+  });
+
+  if (!res.ok || !res.body) throw new Error(await readError(res));
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let reasoning = '';
+  let usage: AiUsage = {};
+  let truncated = false;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    let idx: number;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (!line) continue;
+
+      try {
+        const json = JSON.parse(line);
+        const message = json.message;
+
+        if (message?.thinking) {
+          reasoning += message.thinking;
+          onReasoning?.(message.thinking);
+        }
+        if (message?.content) {
+          text += message.content;
+          onDelta?.(message.content);
+        }
+
+        if (json.done) {
+          truncated = json.done_reason === 'length';
+          usage = {
+            promptTokens: json.prompt_eval_count,
+            completionTokens: json.eval_count,
+          };
+          return { text, reasoning, usage, truncated };
+        }
+      } catch {
+        // 忽略坏行
+      }
+    }
+  }
+
+  return { text, reasoning, usage, truncated };
+}
+
+/* ------------------------------------------------------------------ */
+/* 非流式（摘要、标题等内部任务）                                      */
+/* ------------------------------------------------------------------ */
+
 export async function completeChat(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   signal?: AbortSignal;
 }): Promise<string> {
-  const res = await fetch(endpoint(options.settings.baseUrl), {
+  if (await isOllamaNative(options.settings)) {
+    const res = await fetch(`${originOf(options.settings.baseUrl)}/api/chat`, {
+      method: 'POST',
+      headers: headers(options.settings),
+      signal: options.signal,
+      body: JSON.stringify({
+        model: options.settings.model,
+        messages: options.messages,
+        stream: false,
+        think: false,
+        options: { num_ctx: OLLAMA_NUM_CTX, num_predict: COMPLETE_MAX_TOKENS },
+      }),
+    });
+
+    if (!res.ok) throw new Error(await readError(res));
+
+    const json = await res.json();
+    const message = json?.message;
+    const content = typeof message?.content === 'string' ? message.content : '';
+    if (content.trim()) return content;
+    return typeof message?.thinking === 'string' ? message.thinking : '';
+  }
+
+  const res = await fetch(`${originOf(options.settings.baseUrl)}/v1/chat/completions`, {
     method: 'POST',
     headers: headers(options.settings),
     signal: options.signal,
@@ -156,7 +306,6 @@ export async function completeChat(options: {
       messages: options.messages,
       stream: false,
       max_tokens: COMPLETE_MAX_TOKENS,
-      // 内部任务（摘要、标题）不需要思考过程，直接给结果
       ...extraBody(options.settings, true),
     }),
   });
@@ -167,7 +316,6 @@ export async function completeChat(options: {
   const message = json?.choices?.[0]?.message;
   const content = message?.content;
   if (typeof content === 'string' && content.trim()) return content;
-  // 兜底：部分思考模型把结果放在 reasoning 里
   const reasoning = message?.reasoning;
   return typeof reasoning === 'string' ? reasoning : '';
 }
