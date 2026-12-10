@@ -76,11 +76,17 @@ export async function runCompression(
 
     if (!content) return { error: '模型返回为空，请重试' };
 
-    // 模型对字数上限不敏感：超限就带着实际字数再压，最多 3 轮，保留最短的一版
+    // 模型对字数上限不敏感：超限就带着「超了多少、还要删多少」再压，最多修正 3 轮
     let chars = countChars(content);
-    const MAX_PASSES = 2;
+    const MAX_CORRECTIONS = 3;
 
-    for (let pass = 2; pass <= MAX_PASSES && chars > maxChars; pass += 1) {
+    for (let round = 1; round <= MAX_CORRECTIONS && chars > maxChars; round += 1) {
+      const over = chars - maxChars;
+
+      console.log(
+        `[compress] 第${round}轮修正：当前 ${chars} 字，超出 ${over} 字（上限 ${maxChars}）`,
+      );
+
       const retry = await completeChat({
         settings,
         messages: [
@@ -89,9 +95,11 @@ export async function runCompression(
           {
             role: 'user',
             content:
-              `这次输出 ${chars} 字，仍然超过上限 ${maxChars} 字（第 ${pass - 1} 次尝试）。` +
-              `请继续删减到 ${maxChars} 字以内：先删过场交代与重复描写，再合并同类场景，` +
-              `但对话原话、关键画面、章末钩子必须保留。只返回重写后的正文。`,
+              `你这次输出 ${chars} 字，超过上限 ${maxChars} 字，超出 ${over} 字。` +
+              `请再删掉至少 ${over} 字，把总字数压到 ${maxChars} 字以内` +
+              `（不少于 ${minChars} 字）。` +
+              `优先删重复对话回合、同义反复的短句和过场交代；` +
+              `保留关键画面、人物声口、关键信息与章末钩子。只返回重写后的正文。`,
           },
         ],
         maxTokens,
@@ -99,9 +107,14 @@ export async function runCompression(
       });
 
       const retried = retry.trim();
-      const next = retried ? countChars(retried) : chars;
-      // 没有进步就停止，避免白跑
-      if (!retried || next >= chars) break;
+      if (!retried) break;
+
+      const next = countChars(retried);
+      // 没有变短就停止，避免连续白跑
+      if (next >= chars) {
+        console.log(`[compress] 第${round}轮无改善（${next} 字），停止修正`);
+        break;
+      }
 
       content = retried;
       chars = next;
