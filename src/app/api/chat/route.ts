@@ -73,13 +73,14 @@ export async function POST(request: Request) {
         text = result.text || text;
         send({ type: 'usage', usage: result.usage });
 
-        if (result.truncated) {
-          // 输出达到上限被截断：多半是上下文窗口不够，记录到日志便于排查
+        if (result.truncated || result.incomplete) {
+          // 截断（达到长度上限）或上游流意外中断，都记日志便于排查
           console.warn(
-            `[chat] 输出被截断 session=${sessionId} model=${settings.model} ` +
-              `思考=${thinking.length}字 正文=${text.length}字 usage=${JSON.stringify(result.usage)}`,
+            `[chat] ${result.truncated ? '输出被截断' : '上游流中断'} session=${sessionId} ` +
+              `model=${settings.model} 思考=${thinking.length}字 正文=${text.length}字 ` +
+              `usage=${JSON.stringify(result.usage)}`,
           );
-          send({ type: 'truncated' });
+          if (result.truncated) send({ type: 'truncated' });
         }
       } catch (err) {
         if (request.signal.aborted) {

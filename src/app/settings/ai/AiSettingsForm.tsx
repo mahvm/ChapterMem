@@ -32,7 +32,12 @@ export function AiSettingsForm({
   hasKey,
 }: {
   presets: ProviderPreset[];
-  initial: { baseUrl: string; model: string; contextBudget: number };
+  initial: {
+    baseUrl: string;
+    model: string;
+    contextBudget: number;
+    maxOutputTokens: number;
+  };
   hasKey: boolean;
 }) {
   const [state, action] = useActionState<SettingsState, FormData>(
@@ -138,6 +143,25 @@ export function AiSettingsForm({
             defaultValue={initial.contextBudget}
             className={inputClass}
           />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="maxOutputTokens" className="text-xs text-zinc-500 dark:text-zinc-400">
+            最大输出 token（含思考内容）
+          </label>
+          <input
+            id="maxOutputTokens"
+            name="maxOutputTokens"
+            type="number"
+            min={256}
+            max={65536}
+            step={1024}
+            defaultValue={initial.maxOutputTokens}
+            className={inputClass}
+          />
+          <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+            思考型模型会把思考也算进这个额度。如果正文经常被截断，说明思考吃光了额度，把它调大（例如 32768）。
+          </p>
         </div>
 
         <div className="flex items-center gap-4">

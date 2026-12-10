@@ -47,6 +47,7 @@ export default async function AiSettingsPage() {
           baseUrl: settings.baseUrl,
           model: settings.model,
           contextBudget: settings.contextBudget,
+          maxOutputTokens: settings.maxOutputTokens,
         }}
         hasKey={Boolean(settings.apiKey)}
       />

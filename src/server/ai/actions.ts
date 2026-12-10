@@ -29,11 +29,18 @@ export async function saveAiSettingsAction(
     return { error: '上下文预算需在 2000–200000 之间' };
   }
 
+  const maxOutputRaw = String(formData.get('maxOutputTokens') ?? '').trim();
+  const maxOutputTokens = Number(maxOutputRaw);
+  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > 65536) {
+    return { error: '最大输出 token 需在 256–65536 之间' };
+  }
+
   await saveAiSettings({
     baseUrl,
     model,
     apiKey: finalKey,
     contextBudget,
+    maxOutputTokens,
   });
 
   revalidatePath('/settings/ai');

@@ -16,21 +16,29 @@ export interface StreamResult {
   usage: AiUsage;
   /** 是否因为达到输出上限而被截断 */
   truncated: boolean;
+  /** 上游流没有正常结束（没收到结束标记就断了） */
+  incomplete: boolean;
 }
 
 /**
  * 输出上限（token）。思考模型会把思考也算进去，
  * 给得太小会出现「思考到一半就被切断、正文为空」。
  */
-const CHAT_MAX_TOKENS = 8192;
 const COMPLETE_MAX_TOKENS = 2048;
+
+/** 单次生成上限由配置决定：不同模型的思考长度差异极大，不能写死 */
+function chatTokenLimit(settings: AiSettings): number {
+  const value = Number(settings.maxOutputTokens ?? 16384);
+  if (!Number.isFinite(value)) return 16384;
+  return Math.min(65536, Math.max(256, Math.round(value)));
+}
 
 /**
  * 本地 Ollama 的上下文窗口。
  * Ollama 默认以 4096 加载模型，思考内容很容易占满；
  * 走原生接口可以按请求指定 num_ctx，让它用更大的上下文重新加载模型。
  */
-const OLLAMA_NUM_CTX = 16384;
+const OLLAMA_NUM_CTX = 32768;
 
 function originOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
@@ -120,7 +128,7 @@ async function streamOpenAI(options: {
       messages,
       stream: true,
       stream_options: { include_usage: true },
-      max_tokens: CHAT_MAX_TOKENS,
+      max_tokens: chatTokenLimit(settings),
       ...extraBody(settings, false),
     }),
   });
@@ -134,8 +142,15 @@ async function streamOpenAI(options: {
   let reasoning = '';
   let usage: AiUsage = {};
   let truncated = false;
+  let sawDone = false;
 
-  const finish = (): StreamResult => ({ text, reasoning, usage, truncated });
+  const finish = (): StreamResult => ({
+    text,
+    reasoning,
+    usage,
+    truncated,
+    incomplete: !sawDone,
+  });
 
   while (true) {
     const { value, done } = await reader.read();
@@ -150,7 +165,10 @@ async function streamOpenAI(options: {
 
       if (!line.startsWith('data:')) continue;
       const payload = line.slice(5).trim();
-      if (payload === '[DONE]') return finish();
+      if (payload === '[DONE]') {
+        sawDone = true;
+        return finish();
+      }
 
       try {
         const json = JSON.parse(payload);
@@ -209,7 +227,7 @@ async function streamOllama(options: {
       messages,
       stream: true,
       think: true,
-      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: CHAT_MAX_TOKENS },
+      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: chatTokenLimit(settings) },
     }),
   });
 
@@ -249,12 +267,18 @@ async function streamOllama(options: {
         }
 
         if (json.done) {
-          truncated = json.done_reason === 'length';
+          // Ollama 在「思考把额度耗尽」时会把 done_reason 报成 stop，
+          // 所以额外用 eval_count 是否逼近上限来兜底判断截断。
+          const evalCount = Number(json.eval_count ?? 0);
+          truncated =
+            json.done_reason === 'length' ||
+            (evalCount > 0 && evalCount >= chatTokenLimit(settings) - 8);
+
           usage = {
             promptTokens: json.prompt_eval_count,
             completionTokens: json.eval_count,
           };
-          return { text, reasoning, usage, truncated };
+          return { text, reasoning, usage, truncated, incomplete: false };
         }
       } catch {
         // 忽略坏行
@@ -262,7 +286,8 @@ async function streamOllama(options: {
     }
   }
 
-  return { text, reasoning, usage, truncated };
+  // 没收到 done 就结束：上游连接被切断
+  return { text, reasoning, usage, truncated, incomplete: true };
 }
 
 /* ------------------------------------------------------------------ */

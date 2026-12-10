@@ -7,6 +7,8 @@ export interface AiSettings {
   apiKey: string | null;
   /** 上下文预算（token），超出后触发压缩 */
   contextBudget: number;
+  /** 单次生成的最大输出 token（含思考内容），太小会导致正文被截断 */
+  maxOutputTokens: number;
 }
 
 export interface ProviderPreset {
@@ -61,6 +63,7 @@ const DEFAULTS: AiSettings = {
   model: PROVIDER_PRESETS[0].model,
   apiKey: null,
   contextBudget: 24000,
+  maxOutputTokens: 16384,
 };
 
 function ensureTable(): void {
@@ -71,9 +74,20 @@ function ensureTable(): void {
       model          TEXT NOT NULL,
       api_key        TEXT,
       context_budget INTEGER NOT NULL DEFAULT 24000,
+      max_output_tokens INTEGER NOT NULL DEFAULT 16384,
       updated_at     TEXT NOT NULL
     );
   `);
+
+  // 老库补列：输出上限改为可配置
+  const columns = getDb().prepare('PRAGMA table_info(ai_settings)').all() as {
+    name: string;
+  }[];
+  if (!columns.some((c) => c.name === 'max_output_tokens')) {
+    getDb().exec(
+      'ALTER TABLE ai_settings ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 16384',
+    );
+  }
 }
 
 export const getAiSettings = cache(async (): Promise<AiSettings> => {
@@ -89,6 +103,7 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
     model: String(row.model),
     apiKey: row.api_key === null ? null : String(row.api_key),
     contextBudget: Number(row.context_budget),
+    maxOutputTokens: Number(row.max_output_tokens ?? 16384),
   };
 });
 
@@ -96,14 +111,23 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
   ensureTable();
   getDb()
     .prepare(
-      `INSERT INTO ai_settings (id, base_url, model, api_key, context_budget, updated_at)
-       VALUES (1, ?, ?, ?, ?, ?)
+      `INSERT INTO ai_settings
+         (id, base_url, model, api_key, context_budget, max_output_tokens, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          base_url = excluded.base_url,
          model = excluded.model,
          api_key = excluded.api_key,
          context_budget = excluded.context_budget,
+         max_output_tokens = excluded.max_output_tokens,
          updated_at = excluded.updated_at`,
     )
-    .run(input.baseUrl, input.model, input.apiKey, input.contextBudget, nowIso());
+    .run(
+      input.baseUrl,
+      input.model,
+      input.apiKey,
+      input.contextBudget,
+      input.maxOutputTokens,
+      nowIso(),
+    );
 }
