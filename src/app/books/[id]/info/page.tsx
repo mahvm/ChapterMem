@@ -6,6 +6,7 @@ import { formatCount, getBookMeta, getBookWarnings } from '@/server/books';
 import { BookEditForm } from './BookEditForm';
 import { DeleteBookButton } from './DeleteBookButton';
 import { RefreshWarningsButton } from './RefreshWarningsButton';
+import { WarningRow } from './WarningRow';
 
 export const instant = false;
 
@@ -155,6 +156,7 @@ export default async function BookInfoPage({ params }: Props) {
               {Object.keys(kinds)
                 .map((k) => `${KIND_LABEL[k] ?? k}：${KIND_HINT[k] ?? ''}`)
                 .join('；')}
+              。点击任意一行可直接前往该章的编辑页。
             </p>
             <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
               <table className="w-full min-w-[40rem] text-left text-sm">
@@ -170,20 +172,16 @@ export default async function BookInfoPage({ params }: Props) {
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
                   {warnings.map((w, i) => (
-                    <tr key={`${w.line}-${i}`} className="dark:bg-zinc-950">
-                      <td className="px-3 py-2 tabular-nums text-zinc-400">{i + 1}</td>
-                      <td className="px-3 py-2 tabular-nums text-zinc-500">{w.line}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-amber-600 dark:text-amber-500">
-                        {KIND_LABEL[w.kind] ?? w.kind}
-                      </td>
-                      <td className="px-3 py-2 tabular-nums text-zinc-700 dark:text-zinc-300">
-                        {w.actual}
-                      </td>
-                      <td className="px-3 py-2 tabular-nums text-zinc-500">
-                        {w.expected ?? '—'}
-                      </td>
-                      <td className="px-3 py-2 text-zinc-600 dark:text-zinc-400">{w.text}</td>
-                    </tr>
+                    <WarningRow
+                      key={`${w.line}-${i}`}
+                      bookId={id}
+                      order={i + 1}
+                      line={w.line}
+                      kindLabel={KIND_LABEL[w.kind] ?? w.kind}
+                      actual={w.actual}
+                      expected={w.expected}
+                      text={w.text}
+                    />
                   ))}
                 </tbody>
               </table>
