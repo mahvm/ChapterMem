@@ -186,6 +186,12 @@ export async function updateChapter(
 export async function createChapter(
   bookId: string,
   targetIdx?: number | null,
+  fields?: {
+    kind?: ChapterKind;
+    number?: number | null;
+    title?: string;
+    body?: string;
+  },
 ): Promise<number> {
   const db = getDb();
 
@@ -210,17 +216,41 @@ export async function createChapter(
       idx = Number(row?.maxIdx ?? 0) + 1;
     }
 
+    const kind = fields?.kind ?? 'chapter';
+    const number = fields?.number ?? null;
+    const title = fields?.title ?? '';
+    const body = fields?.body ?? '';
+    const chars = body.replace(/\s/g, '').length;
+
+    const bookRow = db
+      .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
+      .get(bookId) as { compression_ratio_max?: number } | undefined;
+    const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
+
     db.prepare(
-      `INSERT INTO chapters (book_id, idx, volume_idx, number, kind, title, body, chars)
-       VALUES (?, ?, NULL, NULL, 'chapter', '', '', 0)`,
-    ).run(bookId, idx);
+      `INSERT INTO chapters
+         (book_id, idx, volume_idx, number, kind, title, body, chars,
+          compression_ratio_max, compression_ratio_min)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      bookId,
+      idx,
+      number,
+      kind,
+      title,
+      body,
+      chars,
+      chapterRatioMax(body, chars, bookMax),
+      DEFAULT_RATIO_MIN,
+    );
 
     db.prepare(
       `UPDATE books
           SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
+              total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
               updated_at     = ?
         WHERE id = ?`,
-    ).run(bookId, nowIso(), bookId);
+    ).run(bookId, bookId, nowIso(), bookId);
 
     return idx;
   });

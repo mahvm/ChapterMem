@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
-import { addChapter } from '@/server/chapter-actions';
+
 import { chapterLabel } from '@/server/parse/novel';
 import { countPending, getActiveJob, getLatestJob, listErrors } from '@/server/compression-jobs';
 import { BatchCompress } from './BatchCompress';
@@ -78,23 +78,12 @@ export default async function BookPage({ params }: Props) {
           >
             解析详情
           </Link>
-          <form action={addChapter} className="flex items-center gap-1.5">
-            <input type="hidden" name="bookId" value={id} />
-            <input
-              type="number"
-              name="idx"
-              min={1}
-              placeholder="位置"
-              title="留空追加到末尾；填写则插入到该位置，其后的章节依次后移一位"
-              className="w-20 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs text-zinc-600 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:text-zinc-300 dark:focus:border-zinc-600"
-            />
-            <button
-              type="submit"
-              className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-            >
-              + 新建章节
-            </button>
-          </form>
+          <Link
+            href={`/books/${id}/chapters/new`}
+            className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            + 新建章节
+          </Link>
         </div>
       </header>
 
