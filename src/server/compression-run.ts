@@ -31,6 +31,7 @@ const countChars = (text: string) => text.replace(/\s/g, '').length;
 export async function runCompression(
   bookId: string,
   idx: number,
+  options: { maxCorrections?: number } = {},
 ): Promise<CompressionState> {
   const chapter = await getChapter(bookId, idx);
   if (!chapter) return { error: '章节不存在' };
@@ -77,11 +78,12 @@ export async function runCompression(
 
     if (!content) return { error: '模型返回为空，请重试' };
 
-    // 模型对字数上限不敏感：超限就带着「超了多少、还要删多少」再压，最多修正 3 轮
+    // 模型对字数上限不敏感：超限就带着「超了多少、还要删多少」再压。
+    // maxCorrections=0 时只做一次生成，用于排除修正耗时、测纯模型耗时。
     let chars = countChars(content);
-    const MAX_CORRECTIONS = 3;
+    const maxCorrections = Math.max(0, Math.min(3, Math.floor(options.maxCorrections ?? 3)));
 
-    for (let round = 1; round <= MAX_CORRECTIONS && chars > maxChars; round += 1) {
+    for (let round = 1; round <= maxCorrections && chars > maxChars; round += 1) {
       const over = chars - maxChars;
 
       console.log(
