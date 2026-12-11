@@ -21,7 +21,9 @@ export async function startBookCompression(formData: FormData): Promise<void> {
     return;
   }
 
-  const job = await createJob(bookId, { recompress });
+  const concurrency = Number(formData.get('concurrency') ?? 3);
+
+  const job = await createJob(bookId, { recompress, concurrency });
   runJob(job.id, recompress);
 
   revalidatePath(`/books/${bookId}`);

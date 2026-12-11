@@ -17,6 +17,8 @@ export type JobView = {
   done: number;
   failed: number;
   currentIdx: number | null;
+  concurrency: number;
+  activeIdxs: number[];
 } | null;
 
 export function BatchCompress({
@@ -75,11 +77,11 @@ export function BatchCompress({
             {job.failed > 0 && (
               <span className="ml-2 text-red-600 dark:text-red-400">失败 {job.failed}</span>
             )}
-            {job.currentIdx !== null && (
-              <span className="ml-2 text-xs text-zinc-400 dark:text-zinc-500">
-                正在处理第 {job.currentIdx} 章
-              </span>
-            )}
+            <span className="ml-2 text-xs text-zinc-400 dark:text-zinc-500">
+              {job.activeIdxs.length > 0
+                ? `进行中 ${job.activeIdxs.length} 章：${job.activeIdxs.join('、')}`
+                : '等待领取章节'}
+            </span>
           </span>
 
           <form action={stopBookCompression}>
@@ -111,14 +113,31 @@ export function BatchCompress({
   return (
     <div className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
       <div className="flex flex-wrap items-center gap-3">
-        <form action={startBookCompression} className="flex items-center gap-3">
+        <form action={startBookCompression} className="flex flex-wrap items-center gap-3">
           <input type="hidden" name="bookId" value={bookId} />
           <button
             type="submit"
             className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
           >
-            逐章压缩整本
+            并发压缩整本
           </button>
+          <label className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+            并发
+            <select
+              name="concurrency"
+              defaultValue={3}
+              className="rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
+            >
+              <option value={1}>1（本地模型推荐）</option>
+              <option value={2}>2</option>
+              <option value={3}>3（推荐）</option>
+              <option value={4}>4</option>
+              <option value={5}>5</option>
+              <option value={6}>6</option>
+              <option value={7}>7</option>
+              <option value={8}>8</option>
+            </select>
+          </label>
           <label className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
             <input type="checkbox" name="recompress" className="size-3.5" />
             全部重压（否则跳过已压缩的 {pendingCount} 章中的已完成部分）
@@ -127,7 +146,7 @@ export function BatchCompress({
       </div>
 
       <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
-        待压缩 {pendingCount} 章，按顺序逐章进行，可随时停止。
+        待压缩 {pendingCount} 章，多个 worker 同时领取章节，可随时停止。
         {job &&
           (job.status === 'done' || job.status === 'stopped') &&
           ` 上次：完成 ${job.done} 章，失败 ${job.failed} 章${job.status === 'stopped' ? '（已停止）' : ''}。`}

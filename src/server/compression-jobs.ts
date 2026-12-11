@@ -3,6 +3,7 @@ import { getDb, nowIso, withTransaction } from './db.ts';
 import { runCompression } from './compression-run.ts';
 import { listJobErrorsByJob, recordJobError } from './job-errors.ts';
 import { classifyCompressionError } from './error-code.ts';
+import { runWorkerPool } from './worker-pool.ts';
 
 export type JobStatus = 'running' | 'stopping' | 'stopped' | 'done';
 
@@ -14,6 +15,9 @@ export interface CompressionJob {
   done: number;
   failed: number;
   currentIdx: number | null;
+  concurrency: number;
+  /** 正在处理的章节序号 */
+  activeIdxs: number[];
   createdAt: string;
   updatedAt: string;
 }
@@ -31,6 +35,8 @@ function ensureTable(): void {
       done        INTEGER NOT NULL DEFAULT 0,
       failed      INTEGER NOT NULL DEFAULT 0,
       current_idx INTEGER,
+      concurrency INTEGER NOT NULL DEFAULT 3,
+      active_idxs TEXT,
       created_at  TEXT NOT NULL,
       updated_at  TEXT NOT NULL
     );
@@ -38,6 +44,19 @@ function ensureTable(): void {
       ON compression_jobs (book_id, status);
 
   `);
+
+  const columns = getDb().prepare('PRAGMA table_info(compression_jobs)').all() as {
+    name: string;
+  }[];
+  if (!columns.some((column) => column.name === 'concurrency')) {
+    getDb().exec(
+      'ALTER TABLE compression_jobs ADD COLUMN concurrency INTEGER NOT NULL DEFAULT 3',
+    );
+  }
+  if (!columns.some((column) => column.name === 'active_idxs')) {
+    getDb().exec('ALTER TABLE compression_jobs ADD COLUMN active_idxs TEXT');
+  }
+
   ensured = true;
 }
 
@@ -91,6 +110,18 @@ export async function listErrors(jobId: string): Promise<JobError[]> {
     }));
 }
 
+function parseActiveIdxs(raw: unknown): number[] {
+  if (typeof raw !== 'string' || raw === '') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((value) => Number.isInteger(value)).map(Number)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function toJob(r: Record<string, unknown>): CompressionJob {
   return {
     id: String(r.id),
@@ -100,6 +131,8 @@ function toJob(r: Record<string, unknown>): CompressionJob {
     done: Number(r.done),
     failed: Number(r.failed),
     currentIdx: r.current_idx === null ? null : Number(r.current_idx),
+    concurrency: Math.max(1, Number(r.concurrency ?? 3)),
+    activeIdxs: parseActiveIdxs(r.active_idxs),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -137,7 +170,12 @@ export async function getLatestJob(bookId: string): Promise<CompressionJob | nul
   return row ? toJob(row) : null;
 }
 
-function updateJob(id: string, patch: Partial<Pick<CompressionJob, 'status' | 'done' | 'failed' | 'currentIdx'>>): void {
+function updateJob(
+  id: string,
+  patch: Partial<
+    Pick<CompressionJob, 'status' | 'done' | 'failed' | 'currentIdx' | 'activeIdxs'>
+  >,
+): void {
   const fields: string[] = [];
   const values: unknown[] = [];
 
@@ -156,6 +194,10 @@ function updateJob(id: string, patch: Partial<Pick<CompressionJob, 'status' | 'd
   if (patch.currentIdx !== undefined) {
     fields.push('current_idx = ?');
     values.push(patch.currentIdx);
+  }
+  if (patch.activeIdxs !== undefined) {
+    fields.push('active_idxs = ?');
+    values.push(JSON.stringify(patch.activeIdxs));
   }
   if (fields.length === 0) return;
 
@@ -188,7 +230,7 @@ export async function countPending(bookId: string): Promise<number> {
 /** 创建任务：只处理有正文、且（默认）尚未压缩的章节 */
 export async function createJob(
   bookId: string,
-  options: { recompress?: boolean } = {},
+  options: { recompress?: boolean; concurrency?: number } = {},
 ): Promise<CompressionJob> {
   ensureTable();
   const db = getDb();
@@ -205,13 +247,15 @@ export async function createJob(
 
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
+  const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 3)));
 
   withTransaction(db, () => {
     db.prepare(
       `INSERT INTO compression_jobs
-         (id, book_id, status, total, done, failed, current_idx, created_at, updated_at)
-       VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, ?)`,
-    ).run(id, bookId, Number(total), now, now);
+         (id, book_id, status, total, done, failed, current_idx,
+          concurrency, active_idxs, created_at, updated_at)
+       VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, '[]', ?, ?)`,
+    ).run(id, bookId, Number(total), concurrency, now, now);
   });
 
   return (await getJob(id))!;
@@ -221,34 +265,36 @@ export async function requestStop(id: string): Promise<void> {
   ensureTable();
 
   // 进程里没有执行循环（例如服务重启过），直接标成已停止，避免卡在「停止中」
-  const status = runningJobs.has(id) ? 'stopping' : 'stopped';
+  const running = runningJobs.has(id);
+  if (running) stopRequests.add(id);
 
   getDb()
     .prepare(
       `UPDATE compression_jobs SET status = ?, updated_at = ?
         WHERE id = ? AND status IN ('running', 'stopping')`,
     )
-    .run(status, nowIso(), id);
+    .run(running ? 'stopping' : 'stopped', nowIso(), id);
 }
 
-/** 下一个待处理章节（按 idx 递增，跳过已压缩的） */
-function nextChapterIdx(bookId: string, recompress: boolean, afterIdx: number): number | null {
-  const row = getDb()
+/** 取本次任务要处理的章节序号，按 idx 升序 */
+function listChapterIdxs(bookId: string, recompress: boolean): number[] {
+  const rows = getDb()
     .prepare(
       `SELECT idx FROM chapters
-        WHERE book_id = ? AND idx > ? AND length(trim(body)) > 0
+        WHERE book_id = ? AND length(trim(body)) > 0
           ${recompress ? '' : 'AND body_compressed IS NULL'}
-        ORDER BY idx ASC LIMIT 1`,
+        ORDER BY idx ASC`,
     )
-    .get(bookId, afterIdx) as { idx: number } | undefined;
-  return row ? Number(row.idx) : null;
+    .all(bookId) as { idx: number }[];
+  return rows.map((row) => Number(row.idx));
 }
 
 const runningJobs = new Set<string>();
+const stopRequests = new Set<string>();
 
 /**
- * 在进程内串行跑任务。
- * 每章压缩完更新一次进度，前端轮询即可看到 xxx/xxx。
+ * 在进程内并发跑章节压缩。
+ * 每个 worker 独立处理一章（章内修正仍然串行），完成一章更新一次进度。
  */
 export function runJob(jobId: string, recompress: boolean): void {
   if (runningJobs.has(jobId)) return;
@@ -257,49 +303,72 @@ export function runJob(jobId: string, recompress: boolean): void {
   void (async () => {
     let done = 0;
     let failed = 0;
-    let cursor = 0;
+    const active = new Set<number>();
 
     try {
-      while (true) {
-        const job = await getJob(jobId);
-        if (!job || job.status !== 'running') break;
+      const job = await getJob(jobId);
+      if (!job || job.status !== 'running') return;
 
-        const idx = nextChapterIdx(job.bookId, recompress, cursor);
-        if (idx === null) {
-          updateJob(jobId, { status: 'done', currentIdx: null });
-          break;
-        }
+      const idxs = listChapterIdxs(job.bookId, recompress);
+      const tasks = idxs.map((idx) => ({ id: String(idx), context: idx }));
 
-        cursor = idx;
-        updateJob(jobId, { currentIdx: idx });
+      await runWorkerPool<number, void>({
+        tasks,
+        concurrency: job.concurrency,
+        shouldStop: () => stopRequests.has(jobId),
 
-        try {
-          const result = await runCompression(job.bookId, idx);
-          if (result?.ok) {
-            done += 1;
-          } else {
-            failed += 1;
-            recordError(job.bookId, jobId, idx, result?.error ?? '未知错误');
+        run: async (task) => {
+          const result = await runCompression(job.bookId, task.context);
+          if (!result?.ok) {
+            throw new Error(result?.error ?? '未知错误');
           }
-        } catch (err) {
+        },
+
+        onTaskStart: (task) => {
+          active.add(task.context);
+          updateJob(jobId, {
+            activeIdxs: [...active].sort((a, b) => a - b),
+            currentIdx: task.context,
+          });
+        },
+
+        onTaskSuccess: (task) => {
+          active.delete(task.context);
+          done += 1;
+          updateJob(jobId, {
+            done,
+            failed,
+            activeIdxs: [...active].sort((a, b) => a - b),
+          });
+        },
+
+        onTaskError: (task, error) => {
+          active.delete(task.context);
           failed += 1;
-          recordError(job.bookId, jobId, idx, err instanceof Error ? err.message : String(err));
-        }
+          const message = error instanceof Error ? error.message : String(error);
+          recordError(job.bookId, jobId, task.context, message);
+          updateJob(jobId, {
+            done,
+            failed,
+            activeIdxs: [...active].sort((a, b) => a - b),
+          });
+        },
+      });
 
-        updateJob(jobId, { done, failed });
-
-        // 用户点了停止：处理完当前章就退出
-        const latest = await getJob(jobId);
-        if (latest?.status === 'stopping') {
-          updateJob(jobId, { status: 'stopped', currentIdx: null });
-          break;
-        }
-      }
+      const finishedAll = done + failed >= tasks.length;
+      updateJob(jobId, {
+        status: finishedAll ? 'done' : 'stopped',
+        done,
+        failed,
+        currentIdx: null,
+        activeIdxs: [],
+      });
     } catch (err) {
       console.error('[compression-job] 任务异常', jobId, err);
-      updateJob(jobId, { status: 'stopped', currentIdx: null });
+      updateJob(jobId, { status: 'stopped', currentIdx: null, activeIdxs: [] });
     } finally {
       runningJobs.delete(jobId);
+      stopRequests.delete(jobId);
     }
   })();
 }

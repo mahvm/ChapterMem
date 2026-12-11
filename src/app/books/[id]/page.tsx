@@ -42,6 +42,8 @@ export default async function BookPage({ params }: Props) {
         done: job.done,
         failed: job.failed,
         currentIdx: job.currentIdx,
+        concurrency: job.concurrency,
+        activeIdxs: job.activeIdxs,
       }
     : null;
 
