@@ -3,7 +3,12 @@ import { buildContext } from '@/server/ai/context';
 import { streamChat } from '@/server/ai/client';
 import { getAiSettings } from '@/server/ai/settings';
 
-type Body = { sessionId?: string; content?: string; thinking?: boolean };
+type Body = {
+  sessionId?: string;
+  content?: string;
+  thinking?: boolean;
+  fileIds?: string[];
+};
 
 export async function POST(request: Request) {
   let body: Body;
@@ -33,7 +38,11 @@ export async function POST(request: Request) {
     await renameSession(sessionId, title);
   }
 
-  const messages = await buildContext(session, settings);
+  const fileIds = Array.isArray(body.fileIds)
+    ? body.fileIds.map((id) => String(id)).filter(Boolean).slice(0, 8)
+    : [];
+
+  const messages = await buildContext(session, settings, { question: content, fileIds });
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({

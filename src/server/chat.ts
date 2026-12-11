@@ -31,7 +31,7 @@ export interface ChatMessage {
 
 let ensured = false;
 
-function ensureTables(): void {
+export function ensureChatTables(): void {
   if (ensured) return;
   getDb().exec(`
     CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -58,6 +58,29 @@ function ensureTables(): void {
 
     CREATE INDEX IF NOT EXISTS idx_chat_messages_session
       ON chat_messages (session_id, id);
+
+    CREATE TABLE IF NOT EXISTS chat_files (
+      id         TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      name       TEXT NOT NULL,
+      chars      INTEGER NOT NULL DEFAULT 0,
+      size       INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_file_chunks (
+      id      INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_id TEXT NOT NULL REFERENCES chat_files(id) ON DELETE CASCADE,
+      seq     INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      chars   INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (file_id, seq)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_files_session
+      ON chat_files (session_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_chat_file_chunks_file
+      ON chat_file_chunks (file_id, seq);
   `);
 
   // 老库补列：思考过程随消息一起保存，刷新后仍可展开查看
@@ -100,7 +123,7 @@ function toMessage(r: Record<string, unknown>): ChatMessage {
 }
 
 export async function listSessions(): Promise<ChatSession[]> {
-  ensureTables();
+  ensureChatTables();
   const rows = getDb()
     .prepare('SELECT * FROM chat_sessions ORDER BY updated_at DESC')
     .all() as Record<string, unknown>[];
@@ -108,7 +131,7 @@ export async function listSessions(): Promise<ChatSession[]> {
 }
 
 export async function getSession(id: string): Promise<ChatSession | null> {
-  ensureTables();
+  ensureChatTables();
   const row = getDb().prepare('SELECT * FROM chat_sessions WHERE id = ?').get(id) as
     | Record<string, unknown>
     | undefined;
@@ -116,7 +139,7 @@ export async function getSession(id: string): Promise<ChatSession | null> {
 }
 
 export async function createSession(title = ''): Promise<ChatSession> {
-  ensureTables();
+  ensureChatTables();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
   getDb()
@@ -135,7 +158,7 @@ export async function createSession(title = ''): Promise<ChatSession> {
 }
 
 export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
-  ensureTables();
+  ensureChatTables();
   const rows = getDb()
     .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY id ASC')
     .all(sessionId) as Record<string, unknown>[];
@@ -150,7 +173,7 @@ export async function appendMessage(input: {
   thinkingMs?: number;
   status?: MessageStatus;
 }): Promise<number> {
-  ensureTables();
+  ensureChatTables();
   const now = nowIso();
   const info = getDb()
     .prepare(
@@ -181,7 +204,7 @@ export async function updateMessage(
   error: string | null = null,
   thinking: string | null = null,
 ): Promise<void> {
-  ensureTables();
+  ensureChatTables();
   getDb()
     .prepare(
       'UPDATE chat_messages SET content = ?, thinking = ?, status = ?, error = ? WHERE id = ?',
@@ -190,13 +213,13 @@ export async function updateMessage(
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  ensureTables();
+  ensureChatTables();
   getDb().prepare('DELETE FROM chat_messages WHERE session_id = ?').run(id);
   getDb().prepare('DELETE FROM chat_sessions WHERE id = ?').run(id);
 }
 
 export async function renameSession(id: string, title: string): Promise<void> {
-  ensureTables();
+  ensureChatTables();
   getDb()
     .prepare('UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?')
     .run(title, nowIso(), id);
@@ -207,7 +230,7 @@ export async function updateSummary(
   summary: string,
   uptoMessageId: number,
 ): Promise<void> {
-  ensureTables();
+  ensureChatTables();
   getDb()
     .prepare('UPDATE chat_sessions SET summary = ?, summary_upto = ? WHERE id = ?')
     .run(summary, uptoMessageId, id);

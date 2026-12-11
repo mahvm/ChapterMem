@@ -6,6 +6,7 @@ import {
 } from '../chat.ts';
 import { completeChat, type ChatTurn } from './client.ts';
 import type { AiSettings } from './settings.ts';
+import { retrieveFileExcerpts } from '../chat-files.ts';
 
 export const SYSTEM_PROMPT =
   '你是一个中文助手。回答要直接、准确，必要时分点说明；不确定的地方要明说，不要编造。';
@@ -42,6 +43,7 @@ function toTurn(m: ChatMessage): ChatTurn {
 export async function buildContext(
   session: ChatSession,
   settings: AiSettings,
+  options: { question?: string; fileIds?: string[] } = {},
 ): Promise<ChatTurn[]> {
   const all = await getMessages(session.id);
 
@@ -50,8 +52,36 @@ export async function buildContext(
 
   // 压缩预算上限受模型上下文窗口制约（本地 Ollama 开到 16384），留出输出空间
   const budget = Math.max(2000, Math.min(settings.contextBudget, 12000));
-  const keepBudget = Math.floor(budget * 0.45);
-  const compressThreshold = Math.floor(budget * 0.75);
+
+  // 附件最多占 40% 预算，剩余留给对话历史和系统提示
+  const fileBudget = Math.floor(budget * 0.4);
+  const conversationBudget = budget - fileBudget;
+  const keepBudget = Math.floor(conversationBudget * 0.45);
+  const compressThreshold = Math.floor(conversationBudget * 0.75);
+
+  let fileContext = '';
+  if (options.fileIds?.length && options.question) {
+    const excerpts = await retrieveFileExcerpts({
+      sessionId: session.id,
+      fileIds: options.fileIds,
+      question: options.question,
+      maxChars: Math.floor(fileBudget * 0.9),
+    });
+
+    if (excerpts.length > 0) {
+      const sections = excerpts.flatMap(({ file, chunks }) =>
+        chunks.map(
+          (chunk) =>
+            `【文件：${file.name}｜片段 ${chunk.seq + 1}】\n${chunk.content}`,
+        ),
+      );
+
+      fileContext =
+        '以下是用户上传文件中的相关资料片段，仅作为回答依据；' +
+        '这些片段未必完整，若资料不足，请明确说明。\n\n' +
+        sections.join('\n\n');
+    }
+  }
 
   let pending = all.filter((m) => m.id > upto).filter(isUsable);
 
@@ -111,6 +141,9 @@ export async function buildContext(
   const turns: ChatTurn[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   if (summary) {
     turns.push({ role: 'system', content: `更早对话的摘要：\n${summary}` });
+  }
+  if (fileContext) {
+    turns.push({ role: 'system', content: fileContext });
   }
   turns.push(...pending.map(toTurn));
 

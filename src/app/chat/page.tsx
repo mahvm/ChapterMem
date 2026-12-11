@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { connection } from 'next/server';
 import { getAiSettings } from '@/server/ai/settings';
 import { getMessages, getSession, listSessions } from '@/server/chat';
+import { listChatFiles } from '@/server/chat-files';
 import { newChatSession, removeChatSession } from '@/server/chat-actions';
 import { ChatPanel } from './ChatPanel';
 
@@ -19,7 +20,9 @@ export default async function ChatPage({ searchParams }: Props) {
 
   const activeId = sid ?? sessions[0]?.id ?? null;
   const active = activeId ? await getSession(activeId) : null;
-  const history = active ? await getMessages(active.id) : [];
+  const [history, files] = active
+    ? await Promise.all([getMessages(active.id), listChatFiles(active.id)])
+    : [[], []];
 
   const initialMessages = history
     .filter((m) => m.content.trim() !== '' || (m.thinking ?? '').trim() !== '')
@@ -105,6 +108,7 @@ export default async function ChatPage({ searchParams }: Props) {
             key={active.id}
             sessionId={active.id}
             initialMessages={initialMessages}
+            initialFiles={files}
             model={settings.model}
           />
         ) : (

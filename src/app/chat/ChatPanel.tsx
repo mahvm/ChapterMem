@@ -3,6 +3,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
+export type ChatFileView = {
+  id: string;
+  sessionId: string;
+  name: string;
+  chars: number;
+  size: number;
+  createdAt: string;
+};
+
 export type PanelMessage = {
   role: 'user' | 'assistant';
   content: string;
@@ -89,16 +98,25 @@ function ThinkingBlock({
 export function ChatPanel({
   sessionId,
   initialMessages,
+  initialFiles,
   model,
 }: {
   sessionId: string;
   initialMessages: PanelMessage[];
+  initialFiles: ChatFileView[];
   model: string;
 }) {
   const [messages, setMessages] = useState<PanelMessage[]>(initialMessages);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [thinkingOn, setThinkingOn] = useState(true);
+  const [files, setFiles] = useState<ChatFileView[]>(initialFiles);
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>(
+    initialFiles.map((file) => file.id),
+  );
+  const [uploading, setUploading] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
@@ -126,6 +144,52 @@ export function ChatPanel({
 
   const stop = () => abortRef.current?.abort();
 
+  async function uploadFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+
+    setUploading(true);
+    setFileError('');
+
+    try {
+      for (const file of Array.from(fileList)) {
+        const formData = new FormData();
+        formData.set('sessionId', sessionId);
+        formData.set('file', file);
+
+        const res = await fetch('/api/chat/files', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `上传失败：${res.status}`);
+
+        const saved = data as ChatFileView;
+        setFiles((list) => [saved, ...list]);
+        setSelectedFileIds((ids) => [...ids, saved.id]);
+      }
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function removeFile(id: string) {
+    const res = await fetch(
+      `/api/chat/files?sessionId=${encodeURIComponent(sessionId)}&id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+
+    if (res.ok) {
+      setFiles((list) => list.filter((file) => file.id !== id));
+      setSelectedFileIds((ids) => ids.filter((fileId) => fileId !== id));
+    }
+  }
+
+  function toggleFile(id: string) {
+    setSelectedFileIds((ids) =>
+      ids.includes(id) ? ids.filter((fileId) => fileId !== id) : [...ids, id],
+    );
+  }
+
   async function send() {
     const content = input.trim();
     if (!content || busy) return;
@@ -148,7 +212,12 @@ export function ChatPanel({
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, content, thinking: thinkingOn }),
+        body: JSON.stringify({
+          sessionId,
+          content,
+          thinking: thinkingOn,
+          fileIds: selectedFileIds,
+        }),
         signal: controller.signal,
       });
 
@@ -344,6 +413,64 @@ export function ChatPanel({
           <span className="text-xs text-zinc-400 dark:text-zinc-500">
             {thinkingOn ? '已开启，回答前会先思考' : '已关闭，直接作答'}
           </span>
+        </div>
+
+        <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".txt,.md,.markdown,text/plain"
+            multiple
+            className="hidden"
+            onChange={(event) => void uploadFiles(event.target.files)}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            className="rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            {uploading ? '上传中…' : '＋ 上传文件'}
+          </button>
+          <span className="text-xs text-zinc-400 dark:text-zinc-500">
+            支持 TXT / Markdown，单个不超过 30 MB
+          </span>
+
+          {files.map((file) => (
+            <span
+              key={file.id}
+              className="flex items-center gap-1.5 rounded-full border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
+            >
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={selectedFileIds.includes(file.id)}
+                  onChange={() => toggleFile(file.id)}
+                  className="size-3"
+                />
+                <span className="max-w-40 truncate" title={file.name}>
+                  {file.name}
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => void removeFile(file.id)}
+                title="删除附件"
+                className="text-zinc-400 transition-colors hover:text-red-600 dark:hover:text-red-400"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+
+          {selectedFileIds.length > 0 && (
+            <span className="text-xs text-zinc-400 dark:text-zinc-500">
+              将参考 {selectedFileIds.length} 个文件
+            </span>
+          )}
+          {fileError && (
+            <span className="text-xs text-red-600 dark:text-red-400">{fileError}</span>
+          )}
         </div>
 
         <div className="mx-auto flex max-w-3xl items-end gap-2">
