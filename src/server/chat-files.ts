@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { getDb, nowIso } from './db.ts';
 import { ensureChatTables } from './chat.ts';
+import { uploadProviderFile } from './ai/client.ts';
+import type { AiSettings } from './ai/settings.ts';
 
 export interface ChatFile {
   id: string;
@@ -8,6 +10,8 @@ export interface ChatFile {
   name: string;
   chars: number;
   size: number;
+  /** 普通客户端模式下上传到服务商 Files API 得到的文件编号 */
+  remoteId: string | null;
   createdAt: string;
 }
 
@@ -41,6 +45,7 @@ function toFile(r: Record<string, unknown>): ChatFile {
     name: String(r.name),
     chars: Number(r.chars),
     size: Number(r.size),
+    remoteId: r.remote_id === null || r.remote_id === undefined ? null : String(r.remote_id),
     createdAt: String(r.created_at),
   };
 }
@@ -67,8 +72,9 @@ export async function saveChatFile(input: {
   const now = nowIso();
 
   const insertFile = db.prepare(
-    `INSERT INTO chat_files (id, session_id, name, chars, size, content, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO chat_files
+       (id, session_id, name, chars, size, content, remote_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -79,6 +85,7 @@ export async function saveChatFile(input: {
       text.length,
       input.bytes.byteLength,
       text,
+      null,
       now,
     );
     db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(now, input.sessionId);
@@ -94,6 +101,7 @@ export async function saveChatFile(input: {
     name: input.name,
     chars: text.length,
     size: input.bytes.byteLength,
+    remoteId: null,
     createdAt: now,
   };
 }
@@ -102,7 +110,7 @@ export async function listChatFiles(sessionId: string): Promise<ChatFile[]> {
   ensureChatTables();
   const rows = getDb()
     .prepare(
-      `SELECT id, session_id, name, chars, size, created_at
+      `SELECT id, session_id, name, chars, size, remote_id, created_at
          FROM chat_files
         WHERE session_id = ?
         ORDER BY created_at DESC`,
@@ -117,7 +125,7 @@ export async function getChatFiles(sessionId: string, ids: string[]): Promise<Ch
   const placeholders = ids.map(() => '?').join(',');
   const rows = getDb()
     .prepare(
-      `SELECT id, session_id, name, chars, size, created_at
+      `SELECT id, session_id, name, chars, size, remote_id, created_at
          FROM chat_files
         WHERE session_id = ? AND id IN (${placeholders})`,
     )
@@ -153,6 +161,49 @@ export async function getFullChatFiles(
     file: toFile(row),
     content: String(row.content ?? ''),
   }));
+}
+
+/** 普通客户端模式：确保所选文件已上传到服务商，返回服务商文件编号 */
+export async function ensureProviderFileIds(
+  sessionId: string,
+  ids: string[],
+  settings: AiSettings,
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+
+  ensureChatTables();
+  const db = getDb();
+  const result: string[] = [];
+
+  for (const id of ids) {
+    const row = db
+      .prepare(
+        `SELECT id, name, content, remote_id
+           FROM chat_files
+          WHERE session_id = ? AND id = ?`,
+      )
+      .get(sessionId, id) as
+      | { id: string; name: string; content: string | null; remote_id: string | null }
+      | undefined;
+
+    if (!row) continue;
+
+    if (row.remote_id) {
+      result.push(row.remote_id);
+      continue;
+    }
+
+    const uploaded = await uploadProviderFile({
+      settings,
+      filename: row.name,
+      content: String(row.content ?? ''),
+    });
+
+    db.prepare('UPDATE chat_files SET remote_id = ? WHERE id = ?').run(uploaded.id, id);
+    result.push(uploaded.id);
+  }
+
+  return result;
 }
 
 /**

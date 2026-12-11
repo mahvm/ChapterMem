@@ -5,6 +5,47 @@ export interface ChatTurn {
   content: string;
 }
 
+/** 服务商文件接口返回的编号 */
+export interface ProviderFile {
+  id: string;
+  filename: string;
+  bytes: number;
+}
+
+/**
+ * 按参考客户端的方式，把文件上传到服务商文件接口。
+ * 走 Anthropic 兼容的 /anthropic/v1/files，purpose=user_data。
+ */
+export async function uploadProviderFile(options: {
+  settings: AiSettings;
+  filename: string;
+  content: string;
+}): Promise<ProviderFile> {
+  const { settings, filename, content } = options;
+  const bytes = new TextEncoder().encode(content);
+  const form = new FormData();
+  form.append('purpose', 'user_data');
+  form.append('file', new Blob([bytes], { type: 'text/plain' }), filename);
+
+  const res = await fetch(`${originOf(settings.baseUrl)}/anthropic/v1/files`, {
+    method: 'POST',
+    headers: {
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}`, 'x-api-key': settings.apiKey } : {}),
+      'anthropic-beta': 'files-api-2025-04-14',
+    },
+    body: form,
+  });
+
+  if (!res.ok) throw new Error(await readError(res));
+
+  const json = await res.json();
+  return {
+    id: String(json?.id ?? ''),
+    filename: String(json?.filename ?? filename),
+    bytes: Number(json?.size_bytes ?? bytes.byteLength),
+  };
+}
+
 export interface AiUsage {
   promptTokens?: number;
   completionTokens?: number;
@@ -98,6 +139,167 @@ async function isOllamaNative(settings: AiSettings): Promise<boolean> {
     ollamaProbe = { origin, ok: false };
     return false;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Anthropic 兼容协议：普通客户端模式，用 file_id 引用文件             */
+/* ------------------------------------------------------------------ */
+
+export async function streamChatWithFiles(options: {
+  settings: AiSettings;
+  messages: ChatTurn[];
+  /** 服务商 Files API 返回的文件编号 */
+  fileIds: string[];
+  signal?: AbortSignal;
+  disableThinking?: boolean;
+  onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
+}): Promise<StreamResult> {
+  const { settings, messages, fileIds, signal, onDelta, onReasoning } = options;
+
+  const system = messages
+    .filter((turn) => turn.role === 'system')
+    .map((turn) => turn.content)
+    .join('\n\n');
+
+  const history = messages.filter((turn) => turn.role !== 'system');
+  const chatMessages = history.map((turn, index) => {
+    const isLastUser = index === history.length - 1 && turn.role === 'user' && fileIds.length > 0;
+
+    if (!isLastUser) {
+      return { role: turn.role, content: turn.content };
+    }
+
+    return {
+      role: 'user',
+      content: [
+        ...fileIds.map((id) => ({
+          type: 'document',
+          source: { type: 'file', file_id: id },
+        })),
+        { type: 'text', text: turn.content },
+      ],
+    };
+  });
+
+  const headersWithKey: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}`, 'x-api-key': settings.apiKey } : {}),
+  };
+  if (fileIds.length > 0) {
+    headersWithKey['anthropic-beta'] = 'files-api-2025-04-14';
+  }
+
+  const res = await fetch(`${originOf(settings.baseUrl)}/anthropic/v1/messages`, {
+    method: 'POST',
+    headers: headersWithKey,
+    signal,
+    body: JSON.stringify({
+      model: settings.model,
+      system,
+      messages: chatMessages,
+      thinking: { type: options.disableThinking ? 'disabled' : 'enabled' },
+      stream: true,
+    }),
+  });
+
+  if (!res.ok || !res.body) throw new Error(await readError(res));
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let reasoning = '';
+  let usage: AiUsage = {};
+  let truncated = false;
+  let sawStop = false;
+  let eventName = '';
+
+  const handleEvent = (name: string, data: string) => {
+    if (!data.trim() || data === '[DONE]') return;
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return;
+    }
+
+    if (name === 'error' || json?.type === 'error') {
+      const error = json?.error as { message?: string } | undefined;
+      throw new Error(error?.message ?? data.slice(0, 300));
+    }
+
+    if (json?.type === 'message_start' || name === 'message_start') {
+      const message = json?.message as { usage?: Record<string, unknown> } | undefined;
+      if (message?.usage) {
+        usage = {
+          promptTokens: Number(message.usage.input_tokens ?? 0),
+          completionTokens: Number(message.usage.output_tokens ?? 0),
+        };
+      }
+      return;
+    }
+
+    if (json?.type === 'content_block_delta') {
+      const delta = json?.delta as { type?: string; text?: string; thinking?: string } | undefined;
+      if (delta?.type === 'text_delta' && delta.text) {
+        text += delta.text;
+        onDelta?.(delta.text);
+      } else if (delta?.type === 'thinking_delta' && delta.thinking) {
+        reasoning += delta.thinking;
+        onReasoning?.(delta.thinking);
+      }
+      return;
+    }
+
+    if (json?.type === 'message_delta') {
+      const delta = json?.delta as { stop_reason?: string } | undefined;
+      if (delta?.stop_reason === 'max_tokens') truncated = true;
+      const nextUsage = json?.usage as Record<string, unknown> | undefined;
+      if (nextUsage) {
+        usage = {
+          promptTokens: Number(nextUsage.input_tokens ?? usage.promptTokens ?? 0),
+          completionTokens: Number(nextUsage.output_tokens ?? usage.completionTokens ?? 0),
+        };
+      }
+      return;
+    }
+
+    if (json?.type === 'message_stop' || name === 'message_stop') {
+      sawStop = true;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    let idx: number;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+        continue;
+      }
+      if (!line.startsWith('data:')) continue;
+
+      handleEvent(eventName || (() => {
+        try {
+          return String(JSON.parse(line.slice(5).trim())?.type ?? '');
+        } catch {
+          return '';
+        }
+      })(), line.slice(5).trim());
+      eventName = '';
+    }
+  }
+
+  return { text, reasoning, usage, truncated, incomplete: !sawStop };
 }
 
 /* ------------------------------------------------------------------ */

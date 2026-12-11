@@ -1,13 +1,16 @@
 import { appendMessage, getSession, renameSession } from '@/server/chat';
 import { buildContext } from '@/server/ai/context';
-import { streamChat } from '@/server/ai/client';
+import { streamChat, streamChatWithFiles } from '@/server/ai/client';
 import { getAiSettings } from '@/server/ai/settings';
+import { ensureProviderFileIds } from '@/server/chat-files';
 
 type Body = {
   sessionId?: string;
   content?: string;
   thinking?: boolean;
   fileIds?: string[];
+  /** client = 普通客户端文件引用；full = 全文直塞 */
+  fileMode?: 'client' | 'full';
 };
 
 export async function POST(request: Request) {
@@ -42,7 +45,17 @@ export async function POST(request: Request) {
     ? body.fileIds.map((id) => String(id)).filter(Boolean).slice(0, 8)
     : [];
 
-  const messages = await buildContext(session, settings, { question: content, fileIds });
+  const fileMode = body.fileMode === 'client' ? 'client' : 'full';
+  let providerFileIds: string[] = [];
+
+  const messages =
+    fileMode === 'full'
+      ? await buildContext(session, settings, { question: content, fileIds })
+      : await (async () => {
+          providerFileIds = await ensureProviderFileIds(sessionId, fileIds, settings);
+          return buildContext(session, settings, { question: content, fileIds: [] });
+        })();
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -63,22 +76,36 @@ export async function POST(request: Request) {
       let error: string | null = null;
 
       try {
-        const result = await streamChat({
-          settings,
-          messages,
-          signal: request.signal,
-          disableThinking: body.thinking === false,
-          onReasoning: (piece) => {
-            if (!firstReasoningAt) firstReasoningAt = Date.now();
-            thinking += piece;
-            send({ type: 'reasoning', text: piece });
-          },
-          onDelta: (piece) => {
-            if (!firstContentAt) firstContentAt = Date.now();
-            text += piece;
-            send({ type: 'delta', text: piece });
-          },
-        });
+        const onReasoning = (piece: string) => {
+          if (!firstReasoningAt) firstReasoningAt = Date.now();
+          thinking += piece;
+          send({ type: 'reasoning', text: piece });
+        };
+        const onDelta = (piece: string) => {
+          if (!firstContentAt) firstContentAt = Date.now();
+          text += piece;
+          send({ type: 'delta', text: piece });
+        };
+
+        const result =
+          fileMode === 'client' && providerFileIds.length > 0
+            ? await streamChatWithFiles({
+                settings,
+                messages,
+                fileIds: providerFileIds,
+                signal: request.signal,
+                disableThinking: body.thinking === false,
+                onReasoning,
+                onDelta,
+              })
+            : await streamChat({
+                settings,
+                messages,
+                signal: request.signal,
+                disableThinking: body.thinking === false,
+                onReasoning,
+                onDelta,
+              });
         thinking = result.reasoning || thinking;
         text = result.text || text;
         send({ type: 'usage', usage: result.usage });

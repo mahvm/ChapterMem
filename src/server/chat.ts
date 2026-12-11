@@ -66,6 +66,7 @@ export function ensureChatTables(): void {
       chars      INTEGER NOT NULL DEFAULT 0,
       size       INTEGER NOT NULL DEFAULT 0,
       content    TEXT,
+      remote_id  TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -100,6 +101,9 @@ export function ensureChatTables(): void {
     .all() as { name: string }[];
   if (!fileColumns.some((c) => c.name === 'content')) {
     getDb().exec('ALTER TABLE chat_files ADD COLUMN content TEXT');
+  }
+  if (!fileColumns.some((c) => c.name === 'remote_id')) {
+    getDb().exec('ALTER TABLE chat_files ADD COLUMN remote_id TEXT');
   }
 
   ensured = true;

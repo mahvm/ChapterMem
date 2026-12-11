@@ -9,6 +9,7 @@ export type ChatFileView = {
   name: string;
   chars: number;
   size: number;
+  remoteId: string | null;
   createdAt: string;
 };
 
@@ -116,6 +117,7 @@ export function ChatPanel({
   );
   const [uploading, setUploading] = useState(false);
   const [fileError, setFileError] = useState('');
+  const [fileMode, setFileMode] = useState<'client' | 'full'>('client');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -217,6 +219,7 @@ export function ChatPanel({
           content,
           thinking: thinkingOn,
           fileIds: selectedFileIds,
+          fileMode,
         }),
         signal: controller.signal,
       });
@@ -432,8 +435,34 @@ export function ChatPanel({
           >
             {uploading ? '上传中…' : '＋ 上传文件'}
           </button>
+          <span className="flex rounded-full border border-zinc-200 p-0.5 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setFileMode('client')}
+              className={`rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                fileMode === 'client'
+                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              普通客户端
+            </button>
+            <button
+              type="button"
+              onClick={() => setFileMode('full')}
+              className={`rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                fileMode === 'full'
+                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              全文直塞
+            </button>
+          </span>
           <span className="text-xs text-zinc-400 dark:text-zinc-500">
-            全文直塞，不做切块检索；支持 TXT / Markdown，单个不超过 30 MB
+            {fileMode === 'client'
+              ? '上传给模型服务商，用文件编号引用；支持 TXT / Markdown，单个不超过 30 MB'
+              : '整篇文本直接放进上下文，不切块检索'}
           </span>
 
           {files.map((file) => (
@@ -465,7 +494,7 @@ export function ChatPanel({
 
           {selectedFileIds.length > 0 && (
             <span className="text-xs text-zinc-400 dark:text-zinc-500">
-              将全文直塞 {selectedFileIds.length} 个文件
+              {fileMode === 'client' ? '将引用' : '将全文直塞'} {selectedFileIds.length} 个文件
             </span>
           )}
           {fileError && (
