@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import { runCompression } from './compression-run.ts';
+import { listJobErrorsByJob, recordJobError } from './job-errors.ts';
 
 export type JobStatus = 'running' | 'stopping' | 'stopped' | 'done';
 
@@ -35,29 +36,21 @@ function ensureTable(): void {
     CREATE INDEX IF NOT EXISTS idx_compression_jobs_book
       ON compression_jobs (book_id, status);
 
-    CREATE TABLE IF NOT EXISTS compression_job_errors (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      job_id     TEXT NOT NULL REFERENCES compression_jobs(id) ON DELETE CASCADE,
-      idx        INTEGER NOT NULL,
-      message    TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_compression_job_errors
-      ON compression_job_errors (job_id, idx);
   `);
   ensured = true;
 }
 
-/** 记录某章失败原因，便于事后定位 */
+/** 记录某章失败原因，统一写入 job_errors */
 export function recordError(jobId: string, idx: number, message: string): void {
   ensureTable();
-  getDb()
-    .prepare(
-      `INSERT INTO compression_job_errors (job_id, idx, message, created_at)
-       VALUES (?, ?, ?, ?)`,
-    )
-    .run(jobId, idx, message.slice(0, 500), nowIso());
+  recordJobError({
+    jobType: 'compress',
+    jobId,
+    idx,
+    code: 'compress-failed',
+    message,
+    detail: { idx, message },
+  });
 }
 
 export interface JobError {
@@ -67,12 +60,10 @@ export interface JobError {
 
 export async function listErrors(jobId: string): Promise<JobError[]> {
   ensureTable();
-  const rows = getDb()
-    .prepare(
-      'SELECT idx, message FROM compression_job_errors WHERE job_id = ? ORDER BY idx ASC',
-    )
-    .all(jobId) as { idx: number; message: string }[];
-  return rows.map((r) => ({ idx: Number(r.idx), message: String(r.message) }));
+  const rows = await listJobErrorsByJob(jobId);
+  return rows
+    .filter((r) => r.jobType === 'compress')
+    .map((r) => ({ idx: r.idx ?? 0, message: r.message }));
 }
 
 function toJob(r: Record<string, unknown>): CompressionJob {
@@ -150,6 +141,11 @@ function updateJob(id: string, patch: Partial<Pick<CompressionJob, 'status' | 'd
   getDb()
     .prepare(`UPDATE compression_jobs SET ${fields.join(', ')} WHERE id = ?`)
     .run(...(values as never[]));
+}
+
+/** 供删除书籍等外部场景确保任务表存在 */
+export function ensureCompressionJobsTable(): void {
+  ensureTable();
 }
 
 /** 待压缩章节数（有正文且尚未压缩） */

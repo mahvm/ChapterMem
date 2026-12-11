@@ -3,6 +3,8 @@ import { cache } from 'react';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
 import { countDialogueChars } from './text-metrics.ts';
+import { ensureJobErrorsTable, listJobErrors, replaceJobErrors } from './job-errors.ts';
+import { ensureCompressionJobsTable } from './compression-jobs.ts';
 
 export const DEFAULT_RATIO_MAX = 0.4;
 export const DEFAULT_RATIO_MIN = 0.1;
@@ -333,14 +335,23 @@ export async function recomputeWarnings(bookId: string): Promise<number> {
     expected = Number(row.number) + 1;
   }
 
-  db.prepare(
-    `UPDATE books SET warnings_count = ?, warnings_json = ?, updated_at = ? WHERE id = ?`,
-  ).run(
-    warnings.length,
-    warnings.length > 0 ? JSON.stringify(warnings) : null,
-    nowIso(),
+  // 全部错误统一写进 job_errors，books 上只留计数
+  replaceJobErrors(
     bookId,
+    'parse',
+    warnings.map((w) => ({
+      jobType: 'parse' as const,
+      bookId,
+      idx: w.line,
+      code: w.kind,
+      message: w.text,
+      detail: w,
+    })),
   );
+
+  db.prepare(
+    `UPDATE books SET warnings_count = ?, warnings_json = NULL, updated_at = ? WHERE id = ?`,
+  ).run(warnings.length, nowIso(), bookId);
 
   return warnings.length;
 }
@@ -348,7 +359,12 @@ export async function recomputeWarnings(bookId: string): Promise<number> {
 /** 删除整本书及其全部章节，不可恢复 */
 export async function deleteBook(bookId: string): Promise<void> {
   const db = getDb();
+  ensureJobErrorsTable();
+  ensureCompressionJobsTable();
+
   withTransaction(db, () => {
+    db.prepare('DELETE FROM job_errors WHERE book_id = ?').run(bookId);
+    db.prepare('DELETE FROM compression_jobs WHERE book_id = ?').run(bookId);
     db.prepare('DELETE FROM chapters WHERE book_id = ?').run(bookId);
     db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
   });
@@ -413,16 +429,19 @@ export async function updateBookMeta(
 
 /** 解析告警明细，详情页用 */
 export async function getBookWarnings(id: string): Promise<Warning[]> {
-  const r = getDb().prepare('SELECT warnings_json FROM books WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!r?.warnings_json) return [];
-  try {
-    const parsed = JSON.parse(String(r.warnings_json));
-    return Array.isArray(parsed) ? (parsed as Warning[]) : [];
-  } catch {
-    return [];
-  }
+  const rows = await listJobErrors(id, 'parse');
+
+  return rows.map((row) => {
+    const detail = (row.detail ?? {}) as Partial<Warning>;
+    return {
+      kind: (detail.kind ?? row.code) as Warning['kind'],
+      line: detail.line ?? row.idx ?? 0,
+      expected: detail.expected ?? null,
+      actual: detail.actual ?? 0,
+      candidateTitle: detail.candidateTitle,
+      text: detail.text ?? row.message,
+    };
+  });
 }
 
 /** 目录用：只取轻字段，不读正文 */
@@ -509,10 +528,24 @@ export async function saveBook(data: NovelData): Promise<string> {
       data.novel.totalVolumes,
       data.novel.volumes.length > 0 ? JSON.stringify(data.novel.volumes) : null,
       data.novel.warningsCount,
-      data.warnings.length > 0 ? JSON.stringify(data.warnings) : null,
+      null,
       data.novel.frontMatter || null,
       now,
       now,
+    );
+
+    // 解析告警统一进 job_errors
+    replaceJobErrors(
+      id,
+      'parse',
+      data.warnings.map((w) => ({
+        jobType: 'parse' as const,
+        bookId: id,
+        idx: w.line,
+        code: w.kind,
+        message: w.text,
+        detail: w,
+      })),
     );
 
     for (const c of data.chapters) {
