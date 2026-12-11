@@ -41,15 +41,21 @@ function ensureTable(): void {
 }
 
 /** 记录某章失败原因，统一写入 job_errors */
-export function recordError(jobId: string, idx: number, message: string): void {
+export function recordError(
+  bookId: string,
+  jobId: string,
+  idx: number,
+  message: string,
+): void {
   ensureTable();
   recordJobError({
     jobType: 'compress',
     jobId,
+    bookId,
     idx,
     code: 'compress-failed',
     message,
-    detail: { idx, message },
+    detail: { bookId, idx, message },
   });
 }
 
@@ -254,11 +260,11 @@ export function runJob(jobId: string, recompress: boolean): void {
             done += 1;
           } else {
             failed += 1;
-            recordError(jobId, idx, result?.error ?? '未知错误');
+            recordError(job.bookId, jobId, idx, result?.error ?? '未知错误');
           }
         } catch (err) {
           failed += 1;
-          recordError(jobId, idx, err instanceof Error ? err.message : String(err));
+          recordError(job.bookId, jobId, idx, err instanceof Error ? err.message : String(err));
         }
 
         updateJob(jobId, { done, failed });
