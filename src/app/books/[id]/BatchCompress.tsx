@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   startBookCompression,
@@ -20,10 +21,12 @@ export function BatchCompress({
   bookId,
   initialJob,
   pendingCount,
+  errors,
 }: {
   bookId: string;
   initialJob: JobView;
   pendingCount: number;
+  errors: { idx: number; message: string }[];
 }) {
   const [job, setJob] = useState<JobView>(initialJob);
   const router = useRouter();
@@ -119,6 +122,30 @@ export function BatchCompress({
           (job.status === 'done' || job.status === 'stopped') &&
           ` 上次：完成 ${job.done} 章，失败 ${job.failed} 章${job.status === 'stopped' ? '（已停止）' : ''}。`}
       </p>
+
+      {errors.length > 0 && (
+        <div className="mt-3 rounded-md border border-red-200 bg-red-50/60 p-3 dark:border-red-900 dark:bg-red-950/30">
+          <p className="text-xs font-medium text-red-600 dark:text-red-400">
+            失败的章节（{errors.length}）
+          </p>
+          <ul className="mt-1.5 flex flex-col gap-1">
+            {errors.map((item) => (
+              <li key={item.idx} className="text-xs leading-5">
+                <Link
+                  href={`/books/${bookId}/chapters/${item.idx}`}
+                  className="text-red-700 underline underline-offset-4 dark:text-red-300"
+                >
+                  第 {item.idx} 章
+                </Link>
+                <span className="ml-2 text-zinc-500 dark:text-zinc-400">{item.message}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+            点章节名可打开该章，单独点「重新压缩」重试。
+          </p>
+        </div>
+      )}
     </div>
   );
 }

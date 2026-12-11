@@ -34,8 +34,45 @@ function ensureTable(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_compression_jobs_book
       ON compression_jobs (book_id, status);
+
+    CREATE TABLE IF NOT EXISTS compression_job_errors (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id     TEXT NOT NULL REFERENCES compression_jobs(id) ON DELETE CASCADE,
+      idx        INTEGER NOT NULL,
+      message    TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_compression_job_errors
+      ON compression_job_errors (job_id, idx);
   `);
   ensured = true;
+}
+
+/** 记录某章失败原因，便于事后定位 */
+export function recordError(jobId: string, idx: number, message: string): void {
+  ensureTable();
+  getDb()
+    .prepare(
+      `INSERT INTO compression_job_errors (job_id, idx, message, created_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .run(jobId, idx, message.slice(0, 500), nowIso());
+}
+
+export interface JobError {
+  idx: number;
+  message: string;
+}
+
+export async function listErrors(jobId: string): Promise<JobError[]> {
+  ensureTable();
+  const rows = getDb()
+    .prepare(
+      'SELECT idx, message FROM compression_job_errors WHERE job_id = ? ORDER BY idx ASC',
+    )
+    .all(jobId) as { idx: number; message: string }[];
+  return rows.map((r) => ({ idx: Number(r.idx), message: String(r.message) }));
 }
 
 function toJob(r: Record<string, unknown>): CompressionJob {
@@ -217,10 +254,15 @@ export function runJob(jobId: string, recompress: boolean): void {
 
         try {
           const result = await runCompression(job.bookId, idx);
-          if (result?.ok) done += 1;
-          else failed += 1;
-        } catch {
+          if (result?.ok) {
+            done += 1;
+          } else {
+            failed += 1;
+            recordError(jobId, idx, result?.error ?? '未知错误');
+          }
+        } catch (err) {
           failed += 1;
+          recordError(jobId, idx, err instanceof Error ? err.message : String(err));
         }
 
         updateJob(jobId, { done, failed });

@@ -5,7 +5,7 @@ import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
 import { addChapter } from '@/server/chapter-actions';
 import { chapterLabel } from '@/server/parse/novel';
-import { countPending, getActiveJob, getLatestJob } from '@/server/compression-jobs';
+import { countPending, getActiveJob, getLatestJob, listErrors } from '@/server/compression-jobs';
 import { BatchCompress } from './BatchCompress';
 
 export const instant = false;
@@ -32,6 +32,8 @@ export default async function BookPage({ params }: Props) {
   ]);
 
   const job = activeJob ?? latestJob;
+  const jobErrors = job ? await listErrors(job.id) : [];
+
   const jobView = job
     ? {
         id: job.id,
@@ -97,7 +99,12 @@ export default async function BookPage({ params }: Props) {
       </header>
 
       <section className="mb-8">
-        <BatchCompress bookId={id} initialJob={jobView} pendingCount={pendingCount} />
+        <BatchCompress
+          bookId={id}
+          initialJob={jobView}
+          pendingCount={pendingCount}
+          errors={jobErrors}
+        />
       </section>
 
       <ol className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">
