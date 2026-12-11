@@ -433,7 +433,7 @@ export function ChatPanel({
             {uploading ? '上传中…' : '＋ 上传文件'}
           </button>
           <span className="text-xs text-zinc-400 dark:text-zinc-500">
-            支持 TXT / Markdown，单个不超过 30 MB
+            全文直塞，不做切块检索；支持 TXT / Markdown，单个不超过 30 MB
           </span>
 
           {files.map((file) => (
@@ -465,7 +465,7 @@ export function ChatPanel({
 
           {selectedFileIds.length > 0 && (
             <span className="text-xs text-zinc-400 dark:text-zinc-500">
-              将参考 {selectedFileIds.length} 个文件
+              将全文直塞 {selectedFileIds.length} 个文件
             </span>
           )}
           {fileError && (

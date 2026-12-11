@@ -65,6 +65,7 @@ export function ensureChatTables(): void {
       name       TEXT NOT NULL,
       chars      INTEGER NOT NULL DEFAULT 0,
       size       INTEGER NOT NULL DEFAULT 0,
+      content    TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -92,6 +93,13 @@ export function ensureChatTables(): void {
   }
   if (!columns.some((c) => c.name === 'thinking_ms')) {
     getDb().exec('ALTER TABLE chat_messages ADD COLUMN thinking_ms INTEGER');
+  }
+
+  const fileColumns = getDb()
+    .prepare('PRAGMA table_info(chat_files)')
+    .all() as { name: string }[];
+  if (!fileColumns.some((c) => c.name === 'content')) {
+    getDb().exec('ALTER TABLE chat_files ADD COLUMN content TEXT');
   }
 
   ensured = true;

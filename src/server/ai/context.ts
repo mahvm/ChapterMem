@@ -6,7 +6,7 @@ import {
 } from '../chat.ts';
 import { completeChat, type ChatTurn } from './client.ts';
 import type { AiSettings } from './settings.ts';
-import { retrieveFileExcerpts } from '../chat-files.ts';
+import { getFullChatFiles } from '../chat-files.ts';
 
 export const SYSTEM_PROMPT =
   '你是一个中文助手。回答要直接、准确，必要时分点说明；不确定的地方要明说，不要编造。';
@@ -53,33 +53,33 @@ export async function buildContext(
   // 压缩预算上限受模型上下文窗口制约（本地 Ollama 开到 16384），留出输出空间
   const budget = Math.max(2000, Math.min(settings.contextBudget, 12000));
 
-  // 附件最多占 40% 预算，剩余留给对话历史和系统提示
-  const fileBudget = Math.floor(budget * 0.4);
-  const conversationBudget = budget - fileBudget;
-  const keepBudget = Math.floor(conversationBudget * 0.45);
-  const compressThreshold = Math.floor(conversationBudget * 0.75);
+  // 对话历史仍按预算压缩；附件走「整本直塞」，不做切块和检索。
+  // 这里故意不截断——本功能就是为了测试超长上下文会发生什么。
+  const keepBudget = Math.floor(budget * 0.45);
+  const compressThreshold = Math.floor(budget * 0.75);
 
   let fileContext = '';
-  if (options.fileIds?.length && options.question) {
-    const excerpts = await retrieveFileExcerpts({
-      sessionId: session.id,
-      fileIds: options.fileIds,
-      question: options.question,
-      maxChars: Math.floor(fileBudget * 0.9),
-    });
+  if (options.fileIds?.length) {
+    const attached = await getFullChatFiles(session.id, options.fileIds);
 
-    if (excerpts.length > 0) {
-      const sections = excerpts.flatMap(({ file, chunks }) =>
-        chunks.map(
-          (chunk) =>
-            `【文件：${file.name}｜片段 ${chunk.seq + 1}】\n${chunk.content}`,
-        ),
+    if (attached.length > 0) {
+      const estimated = attached.reduce(
+        (sum, item) => sum + estimateTokens(item.content),
+        0,
+      );
+
+      console.log(
+        `[chat-files] 全文直塞 session=${session.id} ` +
+          `文件=${attached.length} 字符=${attached.reduce((s, i) => s + i.content.length, 0)} ` +
+          `估算Token=${estimated} 模型=${settings.model}`,
       );
 
       fileContext =
-        '以下是用户上传文件中的相关资料片段，仅作为回答依据；' +
-        '这些片段未必完整，若资料不足，请明确说明。\n\n' +
-        sections.join('\n\n');
+        '以下是用户上传文件的完整内容，请把它作为资料阅读并回答后面的问题。\n' +
+        '文件内容可能超过模型上下文上限；若确实无法完整读取，请明确说明，不要编造未读到的内容。\n\n' +
+        attached
+          .map(({ file, content }) => `【完整文件：${file.name}】\n${content}`)
+          .join('\n\n');
     }
   }
 

@@ -18,8 +18,6 @@ export interface ChatFileChunk {
   chars: number;
 }
 
-const CHUNK_CHARS = 2400;
-const CHUNK_OVERLAP = 300;
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
 /** 优先按 UTF-8 解码，失败则退回 GBK */
@@ -47,29 +45,6 @@ function toFile(r: Record<string, unknown>): ChatFile {
   };
 }
 
-/** 按段落切成带重叠的片段，便于按问题检索 */
-function splitChunks(text: string): string[] {
-  const normalized = text.replace(/\r\n/g, '\n');
-  const chunks: string[] = [];
-  let cursor = 0;
-
-  while (cursor < normalized.length) {
-    let end = Math.min(cursor + CHUNK_CHARS, normalized.length);
-    if (end < normalized.length) {
-      const tail = normalized.slice(cursor, end);
-      const breakAt = Math.max(tail.lastIndexOf('\n'), tail.lastIndexOf('。'), tail.lastIndexOf('！'), tail.lastIndexOf('？'));
-      if (breakAt > CHUNK_CHARS * 0.6) end = cursor + breakAt + 1;
-    }
-
-    const chunk = normalized.slice(cursor, end).trim();
-    if (chunk) chunks.push(chunk);
-    if (end >= normalized.length) break;
-    cursor = Math.max(cursor + 1, end - CHUNK_OVERLAP);
-  }
-
-  return chunks;
-}
-
 export async function saveChatFile(input: {
   sessionId: string;
   name: string;
@@ -87,27 +62,25 @@ export async function saveChatFile(input: {
 
   if (!text.trim()) throw new Error('文件内容为空');
 
-  const chunks = splitChunks(text);
-  if (chunks.length === 0) throw new Error('文件没有可读取的文本');
-
   const db = getDb();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
 
   const insertFile = db.prepare(
-    `INSERT INTO chat_files (id, session_id, name, chars, size, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO chat_files (id, session_id, name, chars, size, content, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
-  const insertChunk = db.prepare(
-    `INSERT INTO chat_file_chunks (file_id, seq, content, chars) VALUES (?, ?, ?, ?)`,
-  );
-
   db.exec('BEGIN IMMEDIATE');
   try {
-    insertFile.run(id, input.sessionId, input.name, text.length, input.bytes.byteLength, now);
-    chunks.forEach((chunk, seq) => {
-      insertChunk.run(id, seq, chunk, chunk.replace(/\s/g, '').length);
-    });
+    insertFile.run(
+      id,
+      input.sessionId,
+      input.name,
+      text.length,
+      input.bytes.byteLength,
+      text,
+      now,
+    );
     db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(now, input.sessionId);
     db.exec('COMMIT');
   } catch (err) {
@@ -128,7 +101,12 @@ export async function saveChatFile(input: {
 export async function listChatFiles(sessionId: string): Promise<ChatFile[]> {
   ensureChatTables();
   const rows = getDb()
-    .prepare('SELECT * FROM chat_files WHERE session_id = ? ORDER BY created_at DESC')
+    .prepare(
+      `SELECT id, session_id, name, chars, size, created_at
+         FROM chat_files
+        WHERE session_id = ?
+        ORDER BY created_at DESC`,
+    )
     .all(sessionId) as Record<string, unknown>[];
   return rows.map(toFile);
 }
@@ -139,7 +117,8 @@ export async function getChatFiles(sessionId: string, ids: string[]): Promise<Ch
   const placeholders = ids.map(() => '?').join(',');
   const rows = getDb()
     .prepare(
-      `SELECT * FROM chat_files
+      `SELECT id, session_id, name, chars, size, created_at
+         FROM chat_files
         WHERE session_id = ? AND id IN (${placeholders})`,
     )
     .all(sessionId, ...ids) as Record<string, unknown>[];
@@ -153,9 +132,32 @@ export async function deleteChatFile(sessionId: string, id: string): Promise<voi
     .run(sessionId, id);
 }
 
+/** 读取所选附件的全文，用于「整本直塞」实验；不做切块和检索 */
+export async function getFullChatFiles(
+  sessionId: string,
+  ids: string[],
+): Promise<{ file: ChatFile; content: string }[]> {
+  if (ids.length === 0) return [];
+  ensureChatTables();
+
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = getDb()
+    .prepare(
+      `SELECT id, session_id, name, chars, size, content, created_at
+         FROM chat_files
+        WHERE session_id = ? AND id IN (${placeholders})`,
+    )
+    .all(sessionId, ...ids) as Record<string, unknown>[];
+
+  return rows.map((row) => ({
+    file: toFile(row),
+    content: String(row.content ?? ''),
+  }));
+}
+
 /**
  * 按问题检索文件内容片段。
- * 没有明显关键词时，均匀取开头、中间和结尾，便于「总结全书」这类问题。
+ * 保留该函数备用，但当前聊天上下文默认不再使用。
  */
 export async function retrieveFileExcerpts(input: {
   sessionId: string;
