@@ -9,6 +9,8 @@ export interface JobErrorInput {
   jobId?: string | null;
   /** 关联书籍 ID，必填：任何错误都必须能定位到书 */
   bookId: string;
+  /** 关联章节内部 ID，可选；有值时删章会级联删除错误 */
+  chapterId?: number | null;
   /** 章节序号（解析为文件位置，压缩为章节 idx） */
   idx?: number | null;
   /** 错误分类，便于筛选：number-gap / period-ending / content-blocked ... */
@@ -23,6 +25,7 @@ export interface JobErrorRow {
   jobType: JobType;
   jobId: string | null;
   bookId: string;
+  chapterId: number | null;
   idx: number | null;
   code: string;
   message: string;
@@ -38,6 +41,7 @@ const JOB_ERRORS_DDL = `
     job_type   TEXT NOT NULL CHECK (job_type IN ('parse', 'compress')),
     job_id     TEXT,
     book_id    TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
     idx        INTEGER,
     code       TEXT NOT NULL,
     message    TEXT NOT NULL,
@@ -58,9 +62,10 @@ export function ensureJobErrorsTable(): void {
       notnull: number;
     }[];
     const bookIdColumn = columns.find((column) => column.name === 'book_id');
+    const hasChapterId = columns.some((column) => column.name === 'chapter_id');
 
-    if (bookIdColumn && bookIdColumn.notnull === 0) {
-      // 老表 book_id 可空：先从 job_id 反推，再重建为 NOT NULL + 外键
+    if ((bookIdColumn && bookIdColumn.notnull === 0) || !hasChapterId) {
+      // 老表：补齐 book_id / chapter_id，再重建为带两条外键的结构
       db.exec(`
         UPDATE job_errors
            SET book_id = (SELECT book_id FROM compression_jobs WHERE id = job_errors.job_id)
@@ -79,20 +84,40 @@ export function ensureJobErrorsTable(): void {
         DROP INDEX IF EXISTS idx_job_errors_job;
         ALTER TABLE job_errors RENAME TO job_errors_old;
         ${JOB_ERRORS_DDL}
-        INSERT INTO job_errors
-          (id, job_type, job_id, book_id, idx, code, message, detail, created_at)
-        SELECT id, job_type, job_id, book_id, idx, code, message, detail, created_at
-          FROM job_errors_old;
-        DROP TABLE job_errors_old;
       `);
+
+      if (hasChapterId) {
+        db.exec(`
+          INSERT INTO job_errors
+            (id, job_type, job_id, book_id, chapter_id, idx, code, message, detail, created_at)
+          SELECT id, job_type, job_id, book_id, chapter_id, idx, code, message, detail, created_at
+            FROM job_errors_old;
+        `);
+      } else {
+        // 老数据只有压缩错误能可靠关联到具体章节；解析告警的 idx 是文件行号，不强行猜
+        db.exec(`
+          INSERT INTO job_errors
+            (id, job_type, job_id, book_id, chapter_id, idx, code, message, detail, created_at)
+          SELECT e.id, e.job_type, e.job_id, e.book_id,
+                 CASE WHEN e.job_type = 'compress'
+                      THEN (SELECT c.id FROM chapters c
+                             WHERE c.book_id = e.book_id AND c.idx = e.idx)
+                      ELSE NULL END,
+                 e.idx, e.code, e.message, e.detail, e.created_at
+            FROM job_errors_old e;
+        `);
+      }
+
+      db.exec('DROP TABLE job_errors_old;');
     }
   } else {
     db.exec(JOB_ERRORS_DDL);
   }
 
   db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_job_errors_book ON job_errors (book_id, job_type);
-    CREATE INDEX IF NOT EXISTS idx_job_errors_job  ON job_errors (job_id);
+    CREATE INDEX IF NOT EXISTS idx_job_errors_book    ON job_errors (book_id, job_type);
+    CREATE INDEX IF NOT EXISTS idx_job_errors_job     ON job_errors (job_id);
+    CREATE INDEX IF NOT EXISTS idx_job_errors_chapter ON job_errors (chapter_id);
   `);
 
   ensured = true;
@@ -119,6 +144,7 @@ function toRow(r: Record<string, unknown>): JobErrorRow {
     jobType: String(r.job_type) as JobType,
     jobId: r.job_id === null ? null : String(r.job_id),
     bookId: String(r.book_id),
+    chapterId: r.chapter_id === null ? null : Number(r.chapter_id),
     idx: r.idx === null ? null : Number(r.idx),
     code: String(r.code),
     message: String(r.message),
@@ -131,13 +157,15 @@ export function recordJobError(input: JobErrorInput): void {
   ensureJobErrorsTable();
   getDb()
     .prepare(
-      `INSERT INTO job_errors (job_type, job_id, book_id, idx, code, message, detail, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO job_errors
+         (job_type, job_id, book_id, chapter_id, idx, code, message, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.jobType,
       input.jobId ?? null,
       assertBookId(input.bookId),
+      input.chapterId ?? null,
       input.idx ?? null,
       input.code,
       input.message.slice(0, 1000),
@@ -183,8 +211,9 @@ export function replaceJobErrors(
   db.prepare('DELETE FROM job_errors WHERE book_id = ? AND job_type = ?').run(bookId, jobType);
 
   const insert = db.prepare(
-    `INSERT INTO job_errors (job_type, job_id, book_id, idx, code, message, detail, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO job_errors
+       (job_type, job_id, book_id, chapter_id, idx, code, message, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   const now = nowIso();
@@ -200,6 +229,7 @@ export function replaceJobErrors(
       jobType,
       item.jobId ?? null,
       itemBookId,
+      item.chapterId ?? null,
       item.idx ?? null,
       item.code,
       item.message.slice(0, 1000),

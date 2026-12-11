@@ -310,12 +310,14 @@ export async function recomputeWarnings(bookId: string): Promise<number> {
 
   const rows = db
     .prepare(
-      `SELECT idx, kind, number
+      `SELECT id, idx, kind, number
          FROM chapters
         WHERE book_id = ?
         ORDER BY idx ASC`,
     )
-    .all(bookId) as { idx: number; kind: string; number: number | null }[];
+    .all(bookId) as { id: number; idx: number; kind: string; number: number | null }[];
+
+  const chapterIdByIndex = new Map(rows.map((row) => [Number(row.idx), Number(row.id)]));
 
   const warnings: Warning[] = [];
   let expected: number | null = null;
@@ -342,6 +344,7 @@ export async function recomputeWarnings(bookId: string): Promise<number> {
     warnings.map((w) => ({
       jobType: 'parse' as const,
       bookId,
+      chapterId: chapterIdByIndex.get(w.line) ?? null,
       idx: w.line,
       code: w.kind,
       message: w.text,

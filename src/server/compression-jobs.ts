@@ -48,14 +48,19 @@ export function recordError(
   message: string,
 ): void {
   ensureTable();
+  const chapter = getDb()
+    .prepare('SELECT id FROM chapters WHERE book_id = ? AND idx = ?')
+    .get(bookId, idx) as { id: number } | undefined;
+
   recordJobError({
     jobType: 'compress',
     jobId,
     bookId,
+    chapterId: chapter?.id ?? null,
     idx,
     code: 'compress-failed',
     message,
-    detail: { bookId, idx, message },
+    detail: { bookId, chapterId: chapter?.id ?? null, idx, message },
   });
 }
 
