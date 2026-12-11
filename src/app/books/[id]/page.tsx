@@ -78,6 +78,18 @@ export default async function BookPage({ params }: Props) {
           >
             解析详情
           </Link>
+          <a
+            href={`/api/books/${id}/export?type=original`}
+            className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            导出原文
+          </a>
+          <a
+            href={`/api/books/${id}/export?type=compressed`}
+            className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            导出浓缩版
+          </a>
           <Link
             href={`/books/${id}/chapters/new`}
             className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
