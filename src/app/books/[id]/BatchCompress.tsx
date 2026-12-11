@@ -7,6 +7,8 @@ import {
   startBookCompression,
   stopBookCompression,
 } from '@/server/compression-job-actions';
+import { removeJobError } from '@/server/job-error-actions';
+import { ERROR_CODE_LABEL } from '@/server/error-code';
 
 export type JobView = {
   id: string;
@@ -26,7 +28,15 @@ export function BatchCompress({
   bookId: string;
   initialJob: JobView;
   pendingCount: number;
-  errors: { idx: number; message: string }[];
+  errors: {
+    id: number;
+    idx: number;
+    code: string;
+    message: string;
+    status: 'open' | 'resolved';
+    occurrences: number;
+    resolution: string | null;
+  }[];
 }) {
   const [job, setJob] = useState<JobView>(initialJob);
   const router = useRouter();
@@ -126,23 +136,47 @@ export function BatchCompress({
       {errors.length > 0 && (
         <div className="mt-3 rounded-md border border-red-200 bg-red-50/60 p-3 dark:border-red-900 dark:bg-red-950/30">
           <p className="text-xs font-medium text-red-600 dark:text-red-400">
-            失败的章节（{errors.length}）
+            失败的章节（{errors.filter((e) => e.status === 'open').length} 未解决 /
+            共 {errors.length} 条）
           </p>
-          <ul className="mt-1.5 flex flex-col gap-1">
+          <ul className="mt-1.5 flex flex-col gap-1.5">
             {errors.map((item) => (
-              <li key={item.idx} className="text-xs leading-5">
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5"
+              >
                 <Link
                   href={`/books/${bookId}/chapters/${item.idx}`}
                   className="text-red-700 underline underline-offset-4 dark:text-red-300"
                 >
                   第 {item.idx} 章
                 </Link>
-                <span className="ml-2 text-zinc-500 dark:text-zinc-400">{item.message}</span>
+                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] text-red-700 dark:bg-red-950 dark:text-red-300">
+                  {ERROR_CODE_LABEL[item.code] ?? item.code}
+                </span>
+                {item.status === 'resolved' ? (
+                  <span className="text-emerald-600 dark:text-emerald-500">已解决</span>
+                ) : (
+                  <span className="text-amber-600 dark:text-amber-500">未解决</span>
+                )}
+                {item.occurrences > 1 && (
+                  <span className="text-zinc-400 dark:text-zinc-500">×{item.occurrences}</span>
+                )}
+                <span className="text-zinc-500 dark:text-zinc-400">{item.message}</span>
+                <form action={removeJobError}>
+                  <input type="hidden" name="id" value={item.id} />
+                  <button
+                    type="submit"
+                    className="rounded border border-zinc-200 px-1.5 py-0.5 text-[11px] text-zinc-500 transition-colors hover:border-red-200 hover:text-red-600 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-red-900 dark:hover:text-red-400"
+                  >
+                    删除
+                  </button>
+                </form>
               </li>
             ))}
           </ul>
           <p className="mt-1.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-            点章节名可打开该章，单独点「重新压缩」重试。
+            同一章同一种错误只保留一条未解决记录；点章节名可打开该章单独重试。
           </p>
         </div>
       )}

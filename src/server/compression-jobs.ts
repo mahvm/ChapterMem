@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import { runCompression } from './compression-run.ts';
 import { listJobErrorsByJob, recordJobError } from './job-errors.ts';
+import { classifyCompressionError } from './error-code.ts';
 
 export type JobStatus = 'running' | 'stopping' | 'stopped' | 'done';
 
@@ -58,15 +59,20 @@ export function recordError(
     bookId,
     chapterId: chapter?.id ?? null,
     idx,
-    code: 'compress-failed',
+    code: classifyCompressionError(message),
     message,
     detail: { bookId, chapterId: chapter?.id ?? null, idx, message },
   });
 }
 
 export interface JobError {
+  id: number;
   idx: number;
+  code: string;
   message: string;
+  status: 'open' | 'resolved';
+  occurrences: number;
+  resolution: string | null;
 }
 
 export async function listErrors(jobId: string): Promise<JobError[]> {
@@ -74,7 +80,15 @@ export async function listErrors(jobId: string): Promise<JobError[]> {
   const rows = await listJobErrorsByJob(jobId);
   return rows
     .filter((r) => r.jobType === 'compress')
-    .map((r) => ({ idx: r.idx ?? 0, message: r.message }));
+    .map((r) => ({
+      id: r.id,
+      idx: r.idx ?? 0,
+      code: r.code,
+      message: r.message,
+      status: r.status,
+      occurrences: r.occurrences,
+      resolution: r.resolution,
+    }));
 }
 
 function toJob(r: Record<string, unknown>): CompressionJob {

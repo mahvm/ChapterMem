@@ -43,8 +43,11 @@ export default async function BookInfoPage({ params }: Props) {
   const [book, warnings] = await Promise.all([getBookMeta(id), getBookWarnings(id)]);
   if (!book) notFound();
 
-  const kinds = warnings.reduce<Record<string, number>>((acc, w) => {
-    acc[w.kind] = (acc[w.kind] ?? 0) + 1;
+  const openWarnings = warnings.filter((w) => w.status === 'open');
+  const resolvedCount = warnings.length - openWarnings.length;
+
+  const kinds = openWarnings.reduce<Record<string, number>>((acc, w) => {
+    acc[w.code] = (acc[w.code] ?? 0) + 1;
     return acc;
   }, {});
 
@@ -135,7 +138,8 @@ export default async function BookInfoPage({ params }: Props) {
       <section>
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-            解析告警（{warnings.length}）
+            解析告警（未解决 {openWarnings.length}
+            {resolvedCount > 0 ? ` / 已解决 ${resolvedCount}` : ''}）
           </h2>
           <RefreshWarningsButton id={id} />
         </div>
@@ -163,7 +167,7 @@ export default async function BookInfoPage({ params }: Props) {
               {Object.keys(kinds)
                 .map((k) => `${KIND_LABEL[k] ?? k}：${KIND_HINT[k] ?? ''}`)
                 .join('；')}
-              。点击任意一行可直接前往该章的编辑页。
+              。点击任意一行可前往该章的编辑页；已解决记录会保留，可显式删除。
             </p>
             <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
               <table className="w-full min-w-[40rem] text-left text-sm">
@@ -175,6 +179,8 @@ export default async function BookInfoPage({ params }: Props) {
                     <th className="px-3 py-2 font-medium">解析编号</th>
                     <th className="px-3 py-2 font-medium">期望编号</th>
                     <th className="px-3 py-2 font-medium">原文</th>
+                    <th className="px-3 py-2 font-medium">状态</th>
+                    <th className="px-3 py-2 font-medium">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
@@ -182,12 +188,15 @@ export default async function BookInfoPage({ params }: Props) {
                     <WarningRow
                       key={`${w.line}-${i}`}
                       bookId={id}
+                      errorId={w.id}
                       order={i + 1}
                       line={w.line}
                       kindLabel={KIND_LABEL[w.kind] ?? w.kind}
                       actual={w.actual}
                       expected={w.expected}
                       text={w.text}
+                      status={w.status}
+                      occurrences={w.occurrences}
                     />
                   ))}
                 </tbody>

@@ -431,12 +431,30 @@ export async function updateBookMeta(
 }
 
 /** 解析告警明细，详情页用 */
-export async function getBookWarnings(id: string): Promise<Warning[]> {
+export interface WarningView extends Warning {
+  /** job_errors.id，用于显式删除 */
+  id: number;
+  code: string;
+  status: 'open' | 'resolved';
+  occurrences: number;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+  resolution: string | null;
+}
+
+export async function getBookWarnings(id: string): Promise<WarningView[]> {
   const rows = await listJobErrors(id, 'parse');
 
   return rows.map((row) => {
     const detail = (row.detail ?? {}) as Partial<Warning>;
     return {
+      id: row.id,
+      code: row.code,
+      status: row.status,
+      occurrences: row.occurrences,
+      lastSeenAt: row.lastSeenAt,
+      resolvedAt: row.resolvedAt,
+      resolution: row.resolution,
       kind: (detail.kind ?? row.code) as Warning['kind'],
       line: detail.line ?? row.idx ?? 0,
       expected: detail.expected ?? null,
@@ -537,20 +555,6 @@ export async function saveBook(data: NovelData): Promise<string> {
       now,
     );
 
-    // 解析告警统一进 job_errors
-    replaceJobErrors(
-      id,
-      'parse',
-      data.warnings.map((w) => ({
-        jobType: 'parse' as const,
-        bookId: id,
-        idx: w.line,
-        code: w.kind,
-        message: w.text,
-        detail: w,
-      })),
-    );
-
     for (const c of data.chapters) {
       insertChapter.run(
         id,
@@ -566,6 +570,30 @@ export async function saveBook(data: NovelData): Promise<string> {
         c.numberGap?.expected ?? null,
       );
     }
+
+    // 章节已插入后再写解析告警，便于给告警绑定 chapter_id
+    const chapterIdByIndex = new Map(
+      (
+        db.prepare('SELECT id, idx FROM chapters WHERE book_id = ?').all(id) as {
+          id: number;
+          idx: number;
+        }[]
+      ).map((row) => [Number(row.idx), Number(row.id)]),
+    );
+
+    replaceJobErrors(
+      id,
+      'parse',
+      data.warnings.map((w) => ({
+        jobType: 'parse' as const,
+        bookId: id,
+        chapterId: chapterIdByIndex.get(w.line) ?? null,
+        idx: w.line,
+        code: w.kind,
+        message: w.text,
+        detail: w,
+      })),
+    );
   });
 
   return id;

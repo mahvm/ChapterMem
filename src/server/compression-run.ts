@@ -1,4 +1,5 @@
 import { getChapter } from './books.ts';
+import { resolveChapterCompressErrors } from './job-errors.ts';
 import { saveCompression } from './compression.ts';
 import { completeChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
@@ -131,6 +132,8 @@ export async function runCompression(
       model: settings.model,
       thinking: settings.taskThinking,
     });
+
+    resolveChapterCompressErrors(bookId, idx);
 
     console.log(
       `[compress] 完成 idx=${idx} ${chars} 字 / ${originalChars} 字 = ` +
