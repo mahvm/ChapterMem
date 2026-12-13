@@ -97,6 +97,13 @@ function jobTimeoutMs(): number {
   return Math.max(1000, Math.floor(value));
 }
 
+/** 授权输出后的空闲超时：从 grant 开始算，每收到一个 delta 重新续期 */
+function leaseTimeoutMs(): number {
+  const value = Number(process.env.DISCUSSION_LEASE_TIMEOUT_MS ?? 120000);
+  if (!Number.isFinite(value)) return 120000;
+  return Math.max(1000, Math.floor(value));
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -152,7 +159,10 @@ class DiscussionProcessPool {
         const lease = slot.leaseWaiter;
         if (!lease || lease.jobId !== poll.jobId) return;
         lease.chain = lease.chain
-          .then(() => lease.onDelta(poll.text))
+          .then(async () => {
+            this.touchLease(slot, lease);
+            await lease.onDelta(poll.text);
+          })
           .catch((err) => {
             lease.reject(err instanceof Error ? err : new Error(String(err)));
           });
@@ -192,6 +202,18 @@ class DiscussionProcessPool {
     child.channel?.unref();
     slot.child = child;
     return child;
+  }
+
+  private touchLease(slot: Slot, lease: NonNullable<Slot['leaseWaiter']>): void {
+    if (slot.leaseWaiter !== lease) return;
+
+    clearTimeout(lease.timer);
+    lease.timer = setTimeout(() => {
+      if (slot.leaseWaiter === lease) {
+        slot.leaseWaiter = null;
+      }
+      lease.reject(new Error('worker 授权输出超时'));
+    }, leaseTimeoutMs());
   }
 
   private rejectWaiter(slot: Slot, error: Error): void {
@@ -336,15 +358,13 @@ class DiscussionProcessPool {
       return Promise.reject(new Error('worker 不可用'));
     }
 
-    const remaining = Math.max(1000, jobTimeoutMs() - (Date.now() - job.startedAt));
-
     return new Promise<LeaseEnd>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (slot.leaseWaiter?.jobId === job.id) {
           slot.leaseWaiter = null;
         }
         reject(new Error('worker 授权输出超时'));
-      }, remaining);
+      }, leaseTimeoutMs());
 
       const onAbort = () => {
         if (slot.leaseWaiter?.jobId === job.id) {
@@ -463,14 +483,6 @@ class DiscussionProcessPool {
       for (const { slot, job } of active) {
         if (slot.current?.id !== job.id || job.settled) continue;
 
-        if (Date.now() - job.startedAt > jobTimeoutMs()) {
-          slot.child?.kill('SIGKILL');
-          slot.child = null;
-          await this.finishJob(slot, job, 'error', '模型子进程超时');
-          progressed = true;
-          continue;
-        }
-
         let result: PollResult;
         try {
           result = await this.poll(slot, job);
@@ -491,7 +503,15 @@ class DiscussionProcessPool {
           continue;
         }
 
-        if (result.chunks.length === 0 && result.status === 'running') continue;
+        if (result.chunks.length === 0 && result.status === 'running') {
+          if (Date.now() - job.startedAt > jobTimeoutMs()) {
+            slot.child?.kill('SIGKILL');
+            slot.child = null;
+            await this.finishJob(slot, job, 'error', '模型子进程生成超时');
+            progressed = true;
+          }
+          continue;
+        }
 
         if (result.chunks.length > 0 || result.status === 'done' || result.status === 'error') {
           let ended: LeaseEnd;
