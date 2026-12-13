@@ -14,6 +14,34 @@ import type {
   DiscussionMessage,
 } from '@/server/discussions';
 
+const AVATAR_COLORS = [
+  'bg-sky-600',
+  'bg-violet-600',
+  'bg-emerald-600',
+  'bg-amber-600',
+  'bg-rose-600',
+  'bg-cyan-600',
+  'bg-indigo-600',
+  'bg-teal-600',
+  'bg-fuchsia-600',
+];
+
+function avatarColor(index: number): string {
+  return AVATAR_COLORS[index % AVATAR_COLORS.length];
+}
+
+function renderContent(content: string) {
+  return content.split(/(@[^\s，。！？、；;：:]+)/g).map((part, index) =>
+    part.startsWith('@') ? (
+      <span key={index} className="font-medium text-sky-600 dark:text-sky-400">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function DiscussionPanel({
   sessionId,
   members,
@@ -33,6 +61,7 @@ export function DiscussionPanel({
   const [error, setError] = useState('');
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
+  const [showMobileMembers, setShowMobileMembers] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
   const localIdRef = useRef(-1);
@@ -255,61 +284,95 @@ export function DiscussionPanel({
     }
   }
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <section className="border-b border-zinc-200 px-4 py-4 sm:px-6 dark:border-zinc-800">
-        <div className="mx-auto flex max-w-5xl flex-wrap gap-2">
-          {members.map((member) => {
-            const files = filesByAgent[member.agent.id] ?? [];
-            return (
-              <article
-                key={member.agent.id}
-                className={`w-full rounded-lg border p-3 sm:w-[calc(50%-0.5rem)] lg:w-[calc(33.333%-0.667rem)] ${
-                  member.muted
-                    ? 'border-zinc-200 bg-zinc-50 opacity-60 dark:border-zinc-800 dark:bg-zinc-950'
-                    : 'border-zinc-200 dark:border-zinc-800'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-50">
-                      @{member.agent.name}
-                      {member.muted && (
-                        <span className="ml-2 text-xs text-red-600 dark:text-red-400">已静音</span>
-                      )}
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-zinc-400 dark:text-zinc-500">
-                      {member.agent.description || `${member.agent.baseUrl} · ${member.agent.model}`}
-                    </p>
-                  </div>
+  function memberStatus(member: DiscussionMember): string {
+    if (member.muted) return '已静音';
 
+    for (let i = localMessages.length - 1; i >= 0; i -= 1) {
+      const message = localMessages[i];
+      if (message.role !== 'agent' || message.agentId !== member.agent.id) continue;
+      if (message.status === 'streaming') return '输出中';
+      if (message.status === 'stopped') return '已停止';
+      if (message.status === 'error') return '调用失败';
+      break;
+    }
+
+    return '待命';
+  }
+
+  function renderMemberList(compact = false) {
+    return (
+      <div className="flex flex-col gap-1">
+        {members.map((member, index) => {
+          const files = filesByAgent[member.agent.id] ?? [];
+          const status = memberStatus(member);
+          const checked = targets.includes(member.agent.id);
+
+          return (
+            <div
+              key={member.agent.id}
+              className={`rounded-lg px-2.5 py-2 transition-colors ${
+                checked ? 'bg-sky-50 dark:bg-sky-950/30' : 'hover:bg-zinc-50 dark:hover:bg-zinc-900'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-medium text-white ${avatarColor(index)} ${
+                    member.muted ? 'opacity-40' : ''
+                  }`}
+                >
+                  {member.agent.name.slice(0, 1)}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-sm text-zinc-800 dark:text-zinc-100">
+                      {member.agent.name}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                        status === '输出中'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                          : status === '已静音'
+                            ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                            : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400'
+                      }`}
+                    >
+                      {status}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-zinc-400 dark:text-zinc-500">
+                    {member.agent.model} · {files.length} 份资料
+                  </p>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleTarget(member.agent.id)}
+                    disabled={member.muted}
+                    className="size-3"
+                  />
+                  点名
+                </label>
+              </div>
+
+              {!compact && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-11">
                   <form action={toggleMuteAction}>
                     <input type="hidden" name="sessionId" value={sessionId} />
                     <input type="hidden" name="agentId" value={member.agent.id} />
                     <input type="hidden" name="muted" value={member.muted ? '' : 'on'} />
                     <button
                       type="submit"
-                      className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900"
+                      className="rounded border border-zinc-200 px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900"
                     >
                       {member.muted ? '解除' : '静音'}
                     </button>
                   </form>
-                </div>
 
-                <label className="mt-2 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  <input
-                    type="checkbox"
-                    checked={targets.includes(member.agent.id)}
-                    onChange={() => toggleTarget(member.agent.id)}
-                    disabled={member.muted}
-                    className="size-3.5"
-                  />
-                  本轮优先发言
-                </label>
-
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <label className="cursor-pointer rounded-full border border-zinc-200 px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900">
-                    {uploadingFor === member.agent.id ? '上传中…' : '＋资料'}
+                  <label className="cursor-pointer rounded border border-zinc-200 px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900">
+                    {uploadingFor === member.agent.id ? '上传中' : '＋资料'}
                     <input
                       type="file"
                       accept=".txt,.md,.markdown,text/plain"
@@ -317,158 +380,221 @@ export function DiscussionPanel({
                       onChange={(event) => void uploadFile(member.agent.id, event.target.files?.[0])}
                     />
                   </label>
-                  <span className="text-xs text-zinc-400 dark:text-zinc-500">
-                    {files.length} 份资料
-                  </span>
+
                   {files.map((file) => (
                     <a
                       key={file.id}
                       href={`/api/discussions/${sessionId}/files?agentId=${member.agent.id}&fileId=${file.id}`}
-                      className="max-w-32 truncate rounded-full bg-zinc-100 px-2 py-1 text-xs text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400"
+                      className="max-w-24 truncate rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400"
                       title={file.name}
                     >
                       {file.name}
                     </a>
                   ))}
+
+                  <form action={removeMemberAction}>
+                    <input type="hidden" name="sessionId" value={sessionId} />
+                    <input type="hidden" name="agentId" value={member.agent.id} />
+                    <button
+                      type="submit"
+                      className="text-[11px] text-zinc-400 hover:text-red-600 dark:text-zinc-500"
+                    >
+                      移出
+                    </button>
+                  </form>
                 </div>
-
-                <form action={removeMemberAction} className="mt-2">
-                  <input type="hidden" name="sessionId" value={sessionId} />
-                  <input type="hidden" name="agentId" value={member.agent.id} />
-                  <button
-                    type="submit"
-                    className="text-xs text-zinc-400 transition-colors hover:text-red-600 dark:text-zinc-500"
-                  >
-                    移出讨论
-                  </button>
-                </form>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-
-      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-        <div className="mx-auto flex max-w-5xl flex-col gap-5">
-          {localMessages.length === 0 && (
-            <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
-              写下第一个剧情问题，开启第 1 轮。
-            </p>
-          )}
-
-          {localMessages.map((message) => {
-            if (message.role === 'system') {
-              return (
-                <p
-                  key={message.id}
-                  className="mx-auto max-w-3xl text-center text-xs leading-6 text-zinc-400 dark:text-zinc-500"
-                >
-                  {message.content}
-                </p>
-              );
-            }
-
-            if (message.role === 'user') {
-              return (
-                <div key={message.id} className="flex justify-end">
-                  <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-zinc-900 px-4 py-2.5 text-sm leading-7 text-white dark:bg-zinc-100 dark:text-zinc-900">
-                    {message.content}
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <div key={message.id} className="flex justify-start">
-                <div className="w-full min-w-0">
-                  <div className="mb-1 text-xs text-zinc-400 dark:text-zinc-500">
-                    @{message.agentName ?? '未知成员'}
-                    {message.mentions.length > 0 && (
-                      <span className="ml-2">
-                        点名：{message.mentions.map((id) => members.find((m) => m.agent.id === id)?.agent.name ?? id).join('、')}
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className={`whitespace-pre-wrap text-[15px] leading-8 ${
-                      message.status === 'error'
-                        ? 'text-red-600 dark:text-red-400'
-                        : 'text-zinc-800 dark:text-zinc-200'
-                    }`}
-                  >
-                    {message.content}
-                    {message.status === 'streaming' && (
-                      <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          <div ref={bottomRef} />
-        </div>
+              )}
+            </div>
+          );
+        })}
       </div>
+    );
+  }
 
-      <div className="border-t border-zinc-200 px-4 py-3 sm:px-8 dark:border-zinc-800">
-        <div className="mx-auto max-w-5xl">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <span className="text-xs text-zinc-400 dark:text-zinc-500">
-              本轮默认所有未静音成员都会发言；勾选则只让选中者发言。@名字 可指定下一轮回应。
-            </span>
-            {allAgents
-              .filter((agent) => !members.some((member) => member.agent.id === agent.id))
-              .map((agent) => (
-                <form key={agent.id} action={addMemberAction}>
-                  <input type="hidden" name="sessionId" value={sessionId} />
-                  <input type="hidden" name="agentId" value={agent.id} />
-                  <button
-                    type="submit"
-                    className="rounded-full border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
-                  >
-                    ＋ 加入 @{agent.name}
-                  </button>
-                </form>
-              ))}
+  return (
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-zinc-50 dark:bg-zinc-950">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-zinc-200 bg-white lg:flex dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100">群成员</div>
+          <div className="mt-0.5 text-xs text-zinc-400 dark:text-zinc-500">
+            {members.length} 位成员 · 勾选为本轮优先
           </div>
+        </div>
 
-          <div className="flex items-end gap-2">
-            <textarea
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  void sendRound();
-                }
-              }}
-              rows={2}
-              placeholder="写下本轮问题或指令，Enter 开启一轮，Shift+Enter 换行"
-              className="max-h-40 min-h-[2.75rem] flex-1 resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600"
-            />
-            {busy ? (
-              <button
-                type="button"
-                onClick={stop}
-                className="rounded-lg border border-zinc-200 px-4 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-              >
-                停止
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void sendRound()}
-                disabled={!content.trim()}
-                className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-              >
-                开启一轮
-              </button>
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">{renderMemberList()}</div>
+
+        <div className="border-t border-zinc-200 p-2 dark:border-zinc-800">
+          {allAgents
+            .filter((agent) => !members.some((member) => member.agent.id === agent.id))
+            .map((agent) => (
+              <form key={agent.id} action={addMemberAction}>
+                <input type="hidden" name="sessionId" value={sessionId} />
+                <input type="hidden" name="agentId" value={agent.id} />
+                <button
+                  type="submit"
+                  className="w-full rounded-md border border-dashed border-zinc-300 px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                >
+                  ＋ 加入 @{agent.name}
+                </button>
+              </form>
+            ))}
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="border-b border-zinc-200 bg-white px-3 py-2 lg:hidden dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            onClick={() => setShowMobileMembers((value) => !value)}
+            className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
+          >
+            {showMobileMembers ? '收起成员' : `群成员（${members.length}）`}
+          </button>
+          {showMobileMembers && (
+            <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+              {renderMemberList(true)}
+            </div>
+          )}
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6">
+          <div className="mx-auto flex max-w-4xl flex-col gap-4">
+            {localMessages.length === 0 && (
+              <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
+                写下第一个剧情问题，开启第 1 轮。
+              </p>
             )}
-          </div>
 
-          {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
-          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
-            每个成员独立流式输出；本轮结束后不会自动进入下一轮。
-          </p>
+            {localMessages.map((message) => {
+              if (message.role === 'system') {
+                return (
+                  <div key={message.id} className="flex justify-center">
+                    <span className="max-w-[90%] rounded-full bg-zinc-200/70 px-3 py-1 text-center text-[11px] leading-5 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                      {message.content}
+                    </span>
+                  </div>
+                );
+              }
+
+              if (message.role === 'user') {
+                return (
+                  <div key={message.id} className="flex items-start justify-end gap-2">
+                    <div className="max-w-[78%] rounded-xl rounded-tr-sm bg-sky-100 px-3.5 py-2.5 text-sm leading-7 text-sky-950 shadow-sm dark:bg-sky-900/60 dark:text-sky-50">
+                      <div className="whitespace-pre-wrap">{message.content}</div>
+                    </div>
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-medium text-white dark:bg-zinc-200 dark:text-zinc-900">
+                      我
+                    </div>
+                  </div>
+                );
+              }
+
+              const agentIndex = members.findIndex(
+                (member) => member.agent.id === message.agentId,
+              );
+              const agentName = message.agentName ?? '未知成员';
+
+              return (
+                <div key={message.id} className="flex items-start gap-2">
+                  <div
+                    className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-medium text-white ${avatarColor(Math.max(0, agentIndex))}`}
+                  >
+                    {agentName.slice(0, 1)}
+                  </div>
+
+                  <div className="min-w-0 max-w-[78%]">
+                    <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                      <span className="font-medium text-zinc-600 dark:text-zinc-300">
+                        {agentName}
+                      </span>
+                      {message.mentions.length > 0 && (
+                        <span>
+                          点名：
+                          {message.mentions
+                            .map(
+                              (id) =>
+                                members.find((member) => member.agent.id === id)?.agent.name ?? id,
+                            )
+                            .join('、')}
+                        </span>
+                      )}
+                      {message.status === 'streaming' && <span>正在输入…</span>}
+                    </div>
+
+                    <div
+                      className={`rounded-xl rounded-tl-sm border px-3.5 py-2.5 text-sm leading-7 shadow-sm ${
+                        message.status === 'error'
+                          ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'
+                          : message.status === 'stopped'
+                            ? 'border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+                            : 'border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100'
+                      }`}
+                    >
+                      <div className="whitespace-pre-wrap">{renderContent(message.content)}</div>
+                      {message.status === 'streaming' && (
+                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        <div className="border-t border-zinc-200 bg-white px-3 py-2.5 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="mx-auto max-w-4xl">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+              <span>
+                本轮点名：
+                {targets.length === 0
+                  ? '全部未静音成员'
+                  : targets
+                      .map((id) => members.find((member) => member.agent.id === id)?.agent.name ?? id)
+                      .join('、')}
+              </span>
+              <span>· @名字 可指定下一轮回应</span>
+              <span>· 一轮结束后停住</span>
+            </div>
+
+            <div className="flex items-end gap-2">
+              <textarea
+                value={content}
+                onChange={(event) => setContent(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void sendRound();
+                  }
+                }}
+                rows={2}
+                placeholder="发消息给群里…… Enter 开启一轮，Shift+Enter 换行"
+                className="max-h-40 min-h-[2.75rem] flex-1 resize-y rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 outline-none focus:border-sky-400 focus:bg-white dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-sky-700"
+              />
+
+              {busy ? (
+                <button
+                  type="button"
+                  onClick={stop}
+                  className="h-11 rounded-lg border border-zinc-200 px-4 text-sm text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void sendRound()}
+                  disabled={!content.trim()}
+                  className="h-11 rounded-lg bg-sky-600 px-5 text-sm font-medium text-white transition-colors hover:bg-sky-500 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
+                >
+                  发送
+                </button>
+              )}
+            </div>
+
+            {error && <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{error}</p>}
+          </div>
         </div>
       </div>
     </div>
