@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { DiscussionWorkerJob } from './discussion-worker.ts';
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
+type FinishStatus = 'done' | 'error';
 
 interface PollResult {
   type: 'poll_result';
@@ -27,6 +28,7 @@ interface Slot {
   child: ChildProcess | null;
   current: RunningJob | null;
   handlers: PoolHandlers | null;
+  onFree: (() => void) | null;
   waiter: {
     jobId: string;
     resolve: (result: PollResult) => void;
@@ -52,6 +54,7 @@ interface RunningJob {
   cursor: number;
   startedAt: number;
   emitted: string[];
+  settled: boolean;
 }
 
 export interface PoolJob {
@@ -98,8 +101,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function safeHandler(fn: () => void | Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    console.error('[discussion-pool] handler error:', err);
+  }
+}
+
 class DiscussionProcessPool {
   private slots: Slot[] = [];
+  private batchLock: Promise<void> = Promise.resolve();
 
   private ensureSlots(): void {
     if (this.slots.length > 0) return;
@@ -108,6 +120,7 @@ class DiscussionProcessPool {
       child: null,
       current: null,
       handlers: null,
+      onFree: null,
       waiter: null,
       leaseWaiter: null,
     }));
@@ -121,11 +134,10 @@ class DiscussionProcessPool {
     });
 
     child.on('message', (message: unknown) => {
-      const poll = message as PollResult | (LeaseEnd & { type: 'leased_end' }) | {
-        type: 'leased_delta';
-        jobId: string;
-        text: string;
-      };
+      const poll = message as
+        | PollResult
+        | (LeaseEnd & { type: 'leased_end' })
+        | { type: 'leased_delta'; jobId: string; text: string };
 
       if (poll?.type === 'poll_result') {
         const waiter = slot.waiter;
@@ -163,17 +175,16 @@ class DiscussionProcessPool {
 
     child.on('error', (error) => {
       this.rejectWaiter(slot, error);
-      if (slot.current) {
-        this.failCurrent(slot, error.message);
-      }
+      const job = slot.current;
+      if (job) void this.finishJob(slot, job, 'error', error.message);
       slot.child = null;
     });
 
     child.on('exit', (code, signal) => {
-      this.rejectWaiter(slot, new Error(`worker 退出：code=${code} signal=${signal ?? 'none'}`));
-      if (slot.current) {
-        this.failCurrent(slot, `worker 退出：code=${code}`);
-      }
+      const error = new Error(`worker 退出：code=${code} signal=${signal ?? 'none'}`);
+      this.rejectWaiter(slot, error);
+      const job = slot.current;
+      if (job) void this.finishJob(slot, job, 'error', error.message);
       slot.child = null;
     });
 
@@ -202,12 +213,76 @@ class DiscussionProcessPool {
     }
   }
 
-  private failCurrent(slot: Slot, message: string): void {
-    const job = slot.current;
-    if (!job) return;
+  private release(slot: Slot): void {
+    const waiter = slot.waiter;
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      slot.waiter = null;
+    }
+
+    const lease = slot.leaseWaiter;
+    if (lease) {
+      clearTimeout(lease.timer);
+      if (lease.onAbort && lease.signal) {
+        lease.signal.removeEventListener('abort', lease.onAbort);
+      }
+      slot.leaseWaiter = null;
+    }
+
     slot.current = null;
-    slot.waiter = null;
-    void slot.handlers?.onError(job.id, message);
+    slot.handlers = null;
+
+    if (slot.child) {
+      slot.child.unref();
+      slot.child.channel?.unref();
+    }
+
+    slot.onFree?.();
+  }
+
+  /**
+   * 所有终态只经这里一次，避免 child exit / poll catch / abort 重复回调。
+   */
+  private async finishJob(
+    slot: Slot,
+    job: RunningJob,
+    status: FinishStatus,
+    text: string,
+  ): Promise<void> {
+    if (job.settled) return;
+    job.settled = true;
+
+    const lease = slot.leaseWaiter;
+    if (lease?.jobId === job.id) {
+      clearTimeout(lease.timer);
+      if (lease.onAbort && lease.signal) {
+        lease.signal.removeEventListener('abort', lease.onAbort);
+      }
+      slot.leaseWaiter = null;
+      try {
+        await lease.chain;
+      } catch {
+        // 片段回调错误已经由链上的 catch 转成 lease reject
+      }
+    }
+
+    const handlers = slot.handlers;
+    try {
+      if (!handlers) return;
+      if (status === 'done') {
+        await safeHandler(() => handlers.onDone(job.id, text));
+      } else {
+        await safeHandler(() => handlers.onError(job.id, text));
+      }
+    } finally {
+      this.release(slot);
+    }
+  }
+
+  private finishQueued(job: RunningJob, handlers: PoolHandlers, text: string): void {
+    if (job.settled) return;
+    job.settled = true;
+    void safeHandler(() => handlers.onError(job.id, text));
   }
 
   private send(slot: Slot, message: Record<string, unknown>): void {
@@ -219,9 +294,15 @@ class DiscussionProcessPool {
     });
   }
 
-  private startJob(slot: Slot, job: RunningJob, handlers: PoolHandlers): void {
+  private startJob(
+    slot: Slot,
+    job: RunningJob,
+    handlers: PoolHandlers,
+    onFree: () => void,
+  ): void {
     slot.current = job;
     slot.handlers = handlers;
+    slot.onFree = onFree;
     slot.waiter = null;
     job.startedAt = Date.now();
     this.send(slot, { type: 'run', job: job.payload });
@@ -248,17 +329,14 @@ class DiscussionProcessPool {
   private grantLease(
     slot: Slot,
     job: RunningJob,
-    onDelta: (text: string) => void,
+    onDelta: (text: string) => void | Promise<void>,
     signal?: AbortSignal,
   ): Promise<LeaseEnd> {
     if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) {
       return Promise.reject(new Error('worker 不可用'));
     }
 
-    const remaining = Math.max(
-      1000,
-      jobTimeoutMs() - (Date.now() - job.startedAt),
-    );
+    const remaining = Math.max(1000, jobTimeoutMs() - (Date.now() - job.startedAt));
 
     return new Promise<LeaseEnd>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -308,33 +386,43 @@ class DiscussionProcessPool {
     }
   }
 
-  private release(slot: Slot): void {
-    slot.current = null;
-    slot.waiter = null;
-    slot.leaseWaiter = null;
-    if (slot.child) {
-      slot.child.unref();
-      slot.child.channel?.unref();
-    }
-  }
-
   async runBatch(
     jobs: PoolJob[],
     handlers: PoolHandlers,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (jobs.length === 0) return;
+    const previous = this.batchLock;
+    let unlock: () => void = () => {};
+    this.batchLock = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
 
+    await previous;
+
+    try {
+      await this.runBatchLocked(jobs, handlers, signal);
+    } finally {
+      unlock();
+    }
+  }
+
+  private async runBatchLocked(
+    jobs: PoolJob[],
+    handlers: PoolHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (jobs.length === 0) return;
     this.ensureSlots();
 
     const ordered = [...jobs].sort((a, b) => a.ordinal - b.ordinal);
-    const queue = ordered.map((job) => ({
+    const queue: RunningJob[] = ordered.map((job) => ({
       id: job.id,
       ordinal: job.ordinal,
       payload: { ...job.payload, jobId: job.id },
       cursor: 0,
       startedAt: 0,
       emitted: [],
+      settled: false,
     }));
 
     const assignQueued = () => {
@@ -342,8 +430,8 @@ class DiscussionProcessPool {
         if (slot.current) continue;
         const next = queue.shift();
         if (!next) return;
-        void handlers.onStart?.(ordered.find((job) => job.id === next.id)!);
-        this.startJob(slot, next, handlers);
+        void safeHandler(() => handlers.onStart?.(ordered.find((job) => job.id === next.id)!));
+        this.startJob(slot, next, handlers, assignQueued);
       }
     };
 
@@ -352,14 +440,13 @@ class DiscussionProcessPool {
     while (queue.length > 0 || this.slots.some((slot) => slot.current)) {
       if (signal?.aborted) {
         for (const slot of this.slots) {
-          if (!slot.current) continue;
           const job = slot.current;
+          if (!job) continue;
           this.abort(slot, job);
-          this.release(slot);
-          await handlers.onError(job.id, '已停止');
+          await this.finishJob(slot, job, 'error', '已停止');
         }
-        for (const pending of queue) {
-          await handlers.onError(pending.id, '已停止');
+        for (const job of queue) {
+          this.finishQueued(job, handlers, '已停止');
         }
         queue.length = 0;
         break;
@@ -368,20 +455,19 @@ class DiscussionProcessPool {
       const active = this.slots
         .map((slot) => ({ slot, job: slot.current }))
         .filter((item): item is { slot: Slot; job: RunningJob } => item.job !== null)
+        .filter(({ job }) => !job.settled)
         .sort((a, b) => a.job.ordinal - b.job.ordinal);
 
       let progressed = false;
 
       for (const { slot, job } of active) {
-        if (slot.current?.id !== job.id) continue;
+        if (slot.current?.id !== job.id || job.settled) continue;
 
         if (Date.now() - job.startedAt > jobTimeoutMs()) {
           slot.child?.kill('SIGKILL');
           slot.child = null;
-          this.release(slot);
-          await handlers.onError(job.id, '模型子进程超时');
+          await this.finishJob(slot, job, 'error', '模型子进程超时');
           progressed = true;
-          assignQueued();
           continue;
         }
 
@@ -392,19 +478,21 @@ class DiscussionProcessPool {
           const message = err instanceof Error ? err.message : String(err);
           slot.child?.kill('SIGKILL');
           slot.child = null;
-          this.release(slot);
-          await handlers.onError(job.id, message);
+          await this.finishJob(slot, job, 'error', message);
           progressed = true;
-          assignQueued();
           continue;
         }
 
-        if (result.jobId !== job.id) continue;
+        if (result.jobId !== job.id || job.settled) continue;
 
-        // 没有内容：按序号继续问下一个 worker
+        if (result.status === 'idle') {
+          await this.finishJob(slot, job, 'error', result.error || '任务不存在');
+          progressed = true;
+          continue;
+        }
+
         if (result.chunks.length === 0 && result.status === 'running') continue;
 
-        // 有内容：把 IPC 临时授权给这个 worker，让它像单问答窗口一样输出完
         if (result.chunks.length > 0 || result.status === 'done' || result.status === 'error') {
           let ended: LeaseEnd;
           try {
@@ -422,22 +510,24 @@ class DiscussionProcessPool {
             const message = err instanceof Error ? err.message : String(err);
             slot.child?.kill('SIGKILL');
             slot.child = null;
-            this.release(slot);
-            await handlers.onError(job.id, message);
+            await this.finishJob(slot, job, 'error', message);
             progressed = true;
-            assignQueued();
             break;
           }
 
+          if (job.settled) break;
+
           if (ended.status === 'done') {
-            const text = ended.text || job.emitted.join('');
-            await handlers.onDone(job.id, text);
+            await this.finishJob(
+              slot,
+              job,
+              'done',
+              ended.text || job.emitted.join(''),
+            );
           } else {
-            await handlers.onError(job.id, ended.error || '模型调用失败');
+            await this.finishJob(slot, job, 'error', ended.error || '模型调用失败');
           }
 
-          this.release(slot);
-          assignQueued();
           progressed = true;
           break;
         }

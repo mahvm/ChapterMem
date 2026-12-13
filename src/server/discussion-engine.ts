@@ -6,6 +6,7 @@ import {
   agentSettings,
   createRound,
   deleteMessage,
+  findAgentMessage,
   getDiscussion,
   insertMention,
   listAgentFileContents,
@@ -233,6 +234,27 @@ async function buildWorkerJob(
   };
 }
 
+const sessionLocks = new Map<string, Promise<void>>();
+
+async function withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = sessionLocks.get(sessionId) ?? Promise.resolve();
+  let unlock: () => void = () => {};
+  const current = new Promise<void>((resolve) => {
+    unlock = resolve;
+  });
+  sessionLocks.set(sessionId, current);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    unlock();
+    if (sessionLocks.get(sessionId) === current) {
+      sessionLocks.delete(sessionId);
+    }
+  }
+}
+
 /** 非流式入口，保留给脚本或其他调用 */
 export async function runDiscussionRound(
   sessionId: string,
@@ -242,8 +264,20 @@ export async function runDiscussionRound(
   await runDiscussionRoundStream(sessionId, userContent, targetAgentIds, () => {});
 }
 
-/** 流式入口：每个成员独立占位、逐字输出 */
+/** 流式入口：同一 session 的轮次严格串行 */
 export async function runDiscussionRoundStream(
+  sessionId: string,
+  userContent: string,
+  targetAgentIds: string[],
+  emit: (event: DiscussionEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await withSessionLock(sessionId, () =>
+    runDiscussionRoundStreamLocked(sessionId, userContent, targetAgentIds, emit, signal),
+  );
+}
+
+async function runDiscussionRoundStreamLocked(
   sessionId: string,
   userContent: string,
   targetAgentIds: string[],
@@ -262,31 +296,53 @@ export async function runDiscussionRoundStream(
 
   const memberByJob = new Map<string, DiscussionMember>();
   const messageByJob = new Map<string, number>();
+  const startingByJob = new Map<string, Promise<number | undefined>>();
 
   async function ensureStarted(jobId: string): Promise<number | undefined> {
-    if (messageByJob.has(jobId)) return messageByJob.get(jobId);
+    const existing = messageByJob.get(jobId);
+    if (existing !== undefined) return existing;
 
-    const member = memberByJob.get(jobId);
-    if (!member) return undefined;
+    const pending = startingByJob.get(jobId);
+    if (pending) return pending;
 
-    const messageId = await appendMessage({
-      sessionId,
-      roundId: context.roundId,
-      agentId: member.agent.id,
-      role: 'agent',
-      content: '',
-      status: 'streaming',
-    });
+    const task = (async () => {
+      const member = memberByJob.get(jobId);
+      if (!member) return undefined;
 
-    messageByJob.set(jobId, messageId);
-    emit({
-      type: 'agent_start',
-      messageId,
-      agentId: member.agent.id,
-      agentName: member.agent.name,
-    });
+      let messageId: number;
+      try {
+        messageId = await appendMessage({
+          sessionId,
+          roundId: context.roundId,
+          agentId: member.agent.id,
+          role: 'agent',
+          content: '',
+          status: 'streaming',
+        });
+      } catch {
+        // 数据库唯一索引兜底：如果已有占位，直接复用
+        const found = await findAgentMessage(context.roundId, member.agent.id);
+        if (found === undefined) throw new Error('无法创建消息占位');
+        messageId = found;
+      }
 
-    return messageId;
+      messageByJob.set(jobId, messageId);
+      emit({
+        type: 'agent_start',
+        messageId,
+        agentId: member.agent.id,
+        agentName: member.agent.name,
+      });
+
+      return messageId;
+    })();
+
+    startingByJob.set(jobId, task);
+    try {
+      return await task;
+    } finally {
+      startingByJob.delete(jobId);
+    }
   }
 
   for (const [ordinal, member] of context.speakers.entries()) {

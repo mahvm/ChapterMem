@@ -166,6 +166,30 @@ export function ensureDiscussionTables(): void {
     );
   }
 
+  // 一个 worker 在同一轮只允许一条正文消息；先清理历史重复，再建唯一索引兜底
+  getDb().exec(`
+    DELETE FROM discussion_messages
+     WHERE id IN (
+       SELECT id FROM (
+         SELECT id,
+                ROW_NUMBER() OVER (
+                  PARTITION BY round_id, agent_id
+                  ORDER BY id ASC
+                ) AS rn
+           FROM discussion_messages
+          WHERE role = 'agent'
+            AND round_id IS NOT NULL
+            AND agent_id IS NOT NULL
+       ) WHERE rn > 1
+     )
+  `);
+
+  getDb().exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_discussion_messages_agent_round
+      ON discussion_messages (round_id, agent_id)
+     WHERE role = 'agent' AND round_id IS NOT NULL AND agent_id IS NOT NULL
+  `);
+
   ensured = true;
 }
 
@@ -474,16 +498,19 @@ export async function createRound(input: {
 }): Promise<string> {
   ensureDiscussionTables();
   const id = randomBytes(8).toString('hex');
-  getDb()
-    .prepare(
+  const now = nowIso();
+  const db = getDb();
+
+  withTransaction(db, () => {
+    db.prepare(
       `INSERT INTO discussion_rounds (id, session_id, round_no, user_content, created_at)
        VALUES (?, ?, ?, ?, ?)`,
-    )
-    .run(id, input.sessionId, input.roundNo, input.userContent, nowIso());
+    ).run(id, input.sessionId, input.roundNo, input.userContent, now);
 
-  getDb()
-    .prepare('UPDATE discussion_sessions SET current_round = ?, updated_at = ? WHERE id = ?')
-    .run(input.roundNo, nowIso(), input.sessionId);
+    db.prepare(
+      'UPDATE discussion_sessions SET current_round = ?, updated_at = ? WHERE id = ?',
+    ).run(input.roundNo, now, input.sessionId);
+  });
 
   return id;
 }
@@ -516,6 +543,22 @@ export async function appendMessage(input: {
     );
 
   return Number(info.lastInsertRowid);
+}
+
+export async function findAgentMessage(
+  roundId: string,
+  agentId: string,
+): Promise<number | undefined> {
+  ensureDiscussionTables();
+  const row = getDb()
+    .prepare(
+      `SELECT id FROM discussion_messages
+        WHERE round_id = ? AND agent_id = ? AND role = 'agent'
+        ORDER BY id ASC LIMIT 1`,
+    )
+    .get(roundId, agentId) as { id: number } | undefined;
+
+  return row ? Number(row.id) : undefined;
 }
 
 export async function updateMessage(id: number, patch: {

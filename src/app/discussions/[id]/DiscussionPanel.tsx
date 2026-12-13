@@ -69,7 +69,10 @@ export function DiscussionPanel({
   const router = useRouter();
 
   useEffect(() => {
-    setLocalMessages(messages);
+    setLocalMessages((current) => {
+      const hasStreaming = current.some((message) => message.status === 'streaming');
+      return hasStreaming ? current : messages;
+    });
   }, [messages]);
 
   useEffect(() => {
