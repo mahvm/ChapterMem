@@ -16,9 +16,9 @@ export interface WorkerPoolOptions<T, R> {
   run: (task: WorkerTask<T>, signal: AbortSignal) => Promise<R>;
   /** 返回 true 时不再领取新任务；已在运行的任务会继续完成 */
   shouldStop?: () => boolean;
-  onTaskStart?: (task: WorkerTask<T>) => void;
-  onTaskSuccess?: (task: WorkerTask<T>, result: R) => void;
-  onTaskError?: (task: WorkerTask<T>, error: unknown) => void;
+  onTaskStart?: (task: WorkerTask<T>) => void | Promise<void>;
+  onTaskSuccess?: (task: WorkerTask<T>, result: R) => void | Promise<void>;
+  onTaskError?: (task: WorkerTask<T>, error: unknown) => void | Promise<void>;
 }
 
 export interface WorkerPoolResult<R> {
@@ -52,18 +52,18 @@ export async function runWorkerPool<T, R>(
       const task = queue.shift();
       if (!task) return;
 
-      options.onTaskStart?.(task);
+      await options.onTaskStart?.(task);
 
       try {
         const result = await options.run(task, controller.signal);
         completed += 1;
         results.push({ id: task.id, result });
-        options.onTaskSuccess?.(task, result);
+        await options.onTaskSuccess?.(task, result);
       } catch (error) {
         failed += 1;
         const message = error instanceof Error ? error.message : String(error);
         results.push({ id: task.id, error: message });
-        options.onTaskError?.(task, error);
+        await options.onTaskError?.(task, error);
       }
     }
   };

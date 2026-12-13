@@ -27,6 +27,12 @@ export default async function Home() {
               AI 对话
             </Link>
             <Link
+              href="/discussions"
+              className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            >
+              剧情讨论
+            </Link>
+            <Link
               href="/settings/ai"
               className="text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
             >

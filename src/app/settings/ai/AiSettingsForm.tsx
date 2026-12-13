@@ -139,11 +139,14 @@ export function AiSettingsForm({
             name="contextBudget"
             type="number"
             min={2000}
-            max={200000}
+            max={2000000}
             step={1000}
             defaultValue={initial.contextBudget}
             className={inputClass}
           />
+          <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+            支持到 2000000，按你的模型窗口填写；1M 上下文可填 1000000。
+          </p>
         </div>
 
         <div className="flex flex-col gap-1.5">

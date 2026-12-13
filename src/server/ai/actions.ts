@@ -25,8 +25,8 @@ export async function saveAiSettingsAction(
   if (!model) return { error: '模型名称不能为空' };
 
   const contextBudget = Number(budgetRaw);
-  if (!Number.isInteger(contextBudget) || contextBudget < 2000 || contextBudget > 200000) {
-    return { error: '上下文预算需在 2000–200000 之间' };
+  if (!Number.isInteger(contextBudget) || contextBudget < 2000 || contextBudget > 2000000) {
+    return { error: '上下文预算需在 2000–2000000 之间' };
   }
 
   const maxOutputRaw = String(formData.get('maxOutputTokens') ?? '').trim();

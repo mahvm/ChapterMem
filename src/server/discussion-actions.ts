@@ -1,0 +1,167 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import {
+  addMember,
+  appendSystemNotice,
+  createAgent,
+  createDiscussion,
+  deleteAgent,
+  deleteDiscussion,
+  getAgent,
+  removeMember,
+  setMemberMuted,
+  updateAgent,
+} from './discussions.ts';
+
+export type AgentState = { error?: string; ok?: boolean } | null;
+
+function parseAgentForm(formData: FormData) {
+  const name = String(formData.get('name') ?? '').trim();
+  const description = String(formData.get('description') ?? '').trim();
+  const baseUrl = String(formData.get('baseUrl') ?? '').trim();
+  const model = String(formData.get('model') ?? '').trim();
+  const apiKey = String(formData.get('apiKey') ?? '').trim();
+  const clearKey = formData.get('clearKey') === 'on';
+  const contextBudget = Number(formData.get('contextBudget') ?? 24000);
+  const maxOutputTokensRaw = String(formData.get('maxOutputTokens') ?? '-1').trim();
+  const maxOutputTokens = Number(maxOutputTokensRaw);
+  const thinking = formData.get('thinking') === 'on';
+
+  return {
+    name,
+    description,
+    baseUrl,
+    model,
+    apiKey,
+    clearKey,
+    contextBudget,
+    maxOutputTokens,
+    thinking,
+  };
+}
+
+function validateAgentForm(parsed: ReturnType<typeof parseAgentForm>): string | null {
+  if (!parsed.name) return '智能体名称不能为空';
+  if (!/^https?:\/\//.test(parsed.baseUrl)) return '接口地址必须以 http:// 或 https:// 开头';
+  if (!parsed.model) return '模型名不能为空';
+  if (
+    !Number.isInteger(parsed.contextBudget) ||
+    parsed.contextBudget < 2000 ||
+    parsed.contextBudget > 2_000_000
+  ) {
+    return '上下文预算需在 2000–2000000 之间';
+  }
+  if (
+    !Number.isInteger(parsed.maxOutputTokens) ||
+    (parsed.maxOutputTokens !== -1 &&
+      (parsed.maxOutputTokens < 256 || parsed.maxOutputTokens > 65536))
+  ) {
+    return '最大输出填 -1 表示不限制，或填 256–65536';
+  }
+  return null;
+}
+
+export async function createAgentAction(
+  _prev: AgentState,
+  formData: FormData,
+): Promise<AgentState> {
+  const parsed = parseAgentForm(formData);
+  const error = validateAgentForm(parsed);
+  if (error) return { error };
+
+  await createAgent({
+    name: parsed.name,
+    description: parsed.description,
+    baseUrl: parsed.baseUrl,
+    model: parsed.model,
+    apiKey: parsed.apiKey || null,
+    contextBudget: parsed.contextBudget,
+    maxOutputTokens: parsed.maxOutputTokens,
+    thinking: parsed.thinking,
+  });
+
+  revalidatePath('/discussions/agents');
+  revalidatePath('/discussions');
+  return { ok: true };
+}
+
+export async function updateAgentAction(
+  _prev: AgentState,
+  formData: FormData,
+): Promise<AgentState> {
+  const id = String(formData.get('id') ?? '').trim();
+  const parsed = parseAgentForm(formData);
+  const error = validateAgentForm(parsed);
+  if (error) return { error };
+  if (!id) return { error: '缺少智能体编号' };
+
+  const existingKey = String(formData.get('existingKey') ?? '');
+  const finalKey = parsed.apiKey ? parsed.apiKey : parsed.clearKey ? null : existingKey || null;
+
+  await updateAgent(id, {
+    name: parsed.name,
+    description: parsed.description,
+    baseUrl: parsed.baseUrl,
+    model: parsed.model,
+    apiKey: finalKey,
+    contextBudget: parsed.contextBudget,
+    maxOutputTokens: parsed.maxOutputTokens,
+    thinking: parsed.thinking,
+  });
+
+  revalidatePath('/discussions/agents');
+  revalidatePath('/discussions');
+  return { ok: true };
+}
+
+export async function removeAgentAction(formData: FormData): Promise<void> {
+  const id = String(formData.get('id') ?? '').trim();
+  if (id) await deleteAgent(id);
+  revalidatePath('/discussions/agents');
+  revalidatePath('/discussions');
+}
+
+export async function createDiscussionAction(formData: FormData): Promise<void> {
+  const title = String(formData.get('title') ?? '').trim() || '未命名讨论';
+  const session = await createDiscussion(title);
+  redirect(`/discussions/${session.id}`);
+}
+
+export async function removeDiscussionAction(formData: FormData): Promise<void> {
+  const id = String(formData.get('id') ?? '').trim();
+  if (id) await deleteDiscussion(id);
+  revalidatePath('/discussions');
+}
+
+export async function toggleMuteAction(formData: FormData): Promise<void> {
+  const sessionId = String(formData.get('sessionId') ?? '').trim();
+  const agentId = String(formData.get('agentId') ?? '').trim();
+  const muted = formData.get('muted') === 'on';
+  if (sessionId && agentId) {
+    await setMemberMuted(sessionId, agentId, muted);
+    const agent = await getAgent(agentId);
+    await appendSystemNotice(
+      sessionId,
+      muted
+        ? `用户已将「${agent?.name ?? agentId}」静音：他不会回复，其他成员也不要继续要求他发言。`
+        : `用户已解除「${agent?.name ?? agentId}」的静音：从下一轮起他可以正常发言。`,
+    );
+  }
+  revalidatePath(`/discussions/${sessionId}`);
+}
+
+export async function addMemberAction(formData: FormData): Promise<void> {
+  const sessionId = String(formData.get('sessionId') ?? '').trim();
+  const agentId = String(formData.get('agentId') ?? '').trim();
+  if (sessionId && agentId) await addMember(sessionId, agentId);
+  revalidatePath(`/discussions/${sessionId}`);
+}
+
+export async function removeMemberAction(formData: FormData): Promise<void> {
+  const sessionId = String(formData.get('sessionId') ?? '').trim();
+  const agentId = String(formData.get('agentId') ?? '').trim();
+  if (sessionId && agentId) await removeMember(sessionId, agentId);
+  revalidatePath(`/discussions/${sessionId}`);
+}

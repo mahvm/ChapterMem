@@ -1,0 +1,645 @@
+import { randomBytes } from 'node:crypto';
+import { getDb, nowIso, withTransaction } from './db.ts';
+import { decodeTextFile } from './chat-files.ts';
+import type { AiSettings } from './ai/settings.ts';
+
+export interface DiscussionAgent {
+  id: string;
+  name: string;
+  description: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+  contextBudget: number;
+  maxOutputTokens: number;
+  thinking: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscussionSession {
+  id: string;
+  title: string;
+  currentRound: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscussionMember {
+  agent: DiscussionAgent;
+  muted: boolean;
+  sortOrder: number;
+}
+
+export type DiscussionRole = 'user' | 'agent' | 'system';
+
+export interface DiscussionMessage {
+  id: number;
+  sessionId: string;
+  roundId: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  role: DiscussionRole;
+  content: string;
+  mentions: string[];
+  createdAt: string;
+}
+
+export interface DiscussionAgentFile {
+  id: string;
+  agentId: string;
+  name: string;
+  chars: number;
+  size: number;
+  createdAt: string;
+}
+
+export interface DiscussionMention {
+  id: number;
+  sessionId: string;
+  roundId: string | null;
+  fromAgentId: string | null;
+  toAgentId: string;
+  source: 'user' | 'agent';
+  priority: number;
+  status: 'pending' | 'delivered' | 'canceled';
+  createdAt: string;
+}
+
+let ensured = false;
+
+export function ensureDiscussionTables(): void {
+  if (ensured) return;
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS discussion_agents (
+      id                TEXT PRIMARY KEY CHECK (length(id) = 16),
+      name              TEXT NOT NULL,
+      description       TEXT NOT NULL DEFAULT '',
+      base_url          TEXT NOT NULL,
+      model             TEXT NOT NULL,
+      api_key           TEXT,
+      context_budget    INTEGER NOT NULL DEFAULT 24000,
+      max_output_tokens INTEGER NOT NULL DEFAULT -1,
+      thinking          INTEGER NOT NULL DEFAULT 0,
+      created_at        TEXT NOT NULL,
+      updated_at        TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_sessions (
+      id            TEXT PRIMARY KEY CHECK (length(id) = 16),
+      title         TEXT NOT NULL,
+      current_round INTEGER NOT NULL DEFAULT 0,
+      created_at    TEXT NOT NULL,
+      updated_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_members (
+      session_id TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      agent_id   TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      muted      INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (session_id, agent_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_rounds (
+      id         TEXT PRIMARY KEY CHECK (length(id) = 16),
+      session_id TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      round_no   INTEGER NOT NULL,
+      user_content TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (session_id, round_no)
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_messages (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id    TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      round_id      TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
+      agent_id      TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
+      role          TEXT NOT NULL CHECK (role IN ('user', 'agent', 'system')),
+      content       TEXT NOT NULL,
+      mentions_json TEXT,
+      created_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_mentions (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      round_id       TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
+      from_message_id INTEGER REFERENCES discussion_messages(id) ON DELETE CASCADE,
+      from_agent_id  TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
+      to_agent_id    TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      source         TEXT NOT NULL CHECK (source IN ('user', 'agent')),
+      priority       INTEGER NOT NULL DEFAULT 1,
+      status         TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'canceled')),
+      created_at     TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS discussion_agent_files (
+      id         TEXT PRIMARY KEY CHECK (length(id) = 16),
+      agent_id   TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      name       TEXT NOT NULL,
+      chars      INTEGER NOT NULL DEFAULT 0,
+      size       INTEGER NOT NULL DEFAULT 0,
+      content    TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_discussion_messages_session
+      ON discussion_messages (session_id, id);
+    CREATE INDEX IF NOT EXISTS idx_discussion_mentions_pending
+      ON discussion_mentions (session_id, status, id);
+    CREATE INDEX IF NOT EXISTS idx_discussion_agent_files_agent
+      ON discussion_agent_files (agent_id, created_at);
+  `);
+  ensured = true;
+}
+
+function toAgent(r: Record<string, unknown>): DiscussionAgent {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    description: String(r.description ?? ''),
+    baseUrl: String(r.base_url),
+    model: String(r.model),
+    apiKey: r.api_key === null || r.api_key === undefined ? null : String(r.api_key),
+    contextBudget: Number(r.context_budget ?? 24000),
+    maxOutputTokens: Number(r.max_output_tokens ?? -1),
+    thinking: Number(r.thinking ?? 0) === 1,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function toSession(r: Record<string, unknown>): DiscussionSession {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    currentRound: Number(r.current_round ?? 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function toMessage(r: Record<string, unknown>): DiscussionMessage {
+  let mentions: string[] = [];
+  if (typeof r.mentions_json === 'string') {
+    try {
+      const parsed = JSON.parse(r.mentions_json);
+      if (Array.isArray(parsed)) mentions = parsed.map(String);
+    } catch {
+      mentions = [];
+    }
+  }
+
+  return {
+    id: Number(r.id),
+    sessionId: String(r.session_id),
+    roundId: r.round_id === null || r.round_id === undefined ? null : String(r.round_id),
+    agentId: r.agent_id === null || r.agent_id === undefined ? null : String(r.agent_id),
+    agentName: r.agent_name === null || r.agent_name === undefined ? null : String(r.agent_name),
+    role: String(r.role) as DiscussionRole,
+    content: String(r.content),
+    mentions,
+    createdAt: String(r.created_at),
+  };
+}
+
+function toMention(r: Record<string, unknown>): DiscussionMention {
+  return {
+    id: Number(r.id),
+    sessionId: String(r.session_id),
+    roundId: r.round_id === null || r.round_id === undefined ? null : String(r.round_id),
+    fromAgentId:
+      r.from_agent_id === null || r.from_agent_id === undefined ? null : String(r.from_agent_id),
+    toAgentId: String(r.to_agent_id),
+    source: String(r.source) as 'user' | 'agent',
+    priority: Number(r.priority ?? 1),
+    status: String(r.status) as 'pending' | 'delivered' | 'canceled',
+    createdAt: String(r.created_at),
+  };
+}
+
+export function agentSettings(agent: DiscussionAgent): AiSettings {
+  return {
+    baseUrl: agent.baseUrl,
+    model: agent.model,
+    apiKey: agent.apiKey,
+    contextBudget: agent.contextBudget,
+    maxOutputTokens: agent.maxOutputTokens,
+    taskThinking: agent.thinking,
+  };
+}
+
+export async function listAgents(): Promise<DiscussionAgent[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare('SELECT * FROM discussion_agents ORDER BY created_at DESC')
+    .all() as Record<string, unknown>[];
+  return rows.map(toAgent);
+}
+
+export async function getAgent(id: string): Promise<DiscussionAgent | null> {
+  ensureDiscussionTables();
+  const row = getDb()
+    .prepare('SELECT * FROM discussion_agents WHERE id = ?')
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? toAgent(row) : null;
+}
+
+export async function createAgent(input: {
+  name: string;
+  description: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+  contextBudget: number;
+  maxOutputTokens: number;
+  thinking: boolean;
+}): Promise<DiscussionAgent> {
+  ensureDiscussionTables();
+  const id = randomBytes(8).toString('hex');
+  const now = nowIso();
+
+  getDb()
+    .prepare(
+      `INSERT INTO discussion_agents
+         (id, name, description, base_url, model, api_key,
+          context_budget, max_output_tokens, thinking, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      input.name,
+      input.description,
+      input.baseUrl,
+      input.model,
+      input.apiKey,
+      input.contextBudget,
+      input.maxOutputTokens,
+      input.thinking ? 1 : 0,
+      now,
+      now,
+    );
+
+  return (await getAgent(id))!;
+}
+
+export async function updateAgent(
+  id: string,
+  input: {
+    name: string;
+    description: string;
+    baseUrl: string;
+    model: string;
+    apiKey: string | null;
+    contextBudget: number;
+    maxOutputTokens: number;
+    thinking: boolean;
+  },
+): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare(
+      `UPDATE discussion_agents
+          SET name = ?, description = ?, base_url = ?, model = ?, api_key = ?,
+              context_budget = ?, max_output_tokens = ?, thinking = ?, updated_at = ?
+        WHERE id = ?`,
+    )
+    .run(
+      input.name,
+      input.description,
+      input.baseUrl,
+      input.model,
+      input.apiKey,
+      input.contextBudget,
+      input.maxOutputTokens,
+      input.thinking ? 1 : 0,
+      nowIso(),
+      id,
+    );
+}
+
+export async function deleteAgent(id: string): Promise<void> {
+  ensureDiscussionTables();
+  getDb().prepare('DELETE FROM discussion_agents WHERE id = ?').run(id);
+}
+
+export async function listSessions(): Promise<DiscussionSession[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare('SELECT * FROM discussion_sessions ORDER BY updated_at DESC')
+    .all() as Record<string, unknown>[];
+  return rows.map(toSession);
+}
+
+export async function getDiscussion(id: string): Promise<DiscussionSession | null> {
+  ensureDiscussionTables();
+  const row = getDb()
+    .prepare('SELECT * FROM discussion_sessions WHERE id = ?')
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? toSession(row) : null;
+}
+
+/** 新建讨论，默认把所有智能体拉进群，全部未静音 */
+export async function createDiscussion(title: string): Promise<DiscussionSession> {
+  ensureDiscussionTables();
+  const id = randomBytes(8).toString('hex');
+  const now = nowIso();
+  const db = getDb();
+
+  withTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO discussion_sessions (id, title, current_round, created_at, updated_at)
+       VALUES (?, ?, 0, ?, ?)`,
+    ).run(id, title, now, now);
+
+    const agents = db
+      .prepare('SELECT id FROM discussion_agents ORDER BY created_at ASC')
+      .all() as { id: string }[];
+
+    const insertMember = db.prepare(
+      `INSERT INTO discussion_members (session_id, agent_id, muted, sort_order)
+       VALUES (?, ?, 0, ?)`,
+    );
+    agents.forEach((agent, index) => insertMember.run(id, agent.id, index));
+  });
+
+  return (await getDiscussion(id))!;
+}
+
+export async function deleteDiscussion(id: string): Promise<void> {
+  ensureDiscussionTables();
+  getDb().prepare('DELETE FROM discussion_sessions WHERE id = ?').run(id);
+}
+
+export async function listMembers(sessionId: string): Promise<DiscussionMember[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT a.*, m.muted, m.sort_order
+         FROM discussion_members m
+         JOIN discussion_agents a ON a.id = m.agent_id
+        WHERE m.session_id = ?
+        ORDER BY m.sort_order ASC, a.created_at ASC`,
+    )
+    .all(sessionId) as Record<string, unknown>[];
+
+  return rows.map((row) => ({
+    agent: toAgent(row),
+    muted: Number(row.muted) === 1,
+    sortOrder: Number(row.sort_order ?? 0),
+  }));
+}
+
+export async function setMemberMuted(
+  sessionId: string,
+  agentId: string,
+  muted: boolean,
+): Promise<void> {
+  ensureDiscussionTables();
+  const db = getDb();
+
+  withTransaction(db, () => {
+    db.prepare(
+      `UPDATE discussion_members SET muted = ? WHERE session_id = ? AND agent_id = ?`,
+    ).run(muted ? 1 : 0, sessionId, agentId);
+
+    if (muted) {
+      db.prepare(
+        `UPDATE discussion_mentions
+            SET status = 'canceled'
+          WHERE session_id = ? AND to_agent_id = ? AND status = 'pending'`,
+      ).run(sessionId, agentId);
+    }
+  });
+}
+
+export async function addMember(sessionId: string, agentId: string): Promise<void> {
+  ensureDiscussionTables();
+  const next = getDb()
+    .prepare(
+      'SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM discussion_members WHERE session_id = ?',
+    )
+    .get(sessionId) as { n: number };
+
+  getDb()
+    .prepare(
+      `INSERT OR IGNORE INTO discussion_members (session_id, agent_id, muted, sort_order)
+       VALUES (?, ?, 0, ?)`,
+    )
+    .run(sessionId, agentId, Number(next.n));
+}
+
+export async function removeMember(sessionId: string, agentId: string): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare('DELETE FROM discussion_members WHERE session_id = ? AND agent_id = ?')
+    .run(sessionId, agentId);
+}
+
+export async function listMessages(sessionId: string): Promise<DiscussionMessage[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT m.*, a.name AS agent_name
+         FROM discussion_messages m
+         LEFT JOIN discussion_agents a ON a.id = m.agent_id
+        WHERE m.session_id = ?
+        ORDER BY m.id ASC`,
+    )
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map(toMessage);
+}
+
+export async function createRound(input: {
+  sessionId: string;
+  roundNo: number;
+  userContent: string;
+}): Promise<string> {
+  ensureDiscussionTables();
+  const id = randomBytes(8).toString('hex');
+  getDb()
+    .prepare(
+      `INSERT INTO discussion_rounds (id, session_id, round_no, user_content, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(id, input.sessionId, input.roundNo, input.userContent, nowIso());
+
+  getDb()
+    .prepare('UPDATE discussion_sessions SET current_round = ?, updated_at = ? WHERE id = ?')
+    .run(input.roundNo, nowIso(), input.sessionId);
+
+  return id;
+}
+
+export async function appendMessage(input: {
+  sessionId: string;
+  roundId: string | null;
+  agentId: string | null;
+  role: DiscussionRole;
+  content: string;
+  mentions?: string[];
+}): Promise<number> {
+  ensureDiscussionTables();
+  const info = getDb()
+    .prepare(
+      `INSERT INTO discussion_messages
+         (session_id, round_id, agent_id, role, content, mentions_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.sessionId,
+      input.roundId,
+      input.agentId,
+      input.role,
+      input.content,
+      input.mentions ? JSON.stringify(input.mentions) : null,
+      nowIso(),
+    );
+
+  return Number(info.lastInsertRowid);
+}
+
+export async function appendSystemNotice(sessionId: string, content: string): Promise<void> {
+  await appendMessage({ sessionId, roundId: null, agentId: null, role: 'system', content });
+}
+
+export async function listPendingMentions(sessionId: string): Promise<DiscussionMention[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM discussion_mentions
+        WHERE session_id = ? AND status = 'pending'
+        ORDER BY priority DESC, id ASC`,
+    )
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map(toMention);
+}
+
+export async function insertMention(input: {
+  sessionId: string;
+  roundId: string;
+  fromMessageId: number | null;
+  fromAgentId: string | null;
+  toAgentId: string;
+  source: 'user' | 'agent';
+  priority: number;
+}): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare(
+      `INSERT INTO discussion_mentions
+         (session_id, round_id, from_message_id, from_agent_id, to_agent_id,
+          source, priority, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    )
+    .run(
+      input.sessionId,
+      input.roundId,
+      input.fromMessageId,
+      input.fromAgentId,
+      input.toAgentId,
+      input.source,
+      input.priority,
+      nowIso(),
+    );
+}
+
+export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare('UPDATE discussion_mentions SET status = ? WHERE id = ?')
+    .run(status, id);
+}
+
+export async function listAgentFiles(agentId: string): Promise<DiscussionAgentFile[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT id, agent_id, name, chars, size, created_at
+         FROM discussion_agent_files
+        WHERE agent_id = ?
+        ORDER BY created_at DESC`,
+    )
+    .all(agentId) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    agentId: String(row.agent_id),
+    name: String(row.name),
+    chars: Number(row.chars),
+    size: Number(row.size),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export async function listAgentFileContents(agentId: string): Promise<{ name: string; content: string }[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare('SELECT name, content FROM discussion_agent_files WHERE agent_id = ? ORDER BY created_at ASC')
+    .all(agentId) as { name: string; content: string }[];
+  return rows.map((row) => ({ name: String(row.name), content: String(row.content) }));
+}
+
+export async function saveAgentFile(input: {
+  agentId: string;
+  name: string;
+  bytes: Uint8Array;
+}): Promise<DiscussionAgentFile> {
+  ensureDiscussionTables();
+  if (input.bytes.byteLength > 30 * 1024 * 1024) {
+    throw new Error('文件超过 30 MB 上限');
+  }
+
+  const content = decodeTextFile(
+    input.bytes.buffer.slice(
+      input.bytes.byteOffset,
+      input.bytes.byteOffset + input.bytes.byteLength,
+    ) as ArrayBuffer,
+  );
+
+  if (!content.trim()) throw new Error('文件内容为空');
+
+  const id = randomBytes(8).toString('hex');
+  const now = nowIso();
+
+  getDb()
+    .prepare(
+      `INSERT INTO discussion_agent_files (id, agent_id, name, chars, size, content, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, input.agentId, input.name, content.length, input.bytes.byteLength, content, now);
+
+  return {
+    id,
+    agentId: input.agentId,
+    name: input.name,
+    chars: content.length,
+    size: input.bytes.byteLength,
+    createdAt: now,
+  };
+}
+
+export async function deleteAgentFile(agentId: string, id: string): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare('DELETE FROM discussion_agent_files WHERE agent_id = ? AND id = ?')
+    .run(agentId, id);
+}
+
+/**
+ * 按名字解析 @点名；名字完全匹配才生效。
+ * 可传智能体数组，也可传讨论成员数组。
+ */
+export function parseAgentMentions(
+  text: string,
+  agents: ({ id: string; name: string } | { agent: { id: string; name: string } })[],
+): string[] {
+  const found: string[] = [];
+
+  for (const item of agents) {
+    const agent = 'agent' in item ? item.agent : item;
+    if (text.includes(`@${agent.name}`)) found.push(agent.id);
+  }
+
+  return found;
+}

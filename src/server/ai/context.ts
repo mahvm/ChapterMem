@@ -50,8 +50,9 @@ export async function buildContext(
   let summary = session.summary;
   let upto = session.summaryUpto;
 
-  // 压缩预算上限受模型上下文窗口制约（本地 Ollama 开到 16384），留出输出空间
-  const budget = Math.max(2000, Math.min(settings.contextBudget, 12000));
+  // 预算按设置页配置使用，默认 24000；1M 上下文可填 1000000。
+  // 这里只做防御性上限，不再把对话压缩固定钳死在 12000。
+  const budget = Math.max(2000, Math.min(settings.contextBudget, 2_000_000));
 
   // 对话历史仍按预算压缩；附件走「整本直塞」，不做切块和检索。
   // 这里故意不截断——本功能就是为了测试超长上下文会发生什么。

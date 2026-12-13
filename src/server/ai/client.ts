@@ -521,7 +521,8 @@ export async function completeChat(options: {
   /** 是否禁用思考，默认 true（内部任务不需要思考过程） */
   disableThinking?: boolean;
 }): Promise<string> {
-  const limit = Math.min(65536, Math.max(256, options.maxTokens ?? COMPLETE_MAX_TOKENS));
+  const effective = options.maxTokens ?? options.settings.maxOutputTokens ?? -1;
+  const limit = effective <= 0 ? null : Math.min(65536, Math.max(256, Math.round(effective)));
   const disableThinking = options.disableThinking ?? true;
 
   if (await isOllamaNative(options.settings)) {
@@ -534,7 +535,7 @@ export async function completeChat(options: {
         messages: options.messages,
         stream: false,
         think: !disableThinking,
-        options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit },
+        ...(limit === null ? {} : { options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit } }),
       }),
     });
 
@@ -555,7 +556,7 @@ export async function completeChat(options: {
       model: options.settings.model,
       messages: options.messages,
       stream: false,
-      max_tokens: limit,
+      ...(limit === null ? {} : { max_tokens: limit }),
       ...extraBody(options.settings, disableThinking),
     }),
   });
