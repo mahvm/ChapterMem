@@ -253,7 +253,7 @@ export async function runDiscussionRoundStream(
   const context = await prepareRound(sessionId, userContent, targetAgentIds, emit);
   if (context.speakers.length === 0) return;
 
-  // 主进程先分配序号和消息占位，界面按这个顺序显示
+  // 主进程只分配序号；消息占位延迟到 worker 真正输出时创建
   const jobs: {
     id: string;
     ordinal: number;
@@ -263,8 +263,11 @@ export async function runDiscussionRoundStream(
   const memberByJob = new Map<string, DiscussionMember>();
   const messageByJob = new Map<string, number>();
 
-  for (const [ordinal, member] of context.speakers.entries()) {
-    const jobId = `${context.roundId}:${member.agent.id}`;
+  async function ensureStarted(jobId: string): Promise<number | undefined> {
+    if (messageByJob.has(jobId)) return messageByJob.get(jobId);
+
+    const member = memberByJob.get(jobId);
+    if (!member) return undefined;
 
     const messageId = await appendMessage({
       sessionId,
@@ -275,15 +278,20 @@ export async function runDiscussionRoundStream(
       status: 'streaming',
     });
 
-    memberByJob.set(jobId, member);
     messageByJob.set(jobId, messageId);
-
     emit({
       type: 'agent_start',
       messageId,
       agentId: member.agent.id,
       agentName: member.agent.name,
     });
+
+    return messageId;
+  }
+
+  for (const [ordinal, member] of context.speakers.entries()) {
+    const jobId = `${context.roundId}:${member.agent.id}`;
+    memberByJob.set(jobId, member);
 
     jobs.push({
       id: jobId,
@@ -294,15 +302,21 @@ export async function runDiscussionRoundStream(
 
   async function finalizeDone(jobId: string, generated: string): Promise<void> {
     const member = memberByJob.get(jobId);
-    const messageId = messageByJob.get(jobId);
-    if (!member || messageId === undefined) return;
+    if (!member) return;
 
     const content = generated.trim();
+    const existingMessageId = messageByJob.get(jobId);
+
     if (!content || SKIP_PATTERN.test(content)) {
-      await deleteMessage(messageId);
-      emit({ type: 'agent_skip', messageId });
+      if (existingMessageId !== undefined) {
+        await deleteMessage(existingMessageId);
+        emit({ type: 'agent_skip', messageId: existingMessageId });
+      }
       return;
     }
+
+    const messageId = await ensureStarted(jobId);
+    if (messageId === undefined) return;
 
     const mentions = parseAgentMentions(content, context.members).filter(
       (id) => id !== member.agent.id,
@@ -372,7 +386,7 @@ export async function runDiscussionRoundStream(
     jobs,
     {
       onDelta: async (jobId, text) => {
-        const messageId = messageByJob.get(jobId);
+        const messageId = await ensureStarted(jobId);
         if (messageId !== undefined) {
           emit({ type: 'agent_delta', messageId, text });
         }

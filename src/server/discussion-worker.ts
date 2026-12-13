@@ -22,6 +22,7 @@ interface SlotState {
   jobId: string;
   status: WorkerState;
   buffer: string[];
+  pending: string[];
   resultText: string;
   error: string | null;
   leased: boolean;
@@ -45,6 +46,16 @@ const controllers = new Map<string, AbortController>();
 
 function send(message: WorkerOutgoing): void {
   if (process.send) process.send(message);
+}
+
+function normalizeSkipText(text: string): string {
+  return text.replace(/[\s（）()“”"《》。.!！？?，,；;：:、]/g, '');
+}
+
+function looksLikeSkipPrefix(text: string): boolean {
+  const normalized = normalizeSkipText(text);
+  if (!normalized) return true;
+  return '本轮无补充'.startsWith(normalized) || '无补充'.startsWith(normalized);
 }
 
 function estimateTokens(text: string): number {
@@ -105,6 +116,7 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
     jobId: job.jobId,
     status: 'running',
     buffer: [],
+    pending: [],
     resultText: '',
     error: null,
     leased: false,
@@ -123,16 +135,24 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
       disableThinking: job.disableThinking,
       onDelta: (piece) => {
         if (slot.status !== 'running') return;
+
         if (slot.leased) {
           send({ type: 'leased_delta', jobId: job.jobId, text: piece });
-        } else {
-          slot.buffer.push(piece);
+          return;
         }
+
+        slot.pending.push(piece);
+        const pendingText = slot.pending.join('');
+
+        if (looksLikeSkipPrefix(pendingText)) return;
+
+        slot.buffer.push(...slot.pending);
+        slot.pending = [];
       },
     });
 
     if (slot.status !== 'running') return;
-    slot.resultText = result.text || slot.buffer.join('');
+    slot.resultText = result.text || [...slot.buffer, ...slot.pending].join('');
     slot.status = 'done';
     maybeRelease(slot);
   } catch (err) {

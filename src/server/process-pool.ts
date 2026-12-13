@@ -38,7 +38,8 @@ interface Slot {
     resolve: (result: LeaseEnd) => void;
     reject: (error: Error) => void;
     timer: NodeJS.Timeout;
-    onDelta: (text: string) => void;
+    onDelta: (text: string) => void | Promise<void>;
+    chain: Promise<void>;
     onAbort: (() => void) | null;
     signal: AbortSignal | undefined;
   } | null;
@@ -138,7 +139,11 @@ class DiscussionProcessPool {
       if (poll?.type === 'leased_delta') {
         const lease = slot.leaseWaiter;
         if (!lease || lease.jobId !== poll.jobId) return;
-        lease.onDelta(poll.text);
+        lease.chain = lease.chain
+          .then(() => lease.onDelta(poll.text))
+          .catch((err) => {
+            lease.reject(err instanceof Error ? err : new Error(String(err)));
+          });
         return;
       }
 
@@ -150,7 +155,9 @@ class DiscussionProcessPool {
           lease.signal.removeEventListener('abort', lease.onAbort);
         }
         slot.leaseWaiter = null;
-        lease.resolve(poll);
+        lease.chain
+          .then(() => lease.resolve(poll))
+          .catch((err) => lease.reject(err instanceof Error ? err : new Error(String(err))));
       }
     });
 
@@ -275,6 +282,7 @@ class DiscussionProcessPool {
         reject,
         timer,
         onDelta,
+        chain: Promise.resolve(),
         onAbort,
         signal,
       };
