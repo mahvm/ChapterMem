@@ -16,17 +16,38 @@ export interface DiscussionWorkerJob {
   disableThinking: boolean;
 }
 
-type WorkerMessage =
-  | { type: 'delta'; jobId: string; text: string }
-  | {
-      type: 'done';
-      jobId: string;
-      text: string;
-      usage?: { promptTokens?: number; completionTokens?: number };
-    }
-  | { type: 'error'; jobId: string; message: string };
+type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
-function send(message: WorkerMessage): void {
+interface SlotState {
+  jobId: string | null;
+  status: WorkerState;
+  /** 尚未被主进程取走的增量片段 */
+  buffer: string[];
+  resultText: string;
+  error: string | null;
+}
+
+type WorkerIncoming =
+  | { type: 'run'; job: DiscussionWorkerJob }
+  | { type: 'poll'; jobId: string; cursor: number }
+  | { type: 'abort'; jobId: string };
+
+type WorkerOutgoing =
+  | {
+      type: 'poll_result';
+      jobId: string;
+      cursor: number;
+      chunks: string[];
+      status: WorkerState;
+      text: string;
+      error: string | null;
+    }
+  | { type: 'run_ack'; jobId: string };
+
+const slots = new Map<string, SlotState>();
+const controllers = new Map<string, AbortController>();
+
+function send(message: WorkerOutgoing): void {
   if (process.send) process.send(message);
 }
 
@@ -73,37 +94,108 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
 }
 
 async function run(job: DiscussionWorkerJob): Promise<void> {
-  const turns = buildTurns(job);
-  let text = '';
+  const slot: SlotState = {
+    jobId: job.jobId,
+    status: 'running',
+    buffer: [],
+    resultText: '',
+    error: null,
+  };
+  slots.set(job.jobId, slot);
 
-  const result = await streamChat({
-    settings: job.settings,
-    messages: turns,
-    disableThinking: job.disableThinking,
-    onDelta: (piece) => {
-      text += piece;
-      send({ type: 'delta', jobId: job.jobId, text: piece });
-    },
-  });
+  const controller = new AbortController();
+  controllers.set(job.jobId, controller);
+
+  try {
+    const result = await streamChat({
+      settings: job.settings,
+      messages: buildTurns(job),
+      signal: controller.signal,
+      disableThinking: job.disableThinking,
+      onDelta: (piece) => {
+        if (slot.status !== 'running') return;
+        slot.buffer.push(piece);
+      },
+    });
+
+    if (slot.status !== 'running') return;
+
+    slot.resultText = result.text || slot.buffer.join('');
+    slot.status = 'done';
+  } catch (err) {
+    if (slot.status === 'done' || slot.status === 'error') return;
+    slot.error = err instanceof Error ? err.message : String(err);
+    slot.status = 'error';
+  } finally {
+    controllers.delete(job.jobId);
+  }
+}
+
+function handlePoll(jobId: string, cursor: number): void {
+  const slot = slots.get(jobId);
+  if (!slot) {
+    send({
+      type: 'poll_result',
+      jobId,
+      cursor,
+      chunks: [],
+      status: 'idle',
+      text: '',
+      error: '任务不存在',
+    });
+    return;
+  }
+
+  const chunks = slot.buffer.slice(cursor);
+  const nextCursor = cursor + chunks.length;
 
   send({
-    type: 'done',
-    jobId: job.jobId,
-    text: result.text || text,
-    usage: result.usage,
+    type: 'poll_result',
+    jobId,
+    cursor: nextCursor,
+    chunks,
+    status: slot.status,
+    text: slot.resultText,
+    error: slot.error,
   });
+
+  if ((slot.status === 'done' || slot.status === 'error') && nextCursor >= slot.buffer.length) {
+    slots.delete(jobId);
+  }
+}
+
+function handleAbort(jobId: string): void {
+  const controller = controllers.get(jobId);
+  if (controller) controller.abort();
+
+  const slot = slots.get(jobId);
+  if (slot && slot.status === 'running') {
+    slot.error = '已中止';
+    slot.status = 'error';
+  }
 }
 
 process.on('disconnect', () => {
+  for (const controller of controllers.values()) controller.abort();
   process.exit(0);
 });
 
 process.on('message', (message: unknown) => {
-  const job = message as { type?: string; job?: DiscussionWorkerJob };
-  if (job?.type !== 'run' || !job.job) return;
+  const input = message as WorkerIncoming;
+  if (!input || typeof input.type !== 'string') return;
 
-  run(job.job).catch((err: unknown) => {
-    const text = err instanceof Error ? err.message : String(err);
-    send({ type: 'error', jobId: job.job!.jobId, message: text });
-  });
+  if (input.type === 'run' && input.job) {
+    void run(input.job);
+    send({ type: 'run_ack', jobId: input.job.jobId });
+    return;
+  }
+
+  if (input.type === 'poll' && input.jobId) {
+    handlePoll(input.jobId, Number(input.cursor) || 0);
+    return;
+  }
+
+  if (input.type === 'abort' && input.jobId) {
+    handleAbort(input.jobId);
+  }
 });

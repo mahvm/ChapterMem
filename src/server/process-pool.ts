@@ -1,35 +1,50 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
 import type { DiscussionWorkerJob } from './discussion-worker.ts';
 
-type WorkerMessage =
-  | { type: 'delta'; jobId: string; text: string }
-  | {
-      type: 'done';
-      jobId: string;
-      text: string;
-      usage?: { promptTokens?: number; completionTokens?: number };
-    }
-  | { type: 'error'; jobId: string; message: string };
+type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
-interface PendingJob {
-  id: string;
-  payload: DiscussionWorkerJob;
-  onDelta: (text: string) => void;
-  resolve: (text: string) => void;
-  reject: (error: Error) => void;
-  slot: Slot | null;
-  timer: NodeJS.Timeout | null;
-  settled: boolean;
-  onAbort: (() => void) | null;
-  signal: AbortSignal | undefined;
+interface PollResult {
+  type: 'poll_result';
+  jobId: string;
+  cursor: number;
+  chunks: string[];
+  status: WorkerState;
+  text: string;
+  error: string | null;
 }
 
 interface Slot {
   index: number;
   child: ChildProcess | null;
-  job: PendingJob | null;
+  current: RunningJob | null;
+  handlers: PoolHandlers | null;
+  waiter: {
+    jobId: string;
+    resolve: (result: PollResult) => void;
+    reject: (error: Error) => void;
+    timer: NodeJS.Timeout;
+  } | null;
+}
+
+interface RunningJob {
+  id: string;
+  ordinal: number;
+  payload: DiscussionWorkerJob;
+  cursor: number;
+}
+
+export interface PoolJob {
+  id: string;
+  ordinal: number;
+  payload: Omit<DiscussionWorkerJob, 'jobId'>;
+}
+
+export interface PoolHandlers {
+  onStart?: (job: PoolJob) => void | Promise<void>;
+  onDelta: (jobId: string, text: string) => void | Promise<void>;
+  onDone: (jobId: string, text: string) => void | Promise<void>;
+  onError: (jobId: string, error: string) => void | Promise<void>;
 }
 
 const WORKER_PATH =
@@ -41,22 +56,39 @@ function poolSize(): number {
   return Math.max(1, Math.min(16, Math.floor(value)));
 }
 
-function timeoutMs(): number {
+function pollIntervalMs(): number {
+  const value = Number(process.env.DISCUSSION_POLL_INTERVAL_MS ?? 250);
+  if (!Number.isFinite(value)) return 250;
+  return Math.max(50, Math.floor(value));
+}
+
+function pollTimeoutMs(): number {
+  const value = Number(process.env.DISCUSSION_POLL_TIMEOUT_MS ?? 5000);
+  if (!Number.isFinite(value)) return 5000;
+  return Math.max(500, Math.floor(value));
+}
+
+function jobTimeoutMs(): number {
   const value = Number(process.env.DISCUSSION_WORKER_TIMEOUT_MS ?? 120000);
   if (!Number.isFinite(value)) return 120000;
   return Math.max(1000, Math.floor(value));
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 class DiscussionProcessPool {
   private slots: Slot[] = [];
-  private queue: PendingJob[] = [];
 
   private ensureSlots(): void {
     if (this.slots.length > 0) return;
     this.slots = Array.from({ length: poolSize() }, (_, index) => ({
       index,
       child: null,
-      job: null,
+      current: null,
+      handlers: null,
+      waiter: null,
     }));
   }
 
@@ -68,176 +100,205 @@ class DiscussionProcessPool {
     });
 
     child.on('message', (message: unknown) => {
-      this.handleMessage(slot, message as WorkerMessage);
+      const poll = message as PollResult;
+      if (poll?.type !== 'poll_result') return;
+
+      const waiter = slot.waiter;
+      if (!waiter || waiter.jobId !== poll.jobId) return;
+
+      clearTimeout(waiter.timer);
+      slot.waiter = null;
+      waiter.resolve(poll);
     });
 
     child.on('error', (error) => {
-      if (slot.job) this.failJob(slot, error);
-      slot.child = null;
-      this.pump();
-    });
-
-    // 常驻 worker 不应该阻止主进程自然退出；
-    // IPC 通道本身也是句柄，需要一起 unref。
-    child.unref();
-    child.channel?.unref();
-
-    child.on('exit', (code, signal) => {
-      if (slot.job) {
-        this.failJob(
-          slot,
-          new Error(`worker 进程退出：code=${code} signal=${signal ?? 'none'}`),
-        );
+      this.rejectWaiter(slot, error);
+      if (slot.current) {
+        this.failCurrent(slot, error.message);
       }
       slot.child = null;
-      this.pump();
     });
 
+    child.on('exit', (code, signal) => {
+      this.rejectWaiter(slot, new Error(`worker 退出：code=${code} signal=${signal ?? 'none'}`));
+      if (slot.current) {
+        this.failCurrent(slot, `worker 退出：code=${code}`);
+      }
+      slot.child = null;
+    });
+
+    child.unref();
+    child.channel?.unref();
     slot.child = child;
     return child;
   }
 
-  private handleMessage(slot: Slot, message: WorkerMessage): void {
-    const job = slot.job;
-    if (!job || !message || message.jobId !== job.id) return;
+  private rejectWaiter(slot: Slot, error: Error): void {
+    const waiter = slot.waiter;
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    slot.waiter = null;
+    waiter.reject(error);
+  }
 
-    if (message.type === 'delta') {
-      job.onDelta(message.text);
-      return;
+  private failCurrent(slot: Slot, message: string): void {
+    const job = slot.current;
+    if (!job) return;
+    slot.current = null;
+    slot.waiter = null;
+    void slot.handlers?.onError(job.id, message);
+  }
+
+  private send(slot: Slot, message: Record<string, unknown>): void {
+    const child = this.spawn(slot);
+    child.ref();
+    child.channel?.ref();
+    child.send(message, (error: Error | null) => {
+      if (error) this.rejectWaiter(slot, error);
+    });
+  }
+
+  private startJob(slot: Slot, job: RunningJob, handlers: PoolHandlers): void {
+    slot.current = job;
+    slot.handlers = handlers;
+    slot.waiter = null;
+    this.send(slot, { type: 'run', job: job.payload });
+  }
+
+  private poll(slot: Slot, job: RunningJob): Promise<PollResult> {
+    if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) {
+      return Promise.reject(new Error('worker 不可用'));
     }
 
-    if (message.type === 'done') {
-      this.finishJob(slot, message.text);
-      return;
-    }
+    return new Promise<PollResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (slot.waiter?.jobId === job.id) {
+          slot.waiter = null;
+        }
+        reject(new Error('轮询 worker 超时'));
+      }, pollTimeoutMs());
 
-    if (message.type === 'error') {
-      this.failJob(slot, new Error(message.message));
+      slot.waiter = { jobId: job.id, resolve, reject, timer };
+      this.send(slot, { type: 'poll', jobId: job.id, cursor: job.cursor });
+    });
+  }
+
+  private abort(slot: Slot, job: RunningJob): void {
+    if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) return;
+    try {
+      slot.child.send({ type: 'abort', jobId: job.id });
+    } catch {
+      // 子进程可能已经退出
     }
   }
 
-  private clearJob(slot: Slot): PendingJob | null {
-    const job = slot.job;
-    if (!job) return null;
-
-    if (job.timer) clearTimeout(job.timer);
-    if (job.onAbort && job.signal) {
-      job.signal.removeEventListener('abort', job.onAbort);
-    }
-
-    job.slot = null;
-    job.timer = null;
-    job.onAbort = null;
-    slot.job = null;
-
+  private release(slot: Slot): void {
+    slot.current = null;
+    slot.waiter = null;
     if (slot.child) {
       slot.child.unref();
       slot.child.channel?.unref();
     }
-
-    return job;
   }
 
-  private finishJob(slot: Slot, text: string): void {
-    const job = this.clearJob(slot);
-    if (!job || job.settled) return;
-    job.settled = true;
-    job.resolve(text);
-    this.pump();
-  }
+  async runBatch(
+    jobs: PoolJob[],
+    handlers: PoolHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (jobs.length === 0) return;
 
-  private failJob(slot: Slot, error: Error): void {
-    const job = this.clearJob(slot);
-    if (!job || job.settled) return;
-    job.settled = true;
-    job.reject(error);
-    this.pump();
-  }
-
-  private killSlot(slot: Slot): void {
-    if (!slot.child) return;
-    const child = slot.child;
-    slot.child = null;
-    child.kill('SIGKILL');
-  }
-
-  private assign(slot: Slot, job: PendingJob): void {
-    const child = this.spawn(slot);
-    slot.job = job;
-    job.slot = slot;
-
-    // 有任务时重新占用事件循环，防止脚本提前退出
-    child.ref();
-    child.channel?.ref();
-
-    job.timer = setTimeout(() => {
-      if (job.settled) return;
-      this.killSlot(slot);
-      this.failJob(slot, new Error('模型子进程超时'));
-    }, timeoutMs());
-
-    if (job.signal) {
-      if (job.signal.aborted) {
-        this.killSlot(slot);
-        this.failJob(slot, new Error('已中止'));
-        return;
-      }
-
-      job.onAbort = () => {
-        this.killSlot(slot);
-        this.failJob(slot, new Error('已中止'));
-      };
-      job.signal.addEventListener('abort', job.onAbort, { once: true });
-    }
-
-    child.send(
-      { type: 'run', job: job.payload },
-      (error) => {
-        if (error && !job.settled) {
-          this.killSlot(slot);
-          this.failJob(slot, error);
-        }
-      },
-    );
-  }
-
-  private pump(): void {
     this.ensureSlots();
 
-    for (const slot of this.slots) {
-      if (slot.job) continue;
-      const job = this.queue.shift();
-      if (!job) return;
-      this.assign(slot, job);
+    const ordered = [...jobs].sort((a, b) => a.ordinal - b.ordinal);
+    const queue = ordered.map((job) => ({
+      id: job.id,
+      ordinal: job.ordinal,
+      payload: { ...job.payload, jobId: job.id },
+      cursor: 0,
+    }));
+
+    const assignQueued = () => {
+      for (const slot of this.slots) {
+        if (slot.current) continue;
+        const next = queue.shift();
+        if (!next) return;
+        void handlers.onStart?.(ordered.find((job) => job.id === next.id)!);
+        this.startJob(slot, next, handlers);
+      }
+    };
+
+    assignQueued();
+
+    const startedAt = Date.now();
+
+    while (queue.length > 0 || this.slots.some((slot) => slot.current)) {
+      if (signal?.aborted) {
+        for (const slot of this.slots) {
+          if (!slot.current) continue;
+          const job = slot.current;
+          this.abort(slot, job);
+          this.release(slot);
+          await handlers.onError(job.id, '已停止');
+        }
+        break;
+      }
+
+      const active = this.slots
+        .map((slot) => ({ slot, job: slot.current }))
+        .filter((item): item is { slot: Slot; job: RunningJob } => item.job !== null)
+        .sort((a, b) => a.job.ordinal - b.job.ordinal);
+
+      for (const { slot, job } of active) {
+        if (slot.current?.id !== job.id) continue;
+
+        if (Date.now() - startedAt > jobTimeoutMs()) {
+          slot.child?.kill('SIGKILL');
+          this.release(slot);
+          await handlers.onError(job.id, '模型子进程超时');
+          assignQueued();
+          continue;
+        }
+
+        let result: PollResult;
+        try {
+          result = await this.poll(slot, job);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          slot.child?.kill('SIGKILL');
+          this.release(slot);
+          await handlers.onError(job.id, message);
+          assignQueued();
+          continue;
+        }
+
+        if (result.jobId !== job.id) continue;
+
+        for (const chunk of result.chunks) {
+          await handlers.onDelta(job.id, chunk);
+        }
+        job.cursor = result.cursor;
+
+        if (result.status === 'done') {
+          const text = result.text || result.chunks.join('');
+          await handlers.onDone(job.id, text);
+          this.release(slot);
+          assignQueued();
+          continue;
+        }
+
+        if (result.status === 'error') {
+          await handlers.onError(job.id, result.error || '模型调用失败');
+          this.release(slot);
+          assignQueued();
+        }
+      }
+
+      if (queue.length > 0 || this.slots.some((slot) => slot.current)) {
+        await sleep(pollIntervalMs());
+      }
     }
-  }
 
-  run(
-    payload: Omit<DiscussionWorkerJob, 'jobId'>,
-    options: {
-      signal?: AbortSignal;
-      onDelta?: (text: string) => void;
-    } = {},
-  ): Promise<string> {
-    const id = randomBytes(6).toString('hex');
-
-    return new Promise<string>((resolve, reject) => {
-      const job: PendingJob = {
-        id,
-        payload: { ...payload, jobId: id },
-        onDelta: options.onDelta ?? (() => {}),
-        resolve,
-        reject,
-        slot: null,
-        timer: null,
-        settled: false,
-        onAbort: null,
-        signal: options.signal,
-      };
-
-      this.queue.push(job);
-      this.pump();
-    });
   }
 }
 

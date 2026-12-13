@@ -18,7 +18,6 @@ import {
   type DiscussionMember,
   type DiscussionMessage,
 } from './discussions.ts';
-import { runWorkerPool } from './worker-pool.ts';
 
 const SKIP_PATTERN = /^[（(]?(本轮)?无补充[）)]?[。.!！]?$/;
 
@@ -254,110 +253,135 @@ export async function runDiscussionRoundStream(
   const context = await prepareRound(sessionId, userContent, targetAgentIds, emit);
   if (context.speakers.length === 0) return;
 
-  // 每个任务独占自己的消息编号，错误回调不再靠"扫描最近一条"猜归属
-  const messageIds = new Map<string, number>();
+  // 主进程先分配序号和消息占位，界面按这个顺序显示
+  const jobs: {
+    id: string;
+    ordinal: number;
+    payload: Awaited<ReturnType<typeof buildWorkerJob>>;
+  }[] = [];
 
-  await runWorkerPool<DiscussionMember, void>({
-    tasks: context.speakers.map((member) => ({ id: member.agent.id, context: member })),
-    concurrency: context.speakers.length,
-    shouldStop: () => signal?.aborted ?? false,
+  const memberByJob = new Map<string, DiscussionMember>();
+  const messageByJob = new Map<string, number>();
 
-    run: async (task) => {
-      const member = task.context;
-      const messageId = await appendMessage({
+  for (const [ordinal, member] of context.speakers.entries()) {
+    const jobId = `${context.roundId}:${member.agent.id}`;
+
+    const messageId = await appendMessage({
+      sessionId,
+      roundId: context.roundId,
+      agentId: member.agent.id,
+      role: 'agent',
+      content: '',
+      status: 'streaming',
+    });
+
+    memberByJob.set(jobId, member);
+    messageByJob.set(jobId, messageId);
+
+    emit({
+      type: 'agent_start',
+      messageId,
+      agentId: member.agent.id,
+      agentName: member.agent.name,
+    });
+
+    jobs.push({
+      id: jobId,
+      ordinal,
+      payload: await buildWorkerJob(context, member, userContent),
+    });
+  }
+
+  async function finalizeDone(jobId: string, generated: string): Promise<void> {
+    const member = memberByJob.get(jobId);
+    const messageId = messageByJob.get(jobId);
+    if (!member || messageId === undefined) return;
+
+    const content = generated.trim();
+    if (!content || SKIP_PATTERN.test(content)) {
+      await deleteMessage(messageId);
+      emit({ type: 'agent_skip', messageId });
+      return;
+    }
+
+    const mentions = parseAgentMentions(content, context.members).filter(
+      (id) => id !== member.agent.id,
+    );
+
+    await updateMessage(messageId, { content, mentions, status: 'done' });
+    emit({ type: 'agent_done', messageId, content, mentions });
+
+    const mutedMentions: string[] = [];
+
+    for (const targetId of mentions) {
+      const target = context.byId.get(targetId);
+      if (!target) continue;
+
+      await insertMention({
         sessionId,
         roundId: context.roundId,
-        agentId: member.agent.id,
-        role: 'agent',
-        content: '',
-        status: 'streaming',
+        fromMessageId: messageId,
+        fromAgentId: member.agent.id,
+        toAgentId: targetId,
+        source: 'agent',
+        priority: 1,
       });
-      messageIds.set(task.id, messageId);
 
+      if (target.muted) mutedMentions.push(target.agent.name);
+    }
+
+    if (mutedMentions.length > 0) {
+      const contentNotice =
+        `${member.agent.name} 点名了已静音的「${mutedMentions.join('、')}」，该点名已取消；` +
+        '他们不会回复，请不要在下一轮继续要求他们发言。';
+      await appendSystemNotice(sessionId, contentNotice);
+      emit({ type: 'system', content: contentNotice });
+    }
+  }
+
+  async function finalizeError(jobId: string, errorText: string): Promise<void> {
+    const member = memberByJob.get(jobId);
+    const messageId = messageByJob.get(jobId);
+    const aborted = signal?.aborted || errorText === '已停止';
+
+    if (messageId !== undefined) {
+      const content = aborted ? '已停止' : `调用失败：${errorText}`;
+      await updateMessage(messageId, {
+        content,
+        status: aborted ? 'stopped' : 'error',
+      });
       emit({
-        type: 'agent_start',
+        type: 'agent_error',
         messageId,
-        agentId: member.agent.id,
-        agentName: member.agent.name,
+        content,
+        status: aborted ? 'stopped' : 'error',
       });
+      return;
+    }
 
-      const job = await buildWorkerJob(context, member, userContent);
+    if (member) {
+      const notice = aborted
+        ? `成员「${member.agent.name}」本轮已停止。`
+        : `成员「${member.agent.name}」本轮调用失败：${errorText}`;
+      await appendSystemNotice(sessionId, notice);
+      emit({ type: 'system', content: notice });
+    }
+  }
 
-      const generated = await discussionProcessPool.run(job, {
-        signal,
-        onDelta: (piece) => {
-          emit({ type: 'agent_delta', messageId, text: piece });
-        },
-      });
-
-      const content = generated.trim();
-      if (!content || SKIP_PATTERN.test(content)) {
-        await deleteMessage(messageId);
-        emit({ type: 'agent_skip', messageId });
-        return;
-      }
-
-      const mentions = parseAgentMentions(content, context.members).filter(
-        (id) => id !== member.agent.id,
-      );
-
-      await updateMessage(messageId, { content, mentions, status: 'done' });
-      emit({ type: 'agent_done', messageId, content, mentions });
-
-      const mutedMentions: string[] = [];
-
-      for (const targetId of mentions) {
-        const target = context.byId.get(targetId);
-        if (!target) continue;
-
-        await insertMention({
-          sessionId,
-          roundId: context.roundId,
-          fromMessageId: messageId,
-          fromAgentId: member.agent.id,
-          toAgentId: targetId,
-          source: 'agent',
-          priority: 1,
-        });
-
-        if (target.muted) mutedMentions.push(target.agent.name);
-      }
-
-      if (mutedMentions.length > 0) {
-        const contentNotice =
-          `${member.agent.name} 点名了已静音的「${mutedMentions.join('、')}」，该点名已取消；` +
-          '他们不会回复，请不要在下一轮继续要求他们发言。';
-        await appendSystemNotice(sessionId, contentNotice);
-        emit({ type: 'system', content: contentNotice });
-      }
+  await discussionProcessPool.runBatch(
+    jobs,
+    {
+      onDelta: async (jobId, text) => {
+        const messageId = messageByJob.get(jobId);
+        if (messageId !== undefined) {
+          emit({ type: 'agent_delta', messageId, text });
+        }
+      },
+      onDone: finalizeDone,
+      onError: finalizeError,
     },
-
-    onTaskError: async (task, err) => {
-      const message = err instanceof Error ? err.message : String(err);
-      const aborted = signal?.aborted ?? false;
-      const messageId = messageIds.get(task.id);
-
-      if (messageId !== undefined) {
-        const content = aborted ? '已停止' : `调用失败：${message}`;
-        await updateMessage(messageId, {
-          content,
-          status: aborted ? 'stopped' : 'error',
-        });
-        emit({
-          type: 'agent_error',
-          messageId,
-          content,
-          status: aborted ? 'stopped' : 'error',
-        });
-      } else {
-        const notice = aborted
-          ? `成员「${task.context.agent.name}」本轮已停止。`
-          : `成员「${task.context.agent.name}」本轮调用失败：${message}`;
-        await appendSystemNotice(sessionId, notice);
-        emit({ type: 'system', content: notice });
-      }
-    },
-  });
+    signal,
+  );
 
   const ending = `第 ${context.roundNo} 轮结束。默认不会自动进入下一轮；请由用户决定是否继续。`;
   await appendSystemNotice(sessionId, ending);
