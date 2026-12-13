@@ -32,16 +32,34 @@ export function DiscussionPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
+  const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
+  const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
 
   useEffect(() => {
+    if (!busy) setLocalMessages(messages);
+  }, [messages, busy]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages]);
+  }, [localMessages]);
 
   function toggleTarget(id: string) {
     setTargets((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
   }
+
+  function patchMessage(id: number, patch: Partial<DiscussionMessage>) {
+    setLocalMessages((list) =>
+      list.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    );
+  }
+
+  function addLocalMessage(message: DiscussionMessage) {
+    setLocalMessages((list) => [...list, message]);
+  }
+
+  const stop = () => abortRef.current?.abort();
 
   async function sendRound() {
     const text = content.trim();
@@ -49,23 +67,139 @@ export function DiscussionPanel({
 
     setBusy(true);
     setError('');
+    setContent('');
+
+    addLocalMessage({
+      id: -Date.now(),
+      sessionId,
+      roundId: null,
+      agentId: null,
+      agentName: null,
+      role: 'user',
+      content: text,
+      mentions: [],
+      status: 'done',
+      createdAt: new Date().toISOString(),
+    });
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const res = await fetch(`/api/discussions/${sessionId}/round`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: text, targetAgentIds: targets }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `请求失败：${res.status}`);
 
-      setContent('');
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `请求失败：${res.status}`);
+      }
+
       setTargets([]);
-      router.refresh();
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let idx: number;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+
+          let event: Record<string, unknown>;
+          try {
+            event = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+
+          const type = String(event.type ?? '');
+
+          if (type === 'system' && typeof event.content === 'string') {
+            addLocalMessage({
+              id: -Date.now() - Math.random(),
+              sessionId,
+              roundId: null,
+              agentId: null,
+              agentName: null,
+              role: 'system',
+              content: event.content,
+              mentions: [],
+              status: 'done',
+              createdAt: new Date().toISOString(),
+            });
+            continue;
+          }
+
+          if (type === 'agent_start') {
+            addLocalMessage({
+              id: Number(event.messageId),
+              sessionId,
+              roundId: null,
+              agentId: String(event.agentId ?? ''),
+              agentName: String(event.agentName ?? ''),
+              role: 'agent',
+              content: '',
+              mentions: [],
+              status: 'streaming',
+              createdAt: new Date().toISOString(),
+            });
+            continue;
+          }
+
+          if (type === 'agent_delta' && typeof event.text === 'string') {
+            const id = Number(event.messageId);
+            setLocalMessages((list) =>
+              list.map((item) =>
+                item.id === id ? { ...item, content: item.content + event.text } : item,
+              ),
+            );
+            continue;
+          }
+
+          if (type === 'agent_done') {
+            patchMessage(Number(event.messageId), {
+              content: String(event.content ?? ''),
+              mentions: Array.isArray(event.mentions)
+                ? event.mentions.map(String)
+                : [],
+              status: 'done',
+            });
+            continue;
+          }
+
+          if (type === 'agent_skip') {
+            const id = Number(event.messageId);
+            setLocalMessages((list) => list.filter((item) => item.id !== id));
+            continue;
+          }
+
+          if (type === 'agent_error') {
+            patchMessage(Number(event.messageId), {
+              content: String(event.content ?? '调用失败'),
+              status: 'error',
+            });
+          }
+        }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusy(false);
+      abortRef.current = null;
+      router.refresh();
     }
   }
 
@@ -188,13 +322,13 @@ export function DiscussionPanel({
 
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-5xl flex-col gap-5">
-          {messages.length === 0 && (
+          {localMessages.length === 0 && (
             <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
               写下第一个剧情问题，开启第 1 轮。
             </p>
           )}
 
-          {messages.map((message) => {
+          {localMessages.map((message) => {
             if (message.role === 'system') {
               return (
                 <p
@@ -227,8 +361,17 @@ export function DiscussionPanel({
                       </span>
                     )}
                   </div>
-                  <div className="whitespace-pre-wrap text-[15px] leading-8 text-zinc-800 dark:text-zinc-200">
+                  <div
+                    className={`whitespace-pre-wrap text-[15px] leading-8 ${
+                      message.status === 'error'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-zinc-800 dark:text-zinc-200'
+                    }`}
+                  >
                     {message.content}
+                    {message.status === 'streaming' && (
+                      <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                    )}
                   </div>
                 </div>
               </div>
@@ -274,19 +417,29 @@ export function DiscussionPanel({
               placeholder="写下本轮问题或指令，Enter 开启一轮，Shift+Enter 换行"
               className="max-h-40 min-h-[2.75rem] flex-1 resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600"
             />
-            <button
-              type="button"
-              onClick={() => void sendRound()}
-              disabled={!content.trim() || busy}
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-            >
-              {busy ? '进行中…' : '开启一轮'}
-            </button>
+            {busy ? (
+              <button
+                type="button"
+                onClick={stop}
+                className="rounded-lg border border-zinc-200 px-4 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void sendRound()}
+                disabled={!content.trim()}
+                className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+              >
+                开启一轮
+              </button>
+            )}
           </div>
 
           {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
-            每轮结束后会自动停住，不会自动进入下一轮。
+            每个成员独立流式输出；本轮结束后不会自动进入下一轮。
           </p>
         </div>
       </div>

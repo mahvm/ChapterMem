@@ -1,10 +1,11 @@
-import { completeChat, type ChatTurn } from './ai/client.ts';
+import { completeChat, streamChat, type ChatTurn } from './ai/client.ts';
 import { estimateTokens } from './ai/context.ts';
 import {
   appendMessage,
   appendSystemNotice,
   agentSettings,
   createRound,
+  deleteMessage,
   getDiscussion,
   insertMention,
   listAgentFileContents,
@@ -13,6 +14,7 @@ import {
   listPendingMentions,
   parseAgentMentions,
   setMentionStatus,
+  updateMessage,
   type DiscussionMember,
   type DiscussionMessage,
 } from './discussions.ts';
@@ -20,12 +22,31 @@ import { runWorkerPool } from './worker-pool.ts';
 
 const SKIP_PATTERN = /^[（(]?(本轮)?无补充[）)]?[。.!！]?$/;
 
+export type DiscussionEvent =
+  | { type: 'round'; roundNo: number }
+  | { type: 'system'; content: string }
+  | {
+      type: 'agent_start';
+      messageId: number;
+      agentId: string;
+      agentName: string;
+    }
+  | { type: 'agent_delta'; messageId: number; text: string }
+  | {
+      type: 'agent_done';
+      messageId: number;
+      content: string;
+      mentions: string[];
+    }
+  | { type: 'agent_skip'; messageId: number }
+  | { type: 'agent_error'; messageId: number; content: string }
+  | { type: 'done'; roundNo: number };
+
 function memberNameMap(members: DiscussionMember[]): Map<string, DiscussionMember> {
   return new Map(members.map((member) => [member.agent.name, member]));
 }
 
 function formatHistory(messages: DiscussionMessage[], members: DiscussionMember[]): string {
-  const names = new Set(members.map((member) => member.agent.name));
   return messages
     .map((message) => {
       if (message.role === 'user') return `用户：${message.content}`;
@@ -41,29 +62,50 @@ function truncateByBudget(text: string, budgetTokens: number): string {
   return text.slice(-Math.max(1000, budgetTokens));
 }
 
-export async function runDiscussionRound(
+interface RoundContext {
+  sessionId: string;
+  roundId: string;
+  roundNo: number;
+  members: DiscussionMember[];
+  byId: Map<string, DiscussionMember>;
+  speakers: DiscussionMember[];
+  history: string;
+  userMentions: string[];
+  pendingByTarget: Map<string, string[]>;
+  mutedNames: string[];
+}
+
+async function prepareRound(
   sessionId: string,
   userContent: string,
-  targetAgentIds: string[] = [],
-): Promise<void> {
+  targetAgentIds: string[],
+  emit: (event: DiscussionEvent) => void,
+): Promise<RoundContext> {
   const session = await getDiscussion(sessionId);
   if (!session) throw new Error('讨论不存在');
 
   const members = await listMembers(sessionId);
   if (members.length === 0) throw new Error('讨论还没有成员');
 
-  const byName = memberNameMap(members);
   const byId = new Map(members.map((member) => [member.agent.id, member]));
   const roundNo = session.currentRound + 1;
   const roundId = await createRound({ sessionId, roundNo, userContent });
 
-  // 用户点名：本轮优先回复；被静音的点名直接取消，并告知所有成员原因
+  emit({ type: 'round', roundNo });
+
+  const notice = async (content: string) => {
+    await appendSystemNotice(sessionId, content);
+    emit({ type: 'system', content });
+  };
+
+  // 用户点名：本轮优先回复；被静音的点名直接取消
   const userMentions = parseAgentMentions(userContent, members);
   const mutedUserMentions: string[] = [];
 
   for (const agentId of userMentions) {
     const member = byId.get(agentId);
     if (!member) continue;
+
     if (member.muted) {
       mutedUserMentions.push(member.agent.name);
     } else {
@@ -80,8 +122,7 @@ export async function runDiscussionRound(
   }
 
   if (mutedUserMentions.length > 0) {
-    await appendSystemNotice(
-      sessionId,
+    await notice(
       `用户点名了「${mutedUserMentions.join('、')}」，但他们已被静音，本轮不会回复。请不要继续要求他们发言。`,
     );
   }
@@ -95,7 +136,7 @@ export async function runDiscussionRound(
     mentions: userMentions,
   });
 
-  // 上一轮成员之间的点名：本轮生效；被静音者直接取消
+  // 上一轮成员之间的点名：本轮生效；被静音者取消
   const pending = await listPendingMentions(sessionId);
   const pendingByTarget = new Map<string, string[]>();
 
@@ -127,146 +168,209 @@ export async function runDiscussionRound(
       : members.filter((member) => !member.muted);
 
   if (speakers.length === 0) {
-    await appendSystemNotice(sessionId, '本轮没有可发言的成员。请解除静音或添加成员。');
-    return;
+    await notice('本轮没有可发言的成员。请解除静音或添加成员。');
   }
 
   const allMessages = await listMessages(sessionId);
   const history = formatHistory(allMessages, members);
 
-  await runWorkerPool<DiscussionMember, string>({
-    tasks: speakers.map((member) => ({ id: member.agent.id, context: member })),
-    concurrency: speakers.length,
+  return {
+    sessionId,
+    roundId,
+    roundNo,
+    members,
+    byId,
+    speakers,
+    history,
+    userMentions,
+    pendingByTarget,
+    mutedNames,
+  };
+}
 
-    run: async (task) => {
+async function buildTurns(
+  context: RoundContext,
+  member: DiscussionMember,
+  userContent: string,
+): Promise<ChatTurn[]> {
+  const files = await listAgentFileContents(member.agent.id);
+
+  const instruction: string[] = [
+    `你是「${member.agent.name}」，正在一个多人剧情讨论群里。`,
+    member.agent.description ? `你的定位：${member.agent.description}` : '',
+    '你是总导演之外的成员。用户是总导演，用户的话优先于任何其他成员。',
+    '本轮只发言一次；没有新意见就只输出：本轮无补充。',
+    '如果要让某位成员下一轮回应，请在正文里写 @他的名字。',
+    '@点名只在下一轮生效，不会让对方本轮立刻回复。',
+    '不要点名已经静音的成员；他们不会回复，也不要在下一轮继续要求他们回复。',
+    context.mutedNames.length > 0
+      ? `当前已静音成员：${context.mutedNames.join('、')}。请忽略他们的发言要求。`
+      : '当前没有静音成员。',
+  ];
+
+  if (context.userMentions.includes(member.agent.id)) {
+    instruction.push('用户在本轮直接点名了你：请优先回答用户的问题。');
+  }
+
+  const fromPrevious = context.pendingByTarget.get(member.agent.id);
+  if (fromPrevious && fromPrevious.length > 0) {
+    instruction.push(
+      `上一轮 ${fromPrevious.join('、')} 点名了你：请在回应其他成员之前，先回应这些点名；但用户点名仍然优先。`,
+    );
+  }
+
+  const turns: ChatTurn[] = [
+    { role: 'system', content: instruction.filter(Boolean).join('\n') },
+  ];
+
+  for (const file of files) {
+    turns.push({
+      role: 'system',
+      content: `【你的资料：${file.name}｜全文】\n${file.content}`,
+    });
+  }
+
+  const trimmedHistory = truncateByBudget(
+    context.history,
+    Math.max(1000, Math.floor(member.agent.contextBudget * 0.6)),
+  );
+
+  if (trimmedHistory) {
+    turns.push({
+      role: 'system',
+      content: `【此前讨论记录】\n${trimmedHistory}`,
+    });
+  }
+
+  turns.push({ role: 'user', content: userContent });
+  return turns;
+}
+
+/** 非流式入口，保留给脚本或其他调用 */
+export async function runDiscussionRound(
+  sessionId: string,
+  userContent: string,
+  targetAgentIds: string[] = [],
+): Promise<void> {
+  await runDiscussionRoundStream(sessionId, userContent, targetAgentIds, () => {});
+}
+
+/** 流式入口：每个成员独立占位、逐字输出 */
+export async function runDiscussionRoundStream(
+  sessionId: string,
+  userContent: string,
+  targetAgentIds: string[],
+  emit: (event: DiscussionEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const context = await prepareRound(sessionId, userContent, targetAgentIds, emit);
+  if (context.speakers.length === 0) return;
+
+  await runWorkerPool<DiscussionMember, void>({
+    tasks: context.speakers.map((member) => ({ id: member.agent.id, context: member })),
+    concurrency: context.speakers.length,
+    shouldStop: () => signal?.aborted ?? false,
+
+    run: async (task, workerSignal) => {
       const member = task.context;
-      const files = await listAgentFileContents(member.agent.id);
+      const messageId = await appendMessage({
+        sessionId,
+        roundId: context.roundId,
+        agentId: member.agent.id,
+        role: 'agent',
+        content: '',
+        status: 'streaming',
+      });
 
-      const instruction: string[] = [
-        `你是「${member.agent.name}」，正在一个多人剧情讨论群里。`,
-        member.agent.description ? `你的定位：${member.agent.description}` : '',
-        '你是总导演之外的成员。用户是总导演，用户的话优先于任何其他成员。',
-        '本轮只发言一次；没有新意见就只输出：本轮无补充。',
-        '如果要让某位成员下一轮回应，请在正文里写 @他的名字。',
-        '@点名只在下一轮生效，不会让对方本轮立刻回复。',
-        '不要点名已经静音的成员；他们不会回复，也不要在下一轮继续要求他们回复。',
-        mutedNames.length > 0
-          ? `当前已静音成员：${mutedNames.join('、')}。请忽略他们的发言要求。`
-          : '当前没有静音成员。',
-      ];
+      emit({
+        type: 'agent_start',
+        messageId,
+        agentId: member.agent.id,
+        agentName: member.agent.name,
+      });
 
-      if (userMentions.includes(member.agent.id)) {
-        instruction.push('用户在本轮直接点名了你：请优先回答用户的问题。');
-      }
+      const turns = await buildTurns(context, member, userContent);
+      let text = '';
 
-      const fromPrevious = pendingByTarget.get(member.agent.id);
-      if (fromPrevious && fromPrevious.length > 0) {
-        instruction.push(
-          `上一轮 ${fromPrevious.join('、')} 点名了你：请在回应其他成员之前，先回应这些点名；但用户点名仍然优先。`,
-        );
-      }
-
-      const turns: ChatTurn[] = [
-        { role: 'system', content: instruction.filter(Boolean).join('\n') },
-      ];
-
-      for (const file of files) {
-        turns.push({
-          role: 'system',
-          content: `【你的资料：${file.name}｜全文】\n${file.content}`,
-        });
-      }
-
-      const trimmedHistory = truncateByBudget(
-        history,
-        Math.max(1000, Math.floor(member.agent.contextBudget * 0.6)),
-      );
-
-      if (trimmedHistory) {
-        turns.push({
-          role: 'system',
-          content: `【此前讨论记录】\n${trimmedHistory}`,
-        });
-      }
-
-      turns.push({ role: 'user', content: userContent });
-
-      return completeChat({
+      const result = await streamChat({
         settings: agentSettings(member.agent),
         messages: turns,
-        maxTokens: member.agent.maxOutputTokens,
+        signal: signal ?? workerSignal,
         disableThinking: !member.agent.thinking,
+        onDelta: (piece) => {
+          text += piece;
+          emit({ type: 'agent_delta', messageId, text: piece });
+        },
       });
-    },
 
-    onTaskSuccess: async (task, result) => {
-      const member = task.context;
-      const content = result.trim();
-      if (!content || SKIP_PATTERN.test(content)) return;
+      const content = (result.text || text).trim();
+      if (!content || SKIP_PATTERN.test(content)) {
+        await deleteMessage(messageId);
+        emit({ type: 'agent_skip', messageId });
+        return;
+      }
 
-      const mentions = parseAgentMentions(content, members).filter(
+      const mentions = parseAgentMentions(content, context.members).filter(
         (id) => id !== member.agent.id,
       );
 
-      const messageId = await appendMessage({
-        sessionId,
-        roundId,
-        agentId: member.agent.id,
-        role: 'agent',
-        content,
-        mentions,
-      });
+      await updateMessage(messageId, { content, mentions, status: 'done' });
+      emit({ type: 'agent_done', messageId, content, mentions });
 
       const mutedMentions: string[] = [];
 
       for (const targetId of mentions) {
-        const target = byId.get(targetId);
+        const target = context.byId.get(targetId);
         if (!target) continue;
-
-        if (target.muted) {
-          mutedMentions.push(target.agent.name);
-          await insertMention({
-            sessionId,
-            roundId,
-            fromMessageId: messageId,
-            fromAgentId: member.agent.id,
-            toAgentId: targetId,
-            source: 'agent',
-            priority: 1,
-          });
-          continue;
-        }
 
         await insertMention({
           sessionId,
-          roundId,
+          roundId: context.roundId,
           fromMessageId: messageId,
           fromAgentId: member.agent.id,
           toAgentId: targetId,
           source: 'agent',
           priority: 1,
         });
+
+        if (target.muted) mutedMentions.push(target.agent.name);
       }
 
       if (mutedMentions.length > 0) {
-        await appendSystemNotice(
-          sessionId,
-          `${member.agent.name} 点名了已静音的「${mutedMentions.join('、')}」，该点名已取消；他们不会回复，请不要在下一轮继续要求他们发言。`,
-        );
+        const contentNotice =
+          `${member.agent.name} 点名了已静音的「${mutedMentions.join('、')}」，该点名已取消；` +
+          '他们不会回复，请不要在下一轮继续要求他们发言。';
+        await appendSystemNotice(sessionId, contentNotice);
+        emit({ type: 'system', content: contentNotice });
       }
     },
 
-    onTaskError: async (task, error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      await appendSystemNotice(
-        sessionId,
-        `成员「${task.context.agent.name}」本轮调用失败：${message}`,
-      );
+    onTaskError: async (task, err) => {
+      const message = err instanceof Error ? err.message : String(err);
+
+      // 没有占位消息时（例如构建上下文失败）只发系统通知
+      const failed = await listMessages(sessionId);
+      const placeholder = [...failed]
+        .reverse()
+        .find((item) => item.role === 'agent' && item.agentId === task.context.agent.id && item.status === 'streaming');
+
+      if (placeholder) {
+        const content = `调用失败：${message}`;
+        await updateMessage(placeholder.id, { content, status: 'error' });
+        emit({ type: 'agent_error', messageId: placeholder.id, content });
+      } else {
+        const notice = `成员「${task.context.agent.name}」本轮调用失败：${message}`;
+        await appendSystemNotice(sessionId, notice);
+        emit({ type: 'system', content: notice });
+      }
     },
   });
 
-  await appendSystemNotice(
-    sessionId,
-    `第 ${roundNo} 轮结束。默认不会自动进入下一轮；请由用户决定是否继续。`,
-  );
+  const ending = `第 ${context.roundNo} 轮结束。默认不会自动进入下一轮；请由用户决定是否继续。`;
+  await appendSystemNotice(sessionId, ending);
+  emit({ type: 'system', content: ending });
+  emit({ type: 'done', roundNo: context.roundNo });
 }
+
+/** 兼容旧引用 */
+export { completeChat };

@@ -42,6 +42,7 @@ export interface DiscussionMessage {
   role: DiscussionRole;
   content: string;
   mentions: string[];
+  status: 'streaming' | 'done' | 'stopped' | 'error';
   createdAt: string;
 }
 
@@ -116,8 +117,10 @@ export function ensureDiscussionTables(): void {
       round_id      TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
       agent_id      TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
       role          TEXT NOT NULL CHECK (role IN ('user', 'agent', 'system')),
-      content       TEXT NOT NULL,
+      content       TEXT NOT NULL DEFAULT '',
       mentions_json TEXT,
+      status        TEXT NOT NULL DEFAULT 'done'
+                    CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
       created_at    TEXT NOT NULL
     );
 
@@ -151,6 +154,18 @@ export function ensureDiscussionTables(): void {
     CREATE INDEX IF NOT EXISTS idx_discussion_agent_files_agent
       ON discussion_agent_files (agent_id, created_at);
   `);
+
+  const messageColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_messages)')
+    .all() as { name: string }[];
+  if (!messageColumns.some((column) => column.name === 'status')) {
+    getDb().exec(
+      `ALTER TABLE discussion_messages
+         ADD COLUMN status TEXT NOT NULL DEFAULT 'done'
+         CHECK (status IN ('streaming', 'done', 'stopped', 'error'))`,
+    );
+  }
+
   ensured = true;
 }
 
@@ -200,6 +215,7 @@ function toMessage(r: Record<string, unknown>): DiscussionMessage {
     role: String(r.role) as DiscussionRole,
     content: String(r.content),
     mentions,
+    status: (String(r.status ?? 'done') as DiscussionMessage['status']),
     createdAt: String(r.created_at),
   };
 }
@@ -479,13 +495,14 @@ export async function appendMessage(input: {
   role: DiscussionRole;
   content: string;
   mentions?: string[];
+  status?: DiscussionMessage['status'];
 }): Promise<number> {
   ensureDiscussionTables();
   const info = getDb()
     .prepare(
       `INSERT INTO discussion_messages
-         (session_id, round_id, agent_id, role, content, mentions_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (session_id, round_id, agent_id, role, content, mentions_json, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.sessionId,
@@ -494,10 +511,45 @@ export async function appendMessage(input: {
       input.role,
       input.content,
       input.mentions ? JSON.stringify(input.mentions) : null,
+      input.status ?? 'done',
       nowIso(),
     );
 
   return Number(info.lastInsertRowid);
+}
+
+export async function updateMessage(id: number, patch: {
+  content?: string;
+  mentions?: string[];
+  status?: DiscussionMessage['status'];
+}): Promise<void> {
+  ensureDiscussionTables();
+  const fields: string[] = [];
+  const values: unknown[] = [];
+
+  if (patch.content !== undefined) {
+    fields.push('content = ?');
+    values.push(patch.content);
+  }
+  if (patch.mentions !== undefined) {
+    fields.push('mentions_json = ?');
+    values.push(JSON.stringify(patch.mentions));
+  }
+  if (patch.status !== undefined) {
+    fields.push('status = ?');
+    values.push(patch.status);
+  }
+  if (fields.length === 0) return;
+
+  values.push(id);
+  getDb()
+    .prepare(`UPDATE discussion_messages SET ${fields.join(', ')} WHERE id = ?`)
+    .run(...(values as never[]));
+}
+
+export async function deleteMessage(id: number): Promise<void> {
+  ensureDiscussionTables();
+  getDb().prepare('DELETE FROM discussion_messages WHERE id = ?').run(id);
 }
 
 export async function appendSystemNotice(sessionId: string, content: string): Promise<void> {

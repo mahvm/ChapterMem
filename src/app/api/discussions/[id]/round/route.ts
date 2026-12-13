@@ -1,4 +1,4 @@
-import { runDiscussionRound } from '@/server/discussion-engine';
+import { runDiscussionRoundStream } from '@/server/discussion-engine';
 
 export async function POST(
   request: Request,
@@ -20,11 +20,45 @@ export async function POST(
     ? body.targetAgentIds.map(String).filter(Boolean)
     : [];
 
-  try {
-    await runDiscussionRound(id, content, targetAgentIds);
-    return Response.json({ ok: true });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return Response.json({ error: message }, { status: 400 });
-  }
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (payload: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // 客户端已断开
+        }
+      };
+
+      try {
+        await runDiscussionRoundStream(
+          id,
+          content,
+          targetAgentIds,
+          send,
+          request.signal,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        send({ type: 'system', content: `本轮执行失败：${message}` });
+        send({ type: 'done', roundNo: -1 });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // 已关闭
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    },
+  });
 }
