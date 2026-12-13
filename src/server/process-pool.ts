@@ -32,6 +32,8 @@ interface RunningJob {
   ordinal: number;
   payload: DiscussionWorkerJob;
   cursor: number;
+  startedAt: number;
+  emitted: string[];
 }
 
 export interface PoolJob {
@@ -162,6 +164,7 @@ class DiscussionProcessPool {
     slot.current = job;
     slot.handlers = handlers;
     slot.waiter = null;
+    job.startedAt = Date.now();
     this.send(slot, { type: 'run', job: job.payload });
   }
 
@@ -216,6 +219,8 @@ class DiscussionProcessPool {
       ordinal: job.ordinal,
       payload: { ...job.payload, jobId: job.id },
       cursor: 0,
+      startedAt: 0,
+      emitted: [],
     }));
 
     const assignQueued = () => {
@@ -230,8 +235,6 @@ class DiscussionProcessPool {
 
     assignQueued();
 
-    const startedAt = Date.now();
-
     while (queue.length > 0 || this.slots.some((slot) => slot.current)) {
       if (signal?.aborted) {
         for (const slot of this.slots) {
@@ -241,6 +244,10 @@ class DiscussionProcessPool {
           this.release(slot);
           await handlers.onError(job.id, '已停止');
         }
+        for (const pending of queue) {
+          await handlers.onError(pending.id, '已停止');
+        }
+        queue.length = 0;
         break;
       }
 
@@ -249,56 +256,84 @@ class DiscussionProcessPool {
         .filter((item): item is { slot: Slot; job: RunningJob } => item.job !== null)
         .sort((a, b) => a.job.ordinal - b.job.ordinal);
 
+      let progressed = false;
+
       for (const { slot, job } of active) {
         if (slot.current?.id !== job.id) continue;
 
-        if (Date.now() - startedAt > jobTimeoutMs()) {
-          slot.child?.kill('SIGKILL');
-          this.release(slot);
-          await handlers.onError(job.id, '模型子进程超时');
-          assignQueued();
-          continue;
-        }
+        let startedOutput = false;
 
-        let result: PollResult;
-        try {
-          result = await this.poll(slot, job);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          slot.child?.kill('SIGKILL');
-          this.release(slot);
-          await handlers.onError(job.id, message);
-          assignQueued();
-          continue;
-        }
+        // 一旦某个 worker 有输出，就连续问它，直到完成，再问下一个序号
+        while (slot.current?.id === job.id) {
+          if (signal?.aborted) break;
 
-        if (result.jobId !== job.id) continue;
+          if (Date.now() - job.startedAt > jobTimeoutMs()) {
+            slot.child?.kill('SIGKILL');
+            slot.child = null;
+            this.release(slot);
+            await handlers.onError(job.id, '模型子进程超时');
+            progressed = true;
+            assignQueued();
+            break;
+          }
 
-        for (const chunk of result.chunks) {
-          await handlers.onDelta(job.id, chunk);
-        }
-        job.cursor = result.cursor;
+          let result: PollResult;
+          try {
+            result = await this.poll(slot, job);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            slot.child?.kill('SIGKILL');
+            slot.child = null;
+            this.release(slot);
+            await handlers.onError(job.id, message);
+            progressed = true;
+            assignQueued();
+            break;
+          }
 
-        if (result.status === 'done') {
-          const text = result.text || result.chunks.join('');
-          await handlers.onDone(job.id, text);
-          this.release(slot);
-          assignQueued();
-          continue;
-        }
+          if (result.jobId !== job.id) break;
 
-        if (result.status === 'error') {
-          await handlers.onError(job.id, result.error || '模型调用失败');
-          this.release(slot);
-          assignQueued();
+          if (result.chunks.length > 0) {
+            for (const chunk of result.chunks) {
+              await handlers.onDelta(job.id, chunk);
+              job.emitted.push(chunk);
+            }
+            job.cursor = result.cursor;
+            startedOutput = true;
+            progressed = true;
+          }
+
+          if (result.status === 'done') {
+            const text = result.text || job.emitted.join('');
+            await handlers.onDone(job.id, text);
+            this.release(slot);
+            assignQueued();
+            break;
+          }
+
+          if (result.status === 'error') {
+            await handlers.onError(job.id, result.error || '模型调用失败');
+            this.release(slot);
+            assignQueued();
+            break;
+          }
+
+          if (result.chunks.length === 0) {
+            if (startedOutput) {
+              // 已开始输出则继续等它完成，不切换 worker
+              await sleep(pollIntervalMs());
+              continue;
+            }
+            // 还没开始输出：按序号询问下一个 worker
+            break;
+          }
         }
       }
 
-      if (queue.length > 0 || this.slots.some((slot) => slot.current)) {
+      if (!progressed) {
         await sleep(pollIntervalMs());
       }
     }
-
   }
 }
 
