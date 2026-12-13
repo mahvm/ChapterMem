@@ -1,5 +1,5 @@
-import { completeChat, streamChat, type ChatTurn } from './ai/client.ts';
-import { estimateTokens } from './ai/context.ts';
+import { discussionProcessPool } from './process-pool.ts';
+import type { DiscussionWorkerJob } from './discussion-worker.ts';
 import {
   appendMessage,
   appendSystemNotice,
@@ -60,11 +60,6 @@ function formatHistory(messages: DiscussionMessage[], members: DiscussionMember[
     })
     .filter((line) => line.trim())
     .join('\n');
-}
-
-function truncateByBudget(text: string, budgetTokens: number): string {
-  if (estimateTokens(text) <= budgetTokens) return text;
-  return text.slice(-Math.max(1000, budgetTokens));
 }
 
 interface RoundContext {
@@ -193,11 +188,11 @@ async function prepareRound(
   };
 }
 
-async function buildTurns(
+async function buildWorkerJob(
   context: RoundContext,
   member: DiscussionMember,
   userContent: string,
-): Promise<ChatTurn[]> {
+): Promise<Omit<DiscussionWorkerJob, 'jobId'>> {
   const files = await listAgentFileContents(member.agent.id);
 
   const instruction: string[] = [
@@ -224,31 +219,19 @@ async function buildTurns(
     );
   }
 
-  const turns: ChatTurn[] = [
-    { role: 'system', content: instruction.filter(Boolean).join('\n') },
-  ];
-
-  for (const file of files) {
-    turns.push({
-      role: 'system',
-      content: `【你的资料：${file.name}｜全文】\n${file.content}`,
-    });
-  }
-
-  const trimmedHistory = truncateByBudget(
-    context.history,
-    Math.max(1000, Math.floor(member.agent.contextBudget * 0.6)),
-  );
-
-  if (trimmedHistory) {
-    turns.push({
-      role: 'system',
-      content: `【此前讨论记录】\n${trimmedHistory}`,
-    });
-  }
-
-  turns.push({ role: 'user', content: userContent });
-  return turns;
+  return {
+    settings: agentSettings(member.agent),
+    agent: {
+      id: member.agent.id,
+      name: member.agent.name,
+      description: member.agent.description,
+    },
+    instruction,
+    files,
+    history: context.history,
+    question: userContent,
+    disableThinking: !member.agent.thinking,
+  };
 }
 
 /** 非流式入口，保留给脚本或其他调用 */
@@ -279,7 +262,7 @@ export async function runDiscussionRoundStream(
     concurrency: context.speakers.length,
     shouldStop: () => signal?.aborted ?? false,
 
-    run: async (task, workerSignal) => {
+    run: async (task) => {
       const member = task.context;
       const messageId = await appendMessage({
         sessionId,
@@ -298,21 +281,16 @@ export async function runDiscussionRoundStream(
         agentName: member.agent.name,
       });
 
-      const turns = await buildTurns(context, member, userContent);
-      let text = '';
+      const job = await buildWorkerJob(context, member, userContent);
 
-      const result = await streamChat({
-        settings: agentSettings(member.agent),
-        messages: turns,
-        signal: signal ?? workerSignal,
-        disableThinking: !member.agent.thinking,
+      const generated = await discussionProcessPool.run(job, {
+        signal,
         onDelta: (piece) => {
-          text += piece;
           emit({ type: 'agent_delta', messageId, text: piece });
         },
       });
 
-      const content = (result.text || text).trim();
+      const content = generated.trim();
       if (!content || SKIP_PATTERN.test(content)) {
         await deleteMessage(messageId);
         emit({ type: 'agent_skip', messageId });
@@ -386,6 +364,3 @@ export async function runDiscussionRoundStream(
   emit({ type: 'system', content: ending });
   emit({ type: 'done', roundNo: context.roundNo });
 }
-
-/** 兼容旧引用 */
-export { completeChat };
