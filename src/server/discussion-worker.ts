@@ -19,29 +19,25 @@ export interface DiscussionWorkerJob {
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
 interface SlotState {
-  jobId: string | null;
+  jobId: string;
   status: WorkerState;
-  /** 尚未被主进程取走的增量片段 */
   buffer: string[];
   resultText: string;
   error: string | null;
+  leased: boolean;
+  released: boolean;
 }
 
 type WorkerIncoming =
   | { type: 'run'; job: DiscussionWorkerJob }
   | { type: 'poll'; jobId: string; cursor: number }
+  | { type: 'grant'; jobId: string; cursor: number }
   | { type: 'abort'; jobId: string };
 
 type WorkerOutgoing =
-  | {
-      type: 'poll_result';
-      jobId: string;
-      cursor: number;
-      chunks: string[];
-      status: WorkerState;
-      text: string;
-      error: string | null;
-    }
+  | { type: 'poll_result'; jobId: string; cursor: number; chunks: string[]; status: WorkerState; text: string; error: string | null }
+  | { type: 'leased_delta'; jobId: string; text: string }
+  | { type: 'leased_end'; jobId: string; status: 'done' | 'error'; text: string; error: string | null }
   | { type: 'run_ack'; jobId: string };
 
 const slots = new Map<string, SlotState>();
@@ -54,12 +50,10 @@ function send(message: WorkerOutgoing): void {
 function estimateTokens(text: string): number {
   let cjk = 0;
   let other = 0;
-
   for (const ch of text) {
     if (/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]/.test(ch)) cjk += 1;
     else other += 1;
   }
-
   return cjk + Math.ceil(other / 4);
 }
 
@@ -84,13 +78,26 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
     job.history,
     Math.max(1000, Math.floor(job.settings.contextBudget * 0.6)),
   );
-
-  if (history) {
-    turns.push({ role: 'system', content: `【此前讨论记录】\n${history}` });
-  }
+  if (history) turns.push({ role: 'system', content: `【此前讨论记录】\n${history}` });
 
   turns.push({ role: 'user', content: job.question });
   return turns;
+}
+
+function maybeRelease(slot: SlotState): void {
+  if (!slot.leased || slot.released) return;
+  if (slot.status === 'running') return;
+
+  slot.released = true;
+  send({
+    type: 'leased_end',
+    jobId: slot.jobId!,
+    status: slot.status === 'error' ? 'error' : 'done',
+    text: slot.resultText,
+    error: slot.error,
+  });
+
+  slots.delete(slot.jobId!);
 }
 
 async function run(job: DiscussionWorkerJob): Promise<void> {
@@ -100,6 +107,8 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
     buffer: [],
     resultText: '',
     error: null,
+    leased: false,
+    released: false,
   };
   slots.set(job.jobId, slot);
 
@@ -114,18 +123,23 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
       disableThinking: job.disableThinking,
       onDelta: (piece) => {
         if (slot.status !== 'running') return;
-        slot.buffer.push(piece);
+        if (slot.leased) {
+          send({ type: 'leased_delta', jobId: job.jobId, text: piece });
+        } else {
+          slot.buffer.push(piece);
+        }
       },
     });
 
     if (slot.status !== 'running') return;
-
     slot.resultText = result.text || slot.buffer.join('');
     slot.status = 'done';
+    maybeRelease(slot);
   } catch (err) {
     if (slot.status === 'done' || slot.status === 'error') return;
     slot.error = err instanceof Error ? err.message : String(err);
     slot.status = 'error';
+    maybeRelease(slot);
   } finally {
     controllers.delete(job.jobId);
   }
@@ -146,22 +160,38 @@ function handlePoll(jobId: string, cursor: number): void {
     return;
   }
 
-  const chunks = slot.buffer.slice(cursor);
-  const nextCursor = cursor + chunks.length;
-
   send({
     type: 'poll_result',
     jobId,
-    cursor: nextCursor,
-    chunks,
+    cursor,
+    chunks: slot.buffer.slice(cursor),
     status: slot.status,
     text: slot.resultText,
     error: slot.error,
   });
+}
 
-  if ((slot.status === 'done' || slot.status === 'error') && nextCursor >= slot.buffer.length) {
-    slots.delete(jobId);
+function handleGrant(jobId: string, cursor: number): void {
+  const slot = slots.get(jobId);
+  if (!slot) {
+    send({
+      type: 'leased_end',
+      jobId,
+      status: 'error',
+      text: '',
+      error: '任务不存在',
+    });
+    return;
   }
+
+  slot.leased = true;
+
+  for (const chunk of slot.buffer.slice(cursor)) {
+    send({ type: 'leased_delta', jobId, text: chunk });
+  }
+  slot.buffer = [];
+
+  maybeRelease(slot);
 }
 
 function handleAbort(jobId: string): void {
@@ -172,6 +202,7 @@ function handleAbort(jobId: string): void {
   if (slot && slot.status === 'running') {
     slot.error = '已中止';
     slot.status = 'error';
+    maybeRelease(slot);
   }
 }
 
@@ -192,6 +223,11 @@ process.on('message', (message: unknown) => {
 
   if (input.type === 'poll' && input.jobId) {
     handlePoll(input.jobId, Number(input.cursor) || 0);
+    return;
+  }
+
+  if (input.type === 'grant' && input.jobId) {
+    handleGrant(input.jobId, Number(input.cursor) || 0);
     return;
   }
 

@@ -14,6 +14,14 @@ interface PollResult {
   error: string | null;
 }
 
+interface LeaseEnd {
+  type: 'leased_end';
+  jobId: string;
+  status: 'done' | 'error';
+  text: string;
+  error: string | null;
+}
+
 interface Slot {
   index: number;
   child: ChildProcess | null;
@@ -24,6 +32,15 @@ interface Slot {
     resolve: (result: PollResult) => void;
     reject: (error: Error) => void;
     timer: NodeJS.Timeout;
+  } | null;
+  leaseWaiter: {
+    jobId: string;
+    resolve: (result: LeaseEnd) => void;
+    reject: (error: Error) => void;
+    timer: NodeJS.Timeout;
+    onDelta: (text: string) => void;
+    onAbort: (() => void) | null;
+    signal: AbortSignal | undefined;
   } | null;
 }
 
@@ -91,6 +108,7 @@ class DiscussionProcessPool {
       current: null,
       handlers: null,
       waiter: null,
+      leaseWaiter: null,
     }));
   }
 
@@ -102,15 +120,38 @@ class DiscussionProcessPool {
     });
 
     child.on('message', (message: unknown) => {
-      const poll = message as PollResult;
-      if (poll?.type !== 'poll_result') return;
+      const poll = message as PollResult | (LeaseEnd & { type: 'leased_end' }) | {
+        type: 'leased_delta';
+        jobId: string;
+        text: string;
+      };
 
-      const waiter = slot.waiter;
-      if (!waiter || waiter.jobId !== poll.jobId) return;
+      if (poll?.type === 'poll_result') {
+        const waiter = slot.waiter;
+        if (!waiter || waiter.jobId !== poll.jobId) return;
+        clearTimeout(waiter.timer);
+        slot.waiter = null;
+        waiter.resolve(poll);
+        return;
+      }
 
-      clearTimeout(waiter.timer);
-      slot.waiter = null;
-      waiter.resolve(poll);
+      if (poll?.type === 'leased_delta') {
+        const lease = slot.leaseWaiter;
+        if (!lease || lease.jobId !== poll.jobId) return;
+        lease.onDelta(poll.text);
+        return;
+      }
+
+      if (poll?.type === 'leased_end') {
+        const lease = slot.leaseWaiter;
+        if (!lease || lease.jobId !== poll.jobId) return;
+        clearTimeout(lease.timer);
+        if (lease.onAbort && lease.signal) {
+          lease.signal.removeEventListener('abort', lease.onAbort);
+        }
+        slot.leaseWaiter = null;
+        lease.resolve(poll);
+      }
     });
 
     child.on('error', (error) => {
@@ -137,10 +178,21 @@ class DiscussionProcessPool {
 
   private rejectWaiter(slot: Slot, error: Error): void {
     const waiter = slot.waiter;
-    if (!waiter) return;
-    clearTimeout(waiter.timer);
-    slot.waiter = null;
-    waiter.reject(error);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      slot.waiter = null;
+      waiter.reject(error);
+    }
+
+    const lease = slot.leaseWaiter;
+    if (lease) {
+      clearTimeout(lease.timer);
+      if (lease.onAbort && lease.signal) {
+        lease.signal.removeEventListener('abort', lease.onAbort);
+      }
+      slot.leaseWaiter = null;
+      lease.reject(error);
+    }
   }
 
   private failCurrent(slot: Slot, message: string): void {
@@ -186,6 +238,59 @@ class DiscussionProcessPool {
     });
   }
 
+  private grantLease(
+    slot: Slot,
+    job: RunningJob,
+    onDelta: (text: string) => void,
+    signal?: AbortSignal,
+  ): Promise<LeaseEnd> {
+    if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) {
+      return Promise.reject(new Error('worker 不可用'));
+    }
+
+    const remaining = Math.max(
+      1000,
+      jobTimeoutMs() - (Date.now() - job.startedAt),
+    );
+
+    return new Promise<LeaseEnd>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (slot.leaseWaiter?.jobId === job.id) {
+          slot.leaseWaiter = null;
+        }
+        reject(new Error('worker 授权输出超时'));
+      }, remaining);
+
+      const onAbort = () => {
+        if (slot.leaseWaiter?.jobId === job.id) {
+          slot.leaseWaiter = null;
+        }
+        clearTimeout(timer);
+        reject(new Error('已中止'));
+      };
+
+      slot.leaseWaiter = {
+        jobId: job.id,
+        resolve,
+        reject,
+        timer,
+        onDelta,
+        onAbort,
+        signal,
+      };
+
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.send(slot, { type: 'grant', jobId: job.id, cursor: job.cursor });
+    });
+  }
+
   private abort(slot: Slot, job: RunningJob): void {
     if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) return;
     try {
@@ -198,6 +303,7 @@ class DiscussionProcessPool {
   private release(slot: Slot): void {
     slot.current = null;
     slot.waiter = null;
+    slot.leaseWaiter = null;
     if (slot.child) {
       slot.child.unref();
       slot.child.channel?.unref();
@@ -261,25 +367,49 @@ class DiscussionProcessPool {
       for (const { slot, job } of active) {
         if (slot.current?.id !== job.id) continue;
 
-        let startedOutput = false;
+        if (Date.now() - job.startedAt > jobTimeoutMs()) {
+          slot.child?.kill('SIGKILL');
+          slot.child = null;
+          this.release(slot);
+          await handlers.onError(job.id, '模型子进程超时');
+          progressed = true;
+          assignQueued();
+          continue;
+        }
 
-        // 一旦某个 worker 有输出，就连续问它，直到完成，再问下一个序号
-        while (slot.current?.id === job.id) {
-          if (signal?.aborted) break;
+        let result: PollResult;
+        try {
+          result = await this.poll(slot, job);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          slot.child?.kill('SIGKILL');
+          slot.child = null;
+          this.release(slot);
+          await handlers.onError(job.id, message);
+          progressed = true;
+          assignQueued();
+          continue;
+        }
 
-          if (Date.now() - job.startedAt > jobTimeoutMs()) {
-            slot.child?.kill('SIGKILL');
-            slot.child = null;
-            this.release(slot);
-            await handlers.onError(job.id, '模型子进程超时');
-            progressed = true;
-            assignQueued();
-            break;
-          }
+        if (result.jobId !== job.id) continue;
 
-          let result: PollResult;
+        // 没有内容：按序号继续问下一个 worker
+        if (result.chunks.length === 0 && result.status === 'running') continue;
+
+        // 有内容：把 IPC 临时授权给这个 worker，让它像单问答窗口一样输出完
+        if (result.chunks.length > 0 || result.status === 'done' || result.status === 'error') {
+          let ended: LeaseEnd;
           try {
-            result = await this.poll(slot, job);
+            ended = await this.grantLease(
+              slot,
+              job,
+              async (text) => {
+                await handlers.onDelta(job.id, text);
+                job.emitted.push(text);
+                job.cursor += 1;
+              },
+              signal,
+            );
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             slot.child?.kill('SIGKILL');
@@ -291,42 +421,17 @@ class DiscussionProcessPool {
             break;
           }
 
-          if (result.jobId !== job.id) break;
-
-          if (result.chunks.length > 0) {
-            for (const chunk of result.chunks) {
-              await handlers.onDelta(job.id, chunk);
-              job.emitted.push(chunk);
-            }
-            job.cursor = result.cursor;
-            startedOutput = true;
-            progressed = true;
-          }
-
-          if (result.status === 'done') {
-            const text = result.text || job.emitted.join('');
+          if (ended.status === 'done') {
+            const text = ended.text || job.emitted.join('');
             await handlers.onDone(job.id, text);
-            this.release(slot);
-            assignQueued();
-            break;
+          } else {
+            await handlers.onError(job.id, ended.error || '模型调用失败');
           }
 
-          if (result.status === 'error') {
-            await handlers.onError(job.id, result.error || '模型调用失败');
-            this.release(slot);
-            assignQueued();
-            break;
-          }
-
-          if (result.chunks.length === 0) {
-            if (startedOutput) {
-              // 已开始输出则继续等它完成，不切换 worker
-              await sleep(pollIntervalMs());
-              continue;
-            }
-            // 还没开始输出：按序号询问下一个 worker
-            break;
-          }
+          this.release(slot);
+          assignQueued();
+          progressed = true;
+          break;
         }
       }
 
