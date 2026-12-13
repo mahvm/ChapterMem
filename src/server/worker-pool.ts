@@ -52,18 +52,24 @@ export async function runWorkerPool<T, R>(
       const task = queue.shift();
       if (!task) return;
 
-      await options.onTaskStart?.(task);
-
       try {
+        await options.onTaskStart?.(task);
+
         const result = await options.run(task, controller.signal);
+        await options.onTaskSuccess?.(task, result);
+
         completed += 1;
         results.push({ id: task.id, result });
-        await options.onTaskSuccess?.(task, result);
       } catch (error) {
         failed += 1;
         const message = error instanceof Error ? error.message : String(error);
         results.push({ id: task.id, error: message });
-        await options.onTaskError?.(task, error);
+
+        try {
+          await options.onTaskError?.(task, error);
+        } catch {
+          // 错误处理失败不能拖垮整个任务池
+        }
       }
     }
   };

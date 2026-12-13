@@ -34,12 +34,14 @@ export function DiscussionPanel({
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
   const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
+  const localIdRef = useRef(-1);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
 
   useEffect(() => {
-    if (!busy) setLocalMessages(messages);
-  }, [messages, busy]);
+    setLocalMessages(messages);
+  }, [messages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
@@ -59,18 +61,24 @@ export function DiscussionPanel({
     setLocalMessages((list) => [...list, message]);
   }
 
+  function nextLocalId(): number {
+    localIdRef.current -= 1;
+    return localIdRef.current;
+  }
+
   const stop = () => abortRef.current?.abort();
 
   async function sendRound() {
     const text = content.trim();
-    if (!text || busy) return;
+    if (!text || sendingRef.current) return;
+    sendingRef.current = true;
 
     setBusy(true);
     setError('');
     setContent('');
 
     addLocalMessage({
-      id: -Date.now(),
+      id: nextLocalId(),
       sessionId,
       roundId: null,
       agentId: null,
@@ -127,7 +135,7 @@ export function DiscussionPanel({
 
           if (type === 'system' && typeof event.content === 'string') {
             addLocalMessage({
-              id: -Date.now() - Math.random(),
+              id: nextLocalId(),
               sessionId,
               roundId: null,
               agentId: null,
@@ -185,9 +193,13 @@ export function DiscussionPanel({
           }
 
           if (type === 'agent_error') {
+            const status =
+              event.status === 'stopped' || event.status === 'error'
+                ? event.status
+                : 'error';
             patchMessage(Number(event.messageId), {
               content: String(event.content ?? '调用失败'),
-              status: 'error',
+              status,
             });
           }
         }
@@ -197,9 +209,25 @@ export function DiscussionPanel({
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      sendingRef.current = false;
       setBusy(false);
       abortRef.current = null;
-      router.refresh();
+
+      if (controller.signal.aborted) {
+        setLocalMessages((list) =>
+          list.map((item) =>
+            item.status === 'streaming'
+              ? {
+                  ...item,
+                  content: item.content || '已停止',
+                  status: 'stopped',
+                }
+              : item,
+          ),
+        );
+      } else {
+        router.refresh();
+      }
     }
   }
 

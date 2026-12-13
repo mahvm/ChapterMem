@@ -686,12 +686,20 @@ export function parseAgentMentions(
   text: string,
   agents: ({ id: string; name: string } | { agent: { id: string; name: string } })[],
 ): string[] {
-  const found: string[] = [];
+  const found = new Set<string>();
+  const sorted = [...agents].sort((a, b) => {
+    const aName = 'agent' in a ? a.agent.name : a.name;
+    const bName = 'agent' in b ? b.agent.name : b.name;
+    return bName.length - aName.length;
+  });
 
-  for (const item of agents) {
+  for (const item of sorted) {
     const agent = 'agent' in item ? item.agent : item;
-    if (text.includes(`@${agent.name}`)) found.push(agent.id);
+    const escaped = agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`@${escaped}(?![\\p{L}\\p{N}_])`, 'u');
+
+    if (pattern.test(text)) found.add(agent.id);
   }
 
-  return found;
+  return [...found];
 }

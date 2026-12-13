@@ -39,7 +39,12 @@ export type DiscussionEvent =
       mentions: string[];
     }
   | { type: 'agent_skip'; messageId: number }
-  | { type: 'agent_error'; messageId: number; content: string }
+  | {
+      type: 'agent_error';
+      messageId: number;
+      content: string;
+      status?: 'stopped' | 'error';
+    }
   | { type: 'done'; roundNo: number };
 
 function memberNameMap(members: DiscussionMember[]): Map<string, DiscussionMember> {
@@ -266,6 +271,9 @@ export async function runDiscussionRoundStream(
   const context = await prepareRound(sessionId, userContent, targetAgentIds, emit);
   if (context.speakers.length === 0) return;
 
+  // 每个任务独占自己的消息编号，错误回调不再靠"扫描最近一条"猜归属
+  const messageIds = new Map<string, number>();
+
   await runWorkerPool<DiscussionMember, void>({
     tasks: context.speakers.map((member) => ({ id: member.agent.id, context: member })),
     concurrency: context.speakers.length,
@@ -281,6 +289,7 @@ export async function runDiscussionRoundStream(
         content: '',
         status: 'streaming',
       });
+      messageIds.set(task.id, messageId);
 
       emit({
         type: 'agent_start',
@@ -347,19 +356,25 @@ export async function runDiscussionRoundStream(
 
     onTaskError: async (task, err) => {
       const message = err instanceof Error ? err.message : String(err);
+      const aborted = signal?.aborted ?? false;
+      const messageId = messageIds.get(task.id);
 
-      // 没有占位消息时（例如构建上下文失败）只发系统通知
-      const failed = await listMessages(sessionId);
-      const placeholder = [...failed]
-        .reverse()
-        .find((item) => item.role === 'agent' && item.agentId === task.context.agent.id && item.status === 'streaming');
-
-      if (placeholder) {
-        const content = `调用失败：${message}`;
-        await updateMessage(placeholder.id, { content, status: 'error' });
-        emit({ type: 'agent_error', messageId: placeholder.id, content });
+      if (messageId !== undefined) {
+        const content = aborted ? '已停止' : `调用失败：${message}`;
+        await updateMessage(messageId, {
+          content,
+          status: aborted ? 'stopped' : 'error',
+        });
+        emit({
+          type: 'agent_error',
+          messageId,
+          content,
+          status: aborted ? 'stopped' : 'error',
+        });
       } else {
-        const notice = `成员「${task.context.agent.name}」本轮调用失败：${message}`;
+        const notice = aborted
+          ? `成员「${task.context.agent.name}」本轮已停止。`
+          : `成员「${task.context.agent.name}」本轮调用失败：${message}`;
         await appendSystemNotice(sessionId, notice);
         emit({ type: 'system', content: notice });
       }
