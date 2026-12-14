@@ -3,6 +3,7 @@ import type { DiscussionWorkerJob } from './discussion-worker.ts';
 import {
   appendMessage,
   appendSystemNotice,
+  appendToolCall,
   agentSettings,
   createRound,
   deleteMessage,
@@ -39,6 +40,18 @@ export type DiscussionEvent =
       mentions: string[];
     }
   | { type: 'agent_skip'; messageId: number }
+  | {
+      type: 'tool_call';
+      id: number;
+      roundNo: number;
+      agentId: string | null;
+      agentName: string;
+      toolName: string;
+      summary: string;
+      result: string;
+      ok: boolean;
+      durationMs: number;
+    }
   | {
       type: 'agent_error';
       messageId: number;
@@ -464,14 +477,31 @@ async function runDiscussionRoundStreamLocked(
         const name = member?.agent.name ?? '某成员';
 
         for (const event of events) {
-          const status = event.ok ? '成功' : '失败';
-          const content =
-            `【工具】成员「${name}」调用 ${event.name}` +
-            `${event.summary ? `（${event.summary}）` : ''}：${status}` +
-            `｜${event.durationMs}ms｜${event.result}`;
+          const record = await appendToolCall({
+            sessionId,
+            roundId: context.roundId,
+            roundNo: context.roundNo,
+            agentId: member?.agent.id ?? null,
+            agentName: name,
+            toolName: event.name,
+            summary: event.summary,
+            result: event.result,
+            ok: event.ok,
+            durationMs: event.durationMs,
+          });
 
-          await appendSystemNotice(sessionId, content);
-          emit({ type: 'system', content });
+          emit({
+            type: 'tool_call',
+            id: record.id,
+            roundNo: record.roundNo,
+            agentId: record.agentId,
+            agentName: record.agentName,
+            toolName: record.toolName,
+            summary: record.summary,
+            result: record.result,
+            ok: record.ok,
+            durationMs: record.durationMs,
+          });
         }
       },
       onDone: finalizeDone,

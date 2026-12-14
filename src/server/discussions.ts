@@ -55,6 +55,21 @@ export interface DiscussionAgentFile {
   createdAt: string;
 }
 
+export interface DiscussionToolCall {
+  id: number;
+  sessionId: string;
+  roundId: string | null;
+  roundNo: number;
+  agentId: string | null;
+  agentName: string;
+  toolName: string;
+  summary: string;
+  result: string;
+  ok: boolean;
+  durationMs: number;
+  createdAt: string;
+}
+
 export interface DiscussionMention {
   id: number;
   sessionId: string;
@@ -147,12 +162,29 @@ export function ensureDiscussionTables(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS discussion_tool_calls (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id  TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      round_id    TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
+      round_no    INTEGER NOT NULL,
+      agent_id    TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
+      agent_name  TEXT NOT NULL,
+      tool_name   TEXT NOT NULL,
+      summary     TEXT NOT NULL DEFAULT '',
+      result      TEXT NOT NULL DEFAULT '',
+      ok          INTEGER NOT NULL DEFAULT 1,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at  TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_discussion_messages_session
       ON discussion_messages (session_id, id);
     CREATE INDEX IF NOT EXISTS idx_discussion_mentions_pending
       ON discussion_mentions (session_id, status, id);
     CREATE INDEX IF NOT EXISTS idx_discussion_agent_files_agent
       ON discussion_agent_files (agent_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_discussion_tool_calls_session
+      ON discussion_tool_calls (session_id, round_no, id);
   `);
 
   const messageColumns = getDb()
@@ -489,6 +521,86 @@ export async function listMessages(sessionId: string): Promise<DiscussionMessage
     )
     .all(sessionId) as Record<string, unknown>[];
   return rows.map(toMessage);
+}
+
+function toToolCall(r: Record<string, unknown>): DiscussionToolCall {
+  return {
+    id: Number(r.id),
+    sessionId: String(r.session_id),
+    roundId: r.round_id === null || r.round_id === undefined ? null : String(r.round_id),
+    roundNo: Number(r.round_no ?? 0),
+    agentId: r.agent_id === null || r.agent_id === undefined ? null : String(r.agent_id),
+    agentName: String(r.agent_name ?? '未知成员'),
+    toolName: String(r.tool_name),
+    summary: String(r.summary ?? ''),
+    result: String(r.result ?? ''),
+    ok: Number(r.ok ?? 1) === 1,
+    durationMs: Number(r.duration_ms ?? 0),
+    createdAt: String(r.created_at),
+  };
+}
+
+export async function listToolCalls(sessionId: string): Promise<DiscussionToolCall[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM discussion_tool_calls
+        WHERE session_id = ?
+        ORDER BY round_no ASC, id ASC`,
+    )
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map(toToolCall);
+}
+
+export async function appendToolCall(input: {
+  sessionId: string;
+  roundId: string;
+  roundNo: number;
+  agentId: string | null;
+  agentName: string;
+  toolName: string;
+  summary: string;
+  result: string;
+  ok: boolean;
+  durationMs: number;
+}): Promise<DiscussionToolCall> {
+  ensureDiscussionTables();
+  const now = nowIso();
+  const info = getDb()
+    .prepare(
+      `INSERT INTO discussion_tool_calls
+         (session_id, round_id, round_no, agent_id, agent_name,
+          tool_name, summary, result, ok, duration_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.sessionId,
+      input.roundId,
+      input.roundNo,
+      input.agentId,
+      input.agentName,
+      input.toolName,
+      input.summary,
+      input.result,
+      input.ok ? 1 : 0,
+      input.durationMs,
+      now,
+    );
+
+  return {
+    id: Number(info.lastInsertRowid),
+    sessionId: input.sessionId,
+    roundId: input.roundId,
+    roundNo: input.roundNo,
+    agentId: input.agentId,
+    agentName: input.agentName,
+    toolName: input.toolName,
+    summary: input.summary,
+    result: input.result,
+    ok: input.ok,
+    durationMs: input.durationMs,
+    createdAt: now,
+  };
 }
 
 export async function createRound(input: {

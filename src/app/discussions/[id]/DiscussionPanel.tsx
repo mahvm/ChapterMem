@@ -12,6 +12,7 @@ import type {
   DiscussionAgentFile,
   DiscussionMember,
   DiscussionMessage,
+  DiscussionToolCall,
 } from '@/server/discussions';
 
 const AVATAR_COLORS = [
@@ -46,12 +47,14 @@ export function DiscussionPanel({
   sessionId,
   members,
   messages,
+  toolCalls,
   filesByAgent,
   allAgents,
 }: {
   sessionId: string;
   members: DiscussionMember[];
   messages: DiscussionMessage[];
+  toolCalls: DiscussionToolCall[];
   filesByAgent: Record<string, DiscussionAgentFile[]>;
   allAgents: DiscussionAgent[];
 }) {
@@ -61,7 +64,9 @@ export function DiscussionPanel({
   const [error, setError] = useState('');
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
+  const [localToolCalls, setLocalToolCalls] = useState<DiscussionToolCall[]>(toolCalls);
   const [showMobileMembers, setShowMobileMembers] = useState(false);
+  const [showMobileTools, setShowMobileTools] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
   const localIdRef = useRef(-1);
@@ -74,6 +79,10 @@ export function DiscussionPanel({
       return hasStreaming ? current : messages;
     });
   }, [messages]);
+
+  useEffect(() => {
+    setLocalToolCalls(toolCalls);
+  }, [toolCalls]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
@@ -233,6 +242,27 @@ export function DiscussionPanel({
               content: String(event.content ?? '调用失败'),
               status,
             });
+            continue;
+          }
+
+          if (type === 'tool_call') {
+            setLocalToolCalls((list) => [
+              ...list,
+              {
+                id: Number(event.id ?? Date.now()),
+                sessionId,
+                roundId: null,
+                roundNo: Number(event.roundNo ?? 0),
+                agentId: event.agentId === null ? null : String(event.agentId ?? ''),
+                agentName: String(event.agentName ?? '某成员'),
+                toolName: String(event.toolName ?? 'tool'),
+                summary: String(event.summary ?? ''),
+                result: String(event.result ?? ''),
+                ok: event.ok !== false,
+                durationMs: Number(event.durationMs ?? 0),
+                createdAt: new Date().toISOString(),
+              },
+            ]);
           }
         }
       }
@@ -414,6 +444,102 @@ export function DiscussionPanel({
     );
   }
 
+  function renderToolList() {
+    const groups = new Map<number, DiscussionToolCall[]>();
+    for (const call of localToolCalls) {
+      const list = groups.get(call.roundNo) ?? [];
+      list.push(call);
+      groups.set(call.roundNo, list);
+    }
+
+    const ordered = [...groups.entries()].sort((a, b) => b[0] - a[0]);
+
+    if (ordered.length === 0) {
+      return (
+        <p className="px-2 py-8 text-center text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+          暂无工具调用记录。
+        </p>
+      );
+    }
+
+    return (
+      <div className="flex flex-col gap-4">
+        {ordered.map(([roundNo, calls]) => (
+          <section key={roundNo}>
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                第 {roundNo} 轮
+              </span>
+              <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                {calls.length} 次调用
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {calls.map((call) => {
+                const index = members.findIndex(
+                  (member) => member.agent.id === call.agentId,
+                );
+
+                return (
+                  <div
+                    key={call.id}
+                    className="rounded-lg border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-900"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] text-white ${avatarColor(Math.max(0, index))}`}
+                        >
+                          {call.agentName.slice(0, 1)}
+                        </span>
+                        <span className="truncate text-xs text-zinc-700 dark:text-zinc-300">
+                          {call.agentName}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                          call.ok
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                            : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                        }`}
+                      >
+                        {call.ok ? '成功' : '失败'}
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 truncate font-mono text-xs text-sky-700 dark:text-sky-400">
+                      {call.toolName}
+                    </div>
+                    {call.summary && (
+                      <div
+                        className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400"
+                        title={call.summary}
+                      >
+                        {call.summary}
+                      </div>
+                    )}
+                    {call.result && (
+                      <div
+                        className="mt-1 truncate text-[10px] text-zinc-400 dark:text-zinc-500"
+                        title={call.result}
+                      >
+                        {call.result}
+                      </div>
+                    )}
+                    <div className="mt-1 text-[10px] text-zinc-400 dark:text-zinc-500">
+                      {call.durationMs}ms
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-zinc-50 dark:bg-zinc-950">
       <aside className="hidden w-64 shrink-0 flex-col border-r border-zinc-200 bg-white lg:flex dark:border-zinc-800 dark:bg-zinc-900">
@@ -446,16 +572,30 @@ export function DiscussionPanel({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="border-b border-zinc-200 bg-white px-3 py-2 lg:hidden dark:border-zinc-800 dark:bg-zinc-900">
-          <button
-            type="button"
-            onClick={() => setShowMobileMembers((value) => !value)}
-            className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
-          >
-            {showMobileMembers ? '收起成员' : `群成员（${members.length}）`}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMobileMembers((value) => !value)}
+              className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
+            >
+              {showMobileMembers ? '收起成员' : `群成员（${members.length}）`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMobileTools((value) => !value)}
+              className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
+            >
+              {showMobileTools ? '收起工具' : `工具记录（${localToolCalls.length}）`}
+            </button>
+          </div>
           {showMobileMembers && (
             <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
               {renderMemberList(true)}
+            </div>
+          )}
+          {showMobileTools && (
+            <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+              {renderToolList()}
             </div>
           )}
         </div>
@@ -470,6 +610,8 @@ export function DiscussionPanel({
 
             {localMessages.map((message) => {
               if (message.role === 'system') {
+                if (message.content.startsWith('【工具】')) return null;
+
                 return (
                   <div key={message.id} className="flex justify-center">
                     <span className="max-w-[90%] rounded-full bg-zinc-200/70 px-3 py-1 text-center text-[11px] leading-5 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
@@ -600,6 +742,16 @@ export function DiscussionPanel({
           </div>
         </div>
       </div>
+
+      <aside className="hidden w-80 shrink-0 flex-col border-l border-zinc-200 bg-white xl:flex dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100">工具记录</div>
+          <div className="mt-0.5 text-xs text-zinc-400 dark:text-zinc-500">
+            按轮次显示每个成员的只读工具调用
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">{renderToolList()}</div>
+      </aside>
     </div>
   );
 }
