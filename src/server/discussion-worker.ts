@@ -173,7 +173,9 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
 }
 
 function normalizeReasoning(text: string): string {
-  return text.replace(/\s+/g, '').replace(/[「」『』“”"《》]/g, '');
+  return text
+    .replace(/\s+/g, '')
+    .replace(/[\p{P}\p{S}]/gu, '');
 }
 
 function isMeaninglessSymbols(text: string): boolean {
@@ -214,13 +216,45 @@ function detectReasoningLoop(tail: string): string | null {
     if (repeated) return '思考中出现连续重复片段';
   }
 
+  // 长短语/长句多次复现：如"让我重新理解用户的意思""我应该承认这个观察是对的"
+  if (compact.length >= 300) {
+    const counts = new Map<string, number>();
+    const gramSize = 16;
+
+    for (let i = 0; i + gramSize <= compact.length; i += 1) {
+      const gram = compact.slice(i, i + gramSize);
+      counts.set(gram, (counts.get(gram) ?? 0) + 1);
+    }
+
+    for (const count of counts.values()) {
+      if (count >= 6) return '思考中反复复述同一段内容';
+    }
+  }
+
+  // 按句统计完全重复的判断句
+  if (compact.length >= 300) {
+    const sentences = tail
+      .split(/[\n。！？!?；;]/)
+      .map((part) => normalizeReasoning(part))
+      .filter((part) => part.length >= 10);
+
+    const counts = new Map<string, number>();
+    for (const sentence of sentences) {
+      counts.set(sentence, (counts.get(sentence) ?? 0) + 1);
+    }
+
+    for (const count of counts.values()) {
+      if (count >= 4) return '思考中反复重写同一判断';
+    }
+  }
+
   return null;
 }
 
 function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
 
-  slot.reasoningTail = (slot.reasoningTail + piece).slice(-400);
+  slot.reasoningTail = (slot.reasoningTail + piece).slice(-6000);
   const reason = detectReasoningLoop(slot.reasoningTail);
   if (!reason) return;
 
