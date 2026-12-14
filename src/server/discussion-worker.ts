@@ -1,4 +1,9 @@
-import { streamChat, type ChatTurn } from './ai/client.ts';
+import {
+  streamChat,
+  type ChatToolCall,
+  type ChatToolDefinition,
+  type ChatTurn,
+} from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
 
 export interface DiscussionSearchConfig {
@@ -31,6 +36,7 @@ export interface ToolEvent {
   result: string;
   ok: boolean;
   durationMs: number;
+  toolCallId?: string;
 }
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
@@ -438,176 +444,191 @@ async function executeReadOnlyTool(
   };
 }
 
+function workerTools(job: DiscussionWorkerJob): ChatToolDefinition[] {
+  const tools: ChatToolDefinition[] = [
+    {
+      type: 'function',
+      function: {
+        name: 'list_worker_files',
+        description: '列出当前智能体自己的资料文件。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_worker_file',
+        description: '读取当前智能体私有资料的一个片段。',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '文件名或文件名片段' },
+            start: { type: 'integer', description: '起始字符位置' },
+            length: { type: 'integer', description: '读取字符数' },
+          },
+          required: ['name'],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_worker_files',
+        description: '在当前智能体私有资料中搜索关键词。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '搜索关键词' },
+            limit: { type: 'integer', description: '最多返回几条' },
+          },
+          required: ['query'],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'web_fetch',
+        description: '读取一个网页 URL 的正文，用于查看搜索结果的具体内容。',
+        parameters: {
+          type: 'object',
+          properties: { url: { type: 'string', description: 'http(s) 网页地址' } },
+          required: ['url'],
+          additionalProperties: false,
+        },
+      },
+    },
+  ];
+
+  if (job.search.enabled && job.search.provider !== 'none') {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'web_search',
+        description:
+          '联网搜索。用于第一轮查资料或后续换关键词补充搜索。返回标题、URL 和摘要；必要时可继续调用 web_fetch 读取 URL，或再次调用 web_search 换关键词验证。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '搜索关键词' },
+          },
+          required: ['query'],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
+
+  return tools;
+}
+
+function parseToolArguments(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {};
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const controller = new AbortController();
   controllers.set(job.jobId, controller);
   const turns = buildTurns(job);
-
-  const webTools = job.search.enabled && job.search.provider !== 'none'
-    ? '、web_search、web_fetch'
-    : '、web_fetch';
+  const tools = workerTools(job);
 
   const toolInstruction = [
-    '你可以使用只读工具查资料，所有工具结果只进入你自己的上下文。',
-    `可用工具：list_worker_files、read_worker_file、search_worker_files${webTools}。`,
-    '需要工具时，只输出一行：[[TOOL]]{"name":"工具名","args":{}}[[/TOOL]]',
-    '联网搜索必须分两轮：web_search 只算第一轮初查；之后必须换一个不同关键词再次调用 web_search。',
-    'web_fetch 只算读取细节，不算完成第二轮搜索。未完成第二轮搜索时，不能直接给最终答案；即使得到了看似可用的结果，也必须再搜一次。',
-    '不要调用写文件、删除、数据库修改等工具；这些工具未开放。',
+    '你可以使用工具读取资料或联网查证；工具通过标准 tool_calls 发起，结果会以 tool 消息返回。',
+    '需要外部资料时调用 web_search；需要看某个结果详情时调用 web_fetch。',
+    '如果信息不足或有冲突，继续调用合适的工具；如果足够，直接给出最终回答。',
+    '不要尝试写文件、删除、数据库修改等写操作；这些工具没有开放。',
   ].join('\n');
 
   turns.splice(1, 0, { role: 'system', content: toolInstruction });
 
   try {
-    const maxSteps = 6;
+    const maxSteps = 8;
     let finalText = '';
-    let searchUsed = false;
-    let searchVerified = false;
-    let lastSearchQuery = '';
 
     for (let step = 0; step < maxSteps; step += 1) {
       if (slot.status !== 'running') return;
 
-      let fullText = '';
-      let visibleText = '';
-      let lineBuffer = '';
-
-      const awaitingSearchVerification = searchUsed && !searchVerified;
-
-      const flushLine = (line: string) => {
-        const clean = line.trimEnd();
-        if (!clean) return;
-        if (clean.includes('[[TOOL]]') || clean.includes('[[/TOOL]]')) return;
-
-        // 搜索后验证完成前，模型若直接写答案，先暂存，不显示给用户。
-        if (!awaitingSearchVerification) {
-          if (slot.leased) {
-            send({ type: 'leased_delta', jobId: job.jobId, text: clean + '\n' });
-          } else {
-            slot.buffer.push(clean + '\n');
-          }
-        }
-        visibleText += clean + '\n';
-      };
+      let stepText = '';
 
       const result = await streamChat({
         settings: job.settings,
         messages: turns,
         signal: controller.signal,
         disableThinking: job.disableThinking,
+        tools,
+        toolChoice: 'auto',
         onReasoning: (piece) => handleReasoning(slot, piece, controller),
         onDelta: (piece) => {
-          fullText += piece;
-          lineBuffer += piece;
-
-          while (lineBuffer.includes('\n')) {
-            const index = lineBuffer.indexOf('\n');
-            const line = lineBuffer.slice(0, index);
-            lineBuffer = lineBuffer.slice(index + 1);
-            flushLine(line);
+          stepText += piece;
+          if (slot.leased) {
+            send({ type: 'leased_delta', jobId: job.jobId, text: piece });
+          } else {
+            slot.buffer.push(piece);
           }
-
-          if (lineBuffer.includes('[[TOOL]]')) return;
         },
       });
 
-      if (!fullText && result.text) fullText = result.text;
-      if (lineBuffer && !lineBuffer.includes('[[TOOL]]')) flushLine(lineBuffer);
-      finalText = (visibleText || fullText).trim();
+      const toolCalls: ChatToolCall[] = (result.toolCalls ?? []).filter(
+        (call) => call?.function?.name,
+      );
 
-      const toolMatch = fullText.match(/\[\[TOOL\]\]([\s\S]*?)\[\[\/TOOL\]\]/);
-
-      if (!toolMatch) {
-        if (awaitingSearchVerification) {
-          turns.push({
-            role: 'system',
-            content:
-              '你刚才没有调用第二轮搜索，答案暂不采纳。' +
-              '现在必须换一个不同关键词调用 web_search；web_fetch 不算第二轮搜索。' +
-              '如果无法继续验证，就明确回答“信息不足”。',
-          });
-          continue;
-        }
-
-        slot.resultText = (visibleText || fullText).trim();
+      if (toolCalls.length === 0) {
+        finalText = (result.text || stepText).trim();
+        slot.resultText = finalText;
         slot.status = 'done';
         maybeRelease(slot);
         return;
       }
 
-      let toolName = '';
-      let toolArgs: Record<string, unknown> = {};
-
-      try {
-        const parsed = JSON.parse(toolMatch[1].trim());
-        toolName = normalizeToolName(parsed.name ?? parsed.tool);
-        toolArgs =
-          parsed.args && typeof parsed.args === 'object'
-            ? (parsed.args as Record<string, unknown>)
-            : {};
-      } catch {
-        toolName = '';
-      }
-
-      if (awaitingSearchVerification && toolName === 'web_search') {
-        const newQuery = String(toolArgs.query ?? '').trim();
-        if (newQuery && newQuery === lastSearchQuery) {
-          turns.push({
-            role: 'system',
-            content:
-              '第二轮搜索必须使用不同关键词，不能重复上一轮查询。' +
-              '请换一个角度或具体细节重新调用 web_search。',
-          });
-          continue;
-        }
-      }
-
-      const started = Date.now();
-      const toolResult = toolName
-        ? await executeReadOnlyTool(toolName, toolArgs, job, controller.signal)
-        : { content: '工具调用格式无法解析', summary: '无法解析工具调用', ok: false };
-
-      if (toolName === 'web_search' && toolResult.ok) {
-        if (awaitingSearchVerification) {
-          searchVerified = true;
-        } else {
-          searchUsed = true;
-          lastSearchQuery = String(toolArgs.query ?? '').trim();
-        }
-      }
-
-
-      const event: ToolEvent = {
-        name: toolName || 'unknown',
-        summary: `${summarizeArgs(toolArgs)}`,
-        result: toolResult.content.slice(0, 160),
-        ok: toolResult.ok,
-        durationMs: Date.now() - started,
-      };
-      slot.toolEvents.push(event);
-
-      let followUp = '请基于工具结果继续：如果信息不足，可以再调用一个只读工具；如果足够，给出最终回答。';
-
-      if (toolName === 'web_search' && toolResult.ok) {
-        followUp = searchVerified
-          ? '第二轮搜索已完成。现在可以读取细节或给出最终回答。'
-          : '这只是第一轮搜索。接下来必须换一个不同关键词调用 web_search；不能现在给最终答案。';
-      }
-
       turns.push({
-        role: 'system',
-        content:
-          `【工具结果：${event.name}｜${event.summary}】\n` +
-          `${toolResult.content}\n\n` +
-          followUp,
+        role: 'assistant',
+        content: result.text || stepText || '',
+        tool_calls: toolCalls,
       });
+
+      for (const call of toolCalls) {
+        const toolName = normalizeToolName(call.function.name);
+        const toolArgs = parseToolArguments(call.function.arguments);
+        const started = Date.now();
+
+        const toolResult = await executeReadOnlyTool(
+          toolName,
+          toolArgs,
+          job,
+          controller.signal,
+        );
+
+        slot.toolEvents.push({
+          name: toolName,
+          summary: `${summarizeArgs(toolArgs)}`,
+          result: toolResult.content.slice(0, 160),
+          ok: toolResult.ok,
+          durationMs: Date.now() - started,
+          toolCallId: call.id,
+        });
+
+        turns.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify({
+            ok: toolResult.ok,
+            name: toolName,
+            summary: toolResult.summary,
+            content: toolResult.content,
+          }),
+        });
+      }
     }
 
-    if (searchUsed && !searchVerified) {
-      slot.resultText = '信息不足：只完成第一轮搜索，未完成第二轮搜索。';
-    } else {
-      slot.resultText = finalText || '工具步骤达到上限，请基于现有信息继续。';
-    }
+    slot.resultText = finalText || '工具步骤达到上限，请基于现有信息继续。';
     slot.status = 'done';
     maybeRelease(slot);
   } catch (err) {

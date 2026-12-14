@@ -1,8 +1,28 @@
 import type { AiSettings } from './settings.ts';
 
+export interface ChatToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface ChatToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
 export interface ChatTurn {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  tool_call_id?: string;
+  tool_calls?: ChatToolCall[];
 }
 
 /** 服务商文件接口返回的编号 */
@@ -59,6 +79,8 @@ export interface StreamResult {
   truncated: boolean;
   /** 上游流没有正常结束（没收到结束标记就断了） */
   incomplete: boolean;
+  /** 模型发起的标准工具调用 */
+  toolCalls: ChatToolCall[];
 }
 
 /**
@@ -299,7 +321,7 @@ export async function streamChatWithFiles(options: {
     }
   }
 
-  return { text, reasoning, usage, truncated, incomplete: !sawStop };
+  return { text, reasoning, usage, truncated, incomplete: !sawStop, toolCalls: [] };
 }
 
 /* ------------------------------------------------------------------ */
@@ -312,6 +334,8 @@ export async function streamChat(options: {
   signal?: AbortSignal;
   /** true 时本次请求不产出思考内容 */
   disableThinking?: boolean;
+  tools?: ChatToolDefinition[];
+  toolChoice?: 'auto' | 'none' | 'required';
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -326,6 +350,8 @@ async function streamOpenAI(options: {
   messages: ChatTurn[];
   signal?: AbortSignal;
   disableThinking?: boolean;
+  tools?: ChatToolDefinition[];
+  toolChoice?: 'auto' | 'none' | 'required';
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -344,6 +370,9 @@ async function streamOpenAI(options: {
       stream_options: { include_usage: true },
       // 不限制时不传 max_tokens，交给模型自己收尾
       ...(limit === null ? {} : { max_tokens: limit }),
+      ...(options.tools?.length
+        ? { tools: options.tools, tool_choice: options.toolChoice ?? 'auto' }
+        : {}),
       ...extraBody(settings, options.disableThinking ?? false),
     }),
   });
@@ -358,6 +387,7 @@ async function streamOpenAI(options: {
   let usage: AiUsage = {};
   let truncated = false;
   let sawDone = false;
+  const toolCalls: ChatToolCall[] = [];
 
   const finish = (): StreamResult => ({
     text,
@@ -365,6 +395,7 @@ async function streamOpenAI(options: {
     usage,
     truncated,
     incomplete: !sawDone,
+    toolCalls,
   });
 
   while (true) {
@@ -402,6 +433,24 @@ async function streamOpenAI(options: {
           onDelta?.(piece);
         }
 
+        const deltas = Array.isArray(delta?.tool_calls) ? delta.tool_calls : [];
+        for (const callDelta of deltas) {
+          const index = Number(callDelta?.index ?? 0);
+          const existing = toolCalls[index] ?? {
+            id: `call_${index}`,
+            type: 'function',
+            function: { name: '', arguments: '' },
+          };
+
+          if (callDelta?.id) existing.id = String(callDelta.id);
+          if (callDelta?.function?.name) existing.function.name += String(callDelta.function.name);
+          if (callDelta?.function?.arguments) {
+            existing.function.arguments += String(callDelta.function.arguments);
+          }
+
+          toolCalls[index] = existing;
+        }
+
         if (choice?.finish_reason === 'length') truncated = true;
 
         if (json?.usage) {
@@ -429,6 +478,8 @@ async function streamOllama(options: {
   messages: ChatTurn[];
   signal?: AbortSignal;
   disableThinking?: boolean;
+  tools?: ChatToolDefinition[];
+  toolChoice?: 'auto' | 'none' | 'required';
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
 }): Promise<StreamResult> {
@@ -446,6 +497,7 @@ async function streamOllama(options: {
       think: !(options.disableThinking ?? false),
       // Ollama 用 -1 表示不限制
       options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit ?? -1 },
+      ...(options.tools?.length ? { tools: options.tools } : {}),
     }),
   });
 
@@ -458,6 +510,7 @@ async function streamOllama(options: {
   let reasoning = '';
   let usage: AiUsage = {};
   let truncated = false;
+  const toolCalls: ChatToolCall[] = [];
 
   while (true) {
     const { value, done } = await reader.read();
@@ -484,6 +537,22 @@ async function streamOllama(options: {
           onDelta?.(message.content);
         }
 
+        const callDeltas = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+        for (const [index, call] of callDeltas.entries()) {
+          const fn = call?.function ?? {};
+          toolCalls[index] = {
+            id: String(call?.id ?? `call_${index}`),
+            type: 'function',
+            function: {
+              name: String(fn.name ?? ''),
+              arguments:
+                typeof fn.arguments === 'string'
+                  ? fn.arguments
+                  : JSON.stringify(fn.arguments ?? {}),
+            },
+          };
+        }
+
         if (json.done) {
           // Ollama 在「思考把额度耗尽」时会把 done_reason 报成 stop，
           // 所以额外用 eval_count 是否逼近上限来兜底判断截断。
@@ -496,7 +565,7 @@ async function streamOllama(options: {
             promptTokens: json.prompt_eval_count,
             completionTokens: json.eval_count,
           };
-          return { text, reasoning, usage, truncated, incomplete: false };
+          return { text, reasoning, usage, truncated, incomplete: false, toolCalls };
         }
       } catch {
         // 忽略坏行
@@ -505,7 +574,7 @@ async function streamOllama(options: {
   }
 
   // 没收到 done 就结束：上游连接被切断
-  return { text, reasoning, usage, truncated, incomplete: true };
+  return { text, reasoning, usage, truncated, incomplete: true, toolCalls: [] };
 }
 
 /* ------------------------------------------------------------------ */
