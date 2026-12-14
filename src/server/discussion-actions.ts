@@ -119,11 +119,12 @@ function validateAgentForm(parsed: ReturnType<typeof parseAgentForm>): string | 
     'list_worker_files',
     'read_worker_file',
     'search_worker_files',
+    'search_discussion_history',
     'web_fetch',
     'web_search',
   ]);
   if (parsed.toolPolicy.allowlist.some((name) => !allowedTools.has(name))) {
-    return '工具白名单只能包含：list_worker_files、read_worker_file、search_worker_files、web_fetch、web_search';
+    return '工具白名单只能包含：list_worker_files、read_worker_file、search_worker_files、search_discussion_history、web_fetch、web_search';
   }
   const policy = parsed.toolPolicy;
   if (!Number.isInteger(policy.maxRounds) || policy.maxRounds < 2 || policy.maxRounds > 50) {

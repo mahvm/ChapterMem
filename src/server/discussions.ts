@@ -110,7 +110,7 @@ export interface DiscussionToolCall {
 
 export interface DiscussionEvidence {
   id: string;
-  kind: 'web' | 'file' | 'fetch';
+  kind: 'web' | 'file' | 'fetch' | 'history';
   title: string;
   ref: string;
   snippet: string;

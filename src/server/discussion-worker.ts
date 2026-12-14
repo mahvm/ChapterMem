@@ -277,6 +277,18 @@ function collectEvidence(
       ref: String(args.query ?? ''),
       snippet: result.content.slice(0, 500),
     });
+  } else if (name === 'search_discussion_history') {
+    const details = result.details ?? {};
+    const matches = Array.isArray(details.matches) ? details.matches : [];
+    for (const item of matches.slice(0, 5)) {
+      const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      push({
+        kind: 'history',
+        title: String(row.speaker ?? '对话历史'),
+        ref: `历史行 ${String(row.line ?? '')}`,
+        snippet: String(row.snippet ?? '').slice(0, 500),
+      });
+    }
   }
 
   const created = ctx.evidence.slice(before);
@@ -342,6 +354,24 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
         normalizeInteger(normalizeString(args, 'query'), 'limit', 5, 1, 20),
       execute: async ({ args, signal }) =>
         executeReadOnlyTool('search_worker_files', args, job, signal, policy),
+    },
+    {
+      name: 'search_discussion_history',
+      label: '搜索对话历史',
+      description:
+        '在当前讨论的完整历史中搜索关键词。当前上下文只显示最近一段历史；用这个工具可以找回被截断的早先对话。',
+      parameters: jsonSchema(
+        'object',
+        {
+          query: { type: 'string', minLength: 1, description: '要查找的关键词，可用空格分隔多个词' },
+          limit: { type: 'integer', minimum: 1, maximum: 20 },
+        },
+        ['query'],
+      ),
+      prepareArguments: (args) =>
+        normalizeInteger(normalizeString(args, 'query'), 'limit', 8, 1, 20),
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('search_discussion_history', args, job, signal, policy),
     },
     {
       name: 'web_fetch',
@@ -477,8 +507,7 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
   // 2. 稳定工具/执行规则（由 run() 插到 index 1）
   // 3. 稳定资料目录
   // 4. 动态运行上下文
-  // 5. 历史
-  // 6. 用户问题
+  // 5. 历史（已经包含本轮用户问题，不再单独追加）
   const turns: ChatTurn[] = [
     { role: 'system', content: job.instruction.filter(Boolean).join('\n') },
   ];
@@ -508,8 +537,8 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
     Math.max(1000, Math.floor(job.settings.contextBudget * 0.6)),
   );
   if (history) turns.push({ role: 'system', content: `【此前讨论记录】\n${history}` });
+  else if (job.question) turns.push({ role: 'user', content: job.question });
 
-  turns.push({ role: 'user', content: job.question });
   return turns;
 }
 
@@ -863,6 +892,58 @@ async function executeReadOnlyTool(
       summary: `搜索私有资料 ${query}`,
       ok: true,
       details: { query, limit, truncated, matches: results.slice(0, limit).length },
+    };
+  }
+
+  if (name === 'search_discussion_history') {
+    const query = String(args.query ?? '').trim();
+    const limit = Math.min(20, Math.max(1, Number(args.limit ?? 8) || 8));
+    const terms = query.split(/[\s，,。.!！？?]+/).filter(Boolean).map((term) => term.toLowerCase());
+
+    if (!terms.length) {
+      return { content: '查询为空', summary: '搜索对话历史', ok: false };
+    }
+
+    const lines = job.history.split(/\r?\n/u);
+    const hits: { line: number; speaker: string; snippet: string }[] = [];
+    const startedAt = Date.now();
+    const budgetMs = Math.min(policy.webTimeoutMs, 80);
+    let truncated = false;
+
+    for (let index = 0; index < lines.length; index += 1) {
+      if (Date.now() - startedAt > budgetMs || hits.length >= limit) {
+        truncated = true;
+        break;
+      }
+
+      const line = lines[index].trim();
+      if (!line) continue;
+      const lower = line.toLowerCase();
+      if (!terms.every((term) => lower.includes(term))) continue;
+
+      const speaker = line.includes('：') ? line.slice(0, line.indexOf('：')) : '对话历史';
+      hits.push({
+        line: index + 1,
+        speaker,
+        snippet: line.slice(0, 500),
+      });
+    }
+
+    const content =
+      (hits.length > 0
+        ? hits
+            .map(
+              (hit) =>
+                `【历史行 ${hit.line}｜${hit.speaker}】\n${hit.snippet}`,
+            )
+            .join('\n\n')
+        : '没有命中') + (truncated ? '\n\n（已达到本地检索时间预算，结果被截断）' : '');
+
+    return {
+      content,
+      summary: `搜索对话历史 ${query}`,
+      ok: true,
+      details: { query, limit, truncated, matches: hits },
     };
   }
 
