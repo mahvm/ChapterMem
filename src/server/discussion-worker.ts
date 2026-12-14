@@ -172,15 +172,56 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
   }
 }
 
-function normalizeReasoning(text: string): string {
+const SENTENCE_SEPARATOR = /[，,。.\n\r]+/u;
+
+function normalizeSentence(text: string): string {
   return text
-    .replace(/\s+/g, '')
-    .replace(/[\p{P}\p{S}]/gu, '');
+    .trim()
+    .replace(/^[-*•\d.、]+/u, '')
+    .replace(/[\p{P}\p{S}]/gu, '')
+    .replace(/\s+/gu, '')
+    .toLocaleLowerCase();
 }
 
-function isMeaninglessSymbols(text: string): boolean {
-  if (!text) return false;
-  return !/[\p{L}\p{N}]/u.test(text);
+/** 第一类：无意义符号循环，例如 "........" / "？？？？？"。 */
+function detectSymbolLoop(tail: string): string | null {
+  const compact = tail.replace(/\s+/gu, '');
+  if (!compact || compact.length < 12) return null;
+  if (/[\p{L}\p{N}]/u.test(compact)) return null;
+
+  for (let length = 1; length <= 6; length += 1) {
+    if (compact.length < length * 5) continue;
+
+    const pattern = compact.slice(0, length);
+    let repeated = true;
+    for (let i = length; i < compact.length; i += length) {
+      if (compact.slice(i, i + length) !== pattern) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return '思考中出现无意义符号循环';
+  }
+
+  if (compact.length >= 30) return '思考中出现无意义符号刷屏';
+  return null;
+}
+
+/** 第二类：同一短句重复超过 4 次。兼容中文逗号/句号和英文逗号/句点。 */
+function detectRepeatedSentence(tail: string): string | null {
+  const counts = new Map<string, number>();
+
+  for (const raw of tail.split(SENTENCE_SEPARATOR)) {
+    const sentence = normalizeSentence(raw);
+    if (sentence.length < 4) continue;
+    counts.set(sentence, (counts.get(sentence) ?? 0) + 1);
+  }
+
+  for (const count of counts.values()) {
+    if (count > 4) return '思考中同一短句重复超过4次';
+  }
+
+  return null;
 }
 
 /**
@@ -188,67 +229,7 @@ function isMeaninglessSymbols(text: string): boolean {
  * 只监听 reasoning，不把思考内容发给界面。
  */
 function detectReasoningLoop(tail: string): string | null {
-  const compact = normalizeReasoning(tail);
-  if (compact.length < 24) return null;
-
-  // 短符号连续刷屏
-  if (isMeaninglessSymbols(compact) && compact.length >= 20) {
-    const unit = compact.slice(0, 1);
-    if (unit && compact.split(unit).length - 1 >= 12) {
-      return '思考中出现连续符号循环';
-    }
-  }
-
-  // 末尾出现同一短模式连续重复
-  for (let length = 2; length <= 12; length += 1) {
-    const repeats = 6;
-    const segment = compact.slice(-length * repeats);
-    if (segment.length !== length * repeats) continue;
-
-    const pattern = segment.slice(0, length);
-    let repeated = true;
-    for (let i = length; i < segment.length; i += length) {
-      if (segment.slice(i, i + length) !== pattern) {
-        repeated = false;
-        break;
-      }
-    }
-    if (repeated) return '思考中出现连续重复片段';
-  }
-
-  // 长短语/长句多次复现：如"让我重新理解用户的意思""我应该承认这个观察是对的"
-  if (compact.length >= 300) {
-    const counts = new Map<string, number>();
-    const gramSize = 16;
-
-    for (let i = 0; i + gramSize <= compact.length; i += 1) {
-      const gram = compact.slice(i, i + gramSize);
-      counts.set(gram, (counts.get(gram) ?? 0) + 1);
-    }
-
-    for (const count of counts.values()) {
-      if (count >= 6) return '思考中反复复述同一段内容';
-    }
-  }
-
-  // 按句统计完全重复的判断句
-  if (compact.length >= 300) {
-    const sentences = tail
-      .split(/[\n。！？!?；;]/)
-      .map((part) => normalizeReasoning(part))
-      .filter((part) => part.length >= 10);
-
-    const counts = new Map<string, number>();
-    for (const sentence of sentences) {
-      counts.set(sentence, (counts.get(sentence) ?? 0) + 1);
-    }
-
-    for (const count of counts.values()) {
-      if (count >= 4) return '思考中反复重写同一判断';
-    }
-  }
-
-  return null;
+  return detectSymbolLoop(tail) ?? detectRepeatedSentence(tail);
 }
 
 function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
