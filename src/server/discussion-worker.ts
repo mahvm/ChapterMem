@@ -387,6 +387,7 @@ interface SlotState {
   error: string | null;
   leased: boolean;
   released: boolean;
+  leaseEnded: boolean;
   reasoningTail: string;
   loopDetected: boolean;
   warning: string | null;
@@ -396,7 +397,14 @@ interface SlotState {
 type WorkerIncoming =
   | { type: 'run'; job: DiscussionWorkerJob }
   | { type: 'poll'; jobId: string; cursor: number; generation?: string }
-  | { type: 'grant'; jobId: string; cursor: number; generation?: string }
+  | {
+      type: 'grant';
+      jobId: string;
+      cursor: number;
+      generation?: string;
+      maxChars?: number;
+      maxMs?: number;
+    }
   | { type: 'abort'; jobId: string; generation?: string };
 
 type WorkerOutgoing =
@@ -417,7 +425,7 @@ type WorkerOutgoing =
       type: 'leased_end';
       jobId: string;
       generation: string;
-      status: 'done' | 'error';
+      status: 'done' | 'error' | 'yielded';
       text: string;
       error: string | null;
       warning: string | null;
@@ -471,23 +479,42 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
   return turns;
 }
 
-function maybeRelease(slot: SlotState): void {
-  if (!slot.leased || slot.released) return;
-  if (slot.status === 'running') return;
+function endLease(
+  slot: SlotState,
+  status: 'done' | 'error' | 'yielded',
+  options?: { keepSlot?: boolean },
+): void {
+  if (!slot.leased || slot.leaseEnded) return;
+  slot.leaseEnded = true;
+  slot.leased = false;
 
-  slot.released = true;
+  if (status !== 'yielded') slot.released = true;
+
   send({
     type: 'leased_end',
     jobId: slot.jobId!,
     generation: slot.generation,
-    status: slot.status === 'error' ? 'error' : 'done',
+    status,
     text: slot.resultText,
     error: slot.error,
     warning: slot.warning,
     toolEvents: drainToolEvents(slot),
   });
 
-  slots.delete(slot.jobId!);
+  slot.warning = null;
+  if (status !== 'yielded' || !options?.keepSlot) slots.delete(slot.jobId!);
+}
+
+function maybeRelease(slot: SlotState): void {
+  if (slot.leased) {
+    if (slot.status === 'running') return;
+    endLease(slot, slot.status === 'error' ? 'error' : 'done');
+    return;
+  }
+
+  // 未被主进程授权输出时，即使任务已结束也保留槽位；
+  // 主进程会在 poll 到终态后再 grant，由 endLease 删除。
+  return;
 }
 
 function normalizeToolName(value: unknown): string {
@@ -697,6 +724,9 @@ async function executeReadOnlyTool(
     }
 
     const results: string[] = [];
+    const startedAt = Date.now();
+    const budgetMs = Math.min(policy.webTimeoutMs, 100);
+    let truncated = false;
 
     for (const file of job.files) {
       for (const term of terms) {
@@ -706,6 +736,10 @@ async function executeReadOnlyTool(
         let count = 0;
 
         while (count < limit) {
+          if (Date.now() - startedAt > budgetMs || results.length >= limit) {
+            truncated = true;
+            break;
+          }
           const index = lower.indexOf(needle, from);
           if (index < 0) break;
           const start = Math.max(0, index - 120);
@@ -716,13 +750,18 @@ async function executeReadOnlyTool(
           from = index + needle.length;
           count += 1;
         }
+        if (truncated) break;
       }
+      if (truncated) break;
     }
 
     return {
-      content: results.slice(0, limit).join('\n\n') || '没有命中',
+      content:
+        (results.slice(0, limit).join('\n\n') || '没有命中') +
+        (truncated ? '\n\n（已达到本地检索时间预算，结果被截断）' : ''),
       summary: `搜索私有资料 ${query}`,
       ok: true,
+      details: { query, limit, truncated, matches: results.slice(0, limit).length },
     };
   }
 
@@ -840,11 +879,7 @@ function toolStatusFor(name: string, result: ToolExecutionResult): ToolStatus {
 
 function emitWorkerText(slot: SlotState, text: string): void {
   if (!text) return;
-  if (slot.leased) {
-    send({ type: 'leased_delta', jobId: slot.jobId!, generation: slot.generation, text });
-  } else {
-    slot.buffer.push(text);
-  }
+  slot.buffer.push(text);
 }
 
 async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
@@ -1340,7 +1375,13 @@ function handlePoll(jobId: string, cursor: number, expectedGeneration?: string):
   });
 }
 
-function handleGrant(jobId: string, cursor: number, expectedGeneration?: string): void {
+function handleGrant(
+  jobId: string,
+  cursor: number,
+  expectedGeneration: string | undefined,
+  maxChars: number,
+  maxMs: number,
+): void {
   const slot = slots.get(jobId);
   if (!slot || (expectedGeneration && expectedGeneration !== slot.generation)) {
     send({
@@ -1357,13 +1398,35 @@ function handleGrant(jobId: string, cursor: number, expectedGeneration?: string)
   }
 
   slot.leased = true;
+  slot.leaseEnded = false;
 
-  for (const chunk of slot.buffer.slice(cursor)) {
+  const available = slot.buffer.slice(cursor);
+  const started = Date.now();
+  let sentChars = 0;
+  let sentChunks = 0;
+
+  while (sentChunks < available.length && sentChars < maxChars && Date.now() - started < maxMs) {
+    const chunk = available[sentChunks];
     send({ type: 'leased_delta', jobId, generation: slot.generation, text: chunk });
+    sentChars += chunk.length;
+    sentChunks += 1;
   }
-  slot.buffer = [];
 
-  maybeRelease(slot);
+  if (slot.status !== 'running') {
+    maybeRelease(slot);
+    return;
+  }
+
+  if (sentChunks > 0 || sentChars >= maxChars) {
+    endLease(slot, 'yielded', { keepSlot: true });
+    return;
+  }
+
+  setTimeout(() => {
+    if (slot.leased && !slot.leaseEnded && slot.status === 'running') {
+      endLease(slot, 'yielded', { keepSlot: true });
+    }
+  }, maxMs);
 }
 
 function handleAbort(jobId: string, expectedGeneration?: string): void {
@@ -1400,6 +1463,7 @@ process.on('message', (message: unknown) => {
       error: null,
       leased: false,
       released: false,
+      leaseEnded: false,
       reasoningTail: '',
       loopDetected: false,
       warning: null,
@@ -1421,7 +1485,13 @@ process.on('message', (message: unknown) => {
   }
 
   if (input.type === 'grant' && input.jobId) {
-    handleGrant(input.jobId, Number(input.cursor) || 0, input.generation);
+    handleGrant(
+      input.jobId,
+      Number(input.cursor) || 0,
+      input.generation,
+      Number(input.maxChars ?? 2000) || 2000,
+      Number(input.maxMs ?? 80) || 80,
+    );
     return;
   }
 

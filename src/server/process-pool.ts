@@ -22,7 +22,7 @@ interface LeaseEnd {
   type: 'leased_end';
   jobId: string;
   generation: string;
-  status: 'done' | 'error';
+  status: 'done' | 'error' | 'yielded';
   text: string;
   error: string | null;
   warning: string | null;
@@ -60,6 +60,7 @@ interface RunningJob {
   payload: DiscussionWorkerJob;
   cursor: number;
   startedAt: number;
+  lastActivityAt: number;
   emitted: string[];
   settled: boolean;
 }
@@ -111,6 +112,20 @@ function leaseTimeoutMs(): number {
   const value = Number(process.env.DISCUSSION_LEASE_TIMEOUT_MS ?? 120000);
   if (!Number.isFinite(value)) return 120000;
   return Math.max(1000, Math.floor(value));
+}
+
+/** 每个时间片最多发送多少正文字符 */
+function sliceMaxChars(): number {
+  const value = Number(process.env.DISCUSSION_SLICE_MAX_CHARS ?? 2000);
+  if (!Number.isFinite(value)) return 2000;
+  return Math.max(200, Math.min(20000, Math.floor(value)));
+}
+
+/** 每个时间片最多占用多少毫秒 */
+function sliceMaxMs(): number {
+  const value = Number(process.env.DISCUSSION_SLICE_MAX_MS ?? 80);
+  if (!Number.isFinite(value)) return 80;
+  return Math.max(10, Math.min(1000, Math.floor(value)));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -421,6 +436,8 @@ class DiscussionProcessPool {
         jobId: job.id,
         generation: job.generation,
         cursor: job.cursor,
+        maxChars: sliceMaxChars(),
+        maxMs: sliceMaxMs(),
       });
     });
   }
@@ -470,6 +487,7 @@ class DiscussionProcessPool {
       payload: { ...job.payload, jobId: job.id },
       cursor: 0,
       startedAt: 0,
+      lastActivityAt: Date.now(),
       emitted: [],
       settled: false,
     }));
@@ -485,6 +503,8 @@ class DiscussionProcessPool {
     };
 
     assignQueued();
+
+    let sliceCursor = 0;
 
     while (queue.length > 0 || this.slots.some((slot) => slot.current)) {
       if (signal?.aborted) {
@@ -507,9 +527,17 @@ class DiscussionProcessPool {
         .filter(({ job }) => !job.settled)
         .sort((a, b) => a.job.ordinal - b.job.ordinal);
 
+      if (active.length === 0) {
+        await sleep(pollIntervalMs());
+        continue;
+      }
+
+      sliceCursor %= active.length;
+      const orderedActive = [...active.slice(sliceCursor), ...active.slice(0, sliceCursor)];
+
       let progressed = false;
 
-      for (const { slot, job } of active) {
+      for (const { slot, job } of orderedActive) {
         if (slot.current?.id !== job.id || job.settled) continue;
 
         let result: PollResult;
@@ -526,6 +554,15 @@ class DiscussionProcessPool {
 
         if (result.jobId !== job.id || job.settled) continue;
 
+        if (
+          result.chunks.length > 0 ||
+          result.toolEvents.length > 0 ||
+          result.warning ||
+          result.status !== 'running'
+        ) {
+          job.lastActivityAt = Date.now();
+        }
+
         if (result.warning) {
           await safeHandler(() => handlers.onWarning?.(job.id, result.warning!));
         }
@@ -541,7 +578,7 @@ class DiscussionProcessPool {
         }
 
         if (result.chunks.length === 0 && result.status === 'running') {
-          if (Date.now() - job.startedAt > jobTimeoutMs()) {
+          if (Date.now() - job.lastActivityAt > jobTimeoutMs()) {
             slot.child?.kill('SIGKILL');
             slot.child = null;
             await this.finishJob(slot, job, 'error', '模型子进程生成超时');
@@ -580,6 +617,12 @@ class DiscussionProcessPool {
 
           if (ended.toolEvents.length > 0) {
             await safeHandler(() => handlers.onToolEvents?.(job.id, ended.toolEvents));
+          }
+
+          if (ended.status === 'yielded') {
+            sliceCursor = (active.findIndex((item) => item.job.id === job.id) + 1) % active.length;
+            progressed = true;
+            break;
           }
 
           if (ended.status === 'done') {
