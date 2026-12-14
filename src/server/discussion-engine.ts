@@ -413,9 +413,10 @@ async function runDiscussionRoundStreamLocked(
     const member = memberByJob.get(jobId);
     const messageId = messageByJob.get(jobId);
     const aborted = signal?.aborted || errorText === '已停止';
+    const anomaly = errorText.includes('检测到思考异常');
 
     if (messageId !== undefined) {
-      const content = aborted ? '已停止' : `调用失败：${errorText}`;
+      const content = aborted ? '已停止' : anomaly ? errorText : `调用失败：${errorText}`;
       await updateMessage(messageId, {
         content,
         status: aborted ? 'stopped' : 'error',
@@ -432,7 +433,9 @@ async function runDiscussionRoundStreamLocked(
     if (member) {
       const notice = aborted
         ? `成员「${member.agent.name}」本轮已停止。`
-        : `成员「${member.agent.name}」本轮调用失败：${errorText}`;
+        : anomaly
+          ? `成员「${member.agent.name}」${errorText}。本轮已自动跳过。`
+          : `成员「${member.agent.name}」本轮调用失败：${errorText}`;
       await appendSystemNotice(sessionId, notice);
       emit({ type: 'system', content: notice });
     }

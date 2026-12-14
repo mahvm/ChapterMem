@@ -27,6 +27,8 @@ interface SlotState {
   error: string | null;
   leased: boolean;
   released: boolean;
+  reasoningTail: string;
+  loopDetected: boolean;
 }
 
 type WorkerIncoming =
@@ -121,6 +123,8 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
     error: null,
     leased: false,
     released: false,
+    reasoningTail: '',
+    loopDetected: false,
   };
   slots.set(job.jobId, slot);
 
@@ -133,6 +137,9 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
       messages: buildTurns(job),
       signal: controller.signal,
       disableThinking: job.disableThinking,
+      onReasoning: (piece) => {
+        handleReasoning(slot, piece, controller);
+      },
       onDelta: (piece) => {
         if (slot.status !== 'running') return;
 
@@ -163,6 +170,65 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
   } finally {
     controllers.delete(job.jobId);
   }
+}
+
+function normalizeReasoning(text: string): string {
+  return text.replace(/\s+/g, '').replace(/[「」『』“”"《》]/g, '');
+}
+
+function isMeaninglessSymbols(text: string): boolean {
+  if (!text) return false;
+  return !/[\p{L}\p{N}]/u.test(text);
+}
+
+/**
+ * 返回检测到的循环原因；没有异常返回 null。
+ * 只监听 reasoning，不把思考内容发给界面。
+ */
+function detectReasoningLoop(tail: string): string | null {
+  const compact = normalizeReasoning(tail);
+  if (compact.length < 24) return null;
+
+  // 短符号连续刷屏
+  if (isMeaninglessSymbols(compact) && compact.length >= 20) {
+    const unit = compact.slice(0, 1);
+    if (unit && compact.split(unit).length - 1 >= 12) {
+      return '思考中出现连续符号循环';
+    }
+  }
+
+  // 末尾出现同一短模式连续重复
+  for (let length = 2; length <= 12; length += 1) {
+    const repeats = 6;
+    const segment = compact.slice(-length * repeats);
+    if (segment.length !== length * repeats) continue;
+
+    const pattern = segment.slice(0, length);
+    let repeated = true;
+    for (let i = length; i < segment.length; i += length) {
+      if (segment.slice(i, i + length) !== pattern) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return '思考中出现连续重复片段';
+  }
+
+  return null;
+}
+
+function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
+  if (slot.status !== 'running' || slot.loopDetected) return;
+
+  slot.reasoningTail = (slot.reasoningTail + piece).slice(-400);
+  const reason = detectReasoningLoop(slot.reasoningTail);
+  if (!reason) return;
+
+  slot.loopDetected = true;
+  slot.error = `检测到思考异常：${reason}，已自动中止本轮`;
+  slot.status = 'error';
+  controller.abort();
+  maybeRelease(slot);
 }
 
 function handlePoll(jobId: string, cursor: number): void {
