@@ -450,6 +450,15 @@ async function runDiscussionRoundStreamLocked(
           emit({ type: 'agent_delta', messageId, text });
         }
       },
+      onWarning: async (jobId, warning) => {
+        const member = memberByJob.get(jobId);
+        const content = member
+          ? `成员「${member.agent.name}」${warning}`
+          : warning;
+
+        await appendSystemNotice(sessionId, content);
+        emit({ type: 'system', content });
+      },
       onDone: finalizeDone,
       onError: finalizeError,
     },

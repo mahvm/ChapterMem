@@ -29,6 +29,7 @@ interface SlotState {
   released: boolean;
   reasoningTail: string;
   loopDetected: boolean;
+  warning: string | null;
 }
 
 type WorkerIncoming =
@@ -38,9 +39,9 @@ type WorkerIncoming =
   | { type: 'abort'; jobId: string };
 
 type WorkerOutgoing =
-  | { type: 'poll_result'; jobId: string; cursor: number; chunks: string[]; status: WorkerState; text: string; error: string | null }
+  | { type: 'poll_result'; jobId: string; cursor: number; chunks: string[]; status: WorkerState; text: string; error: string | null; warning: string | null }
   | { type: 'leased_delta'; jobId: string; text: string }
-  | { type: 'leased_end'; jobId: string; status: 'done' | 'error'; text: string; error: string | null }
+  | { type: 'leased_end'; jobId: string; status: 'done' | 'error'; text: string; error: string | null; warning: string | null }
   | { type: 'run_ack'; jobId: string };
 
 const slots = new Map<string, SlotState>();
@@ -108,6 +109,7 @@ function maybeRelease(slot: SlotState): void {
     status: slot.status === 'error' ? 'error' : 'done',
     text: slot.resultText,
     error: slot.error,
+    warning: slot.warning,
   });
 
   slots.delete(slot.jobId!);
@@ -125,6 +127,7 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
     released: false,
     reasoningTail: '',
     loopDetected: false,
+    warning: null,
   };
   slots.set(job.jobId, slot);
 
@@ -138,7 +141,7 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
       signal: controller.signal,
       disableThinking: job.disableThinking,
       onReasoning: (piece) => {
-        handleReasoning(slot, piece, controller);
+        handleReasoning(slot, piece);
       },
       onDelta: (piece) => {
         if (slot.status !== 'running') return;
@@ -232,7 +235,7 @@ function detectReasoningLoop(tail: string): string | null {
   return detectSymbolLoop(tail) ?? detectRepeatedSentence(tail);
 }
 
-function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
+function handleReasoning(slot: SlotState, piece: string): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
 
   slot.reasoningTail = (slot.reasoningTail + piece).slice(-6000);
@@ -240,10 +243,8 @@ function handleReasoning(slot: SlotState, piece: string, controller: AbortContro
   if (!reason) return;
 
   slot.loopDetected = true;
-  slot.error = `检测到思考异常：${reason}，已自动中止本轮`;
-  slot.status = 'error';
-  controller.abort();
-  maybeRelease(slot);
+  slot.warning = `检测到思考异常：${reason}。本轮仍在继续，请由用户决定是否处理。`;
+  // 只上报，不中止模型请求，也不改变 worker 状态
 }
 
 function handlePoll(jobId: string, cursor: number): void {
@@ -257,9 +258,13 @@ function handlePoll(jobId: string, cursor: number): void {
       status: 'idle',
       text: '',
       error: '任务不存在',
+      warning: null,
     });
     return;
   }
+
+  const warning = slot.warning;
+  slot.warning = null;
 
   send({
     type: 'poll_result',
@@ -269,6 +274,7 @@ function handlePoll(jobId: string, cursor: number): void {
     status: slot.status,
     text: slot.resultText,
     error: slot.error,
+    warning,
   });
 }
 
@@ -281,6 +287,7 @@ function handleGrant(jobId: string, cursor: number): void {
       status: 'error',
       text: '',
       error: '任务不存在',
+      warning: null,
     });
     return;
   }

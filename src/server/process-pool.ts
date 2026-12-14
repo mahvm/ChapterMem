@@ -13,6 +13,7 @@ interface PollResult {
   status: WorkerState;
   text: string;
   error: string | null;
+  warning: string | null;
 }
 
 interface LeaseEnd {
@@ -21,6 +22,7 @@ interface LeaseEnd {
   status: 'done' | 'error';
   text: string;
   error: string | null;
+  warning: string | null;
 }
 
 interface Slot {
@@ -66,6 +68,7 @@ export interface PoolJob {
 export interface PoolHandlers {
   onStart?: (job: PoolJob) => void | Promise<void>;
   onDelta: (jobId: string, text: string) => void | Promise<void>;
+  onWarning?: (jobId: string, warning: string) => void | Promise<void>;
   onDone: (jobId: string, text: string) => void | Promise<void>;
   onError: (jobId: string, error: string) => void | Promise<void>;
 }
@@ -497,6 +500,10 @@ class DiscussionProcessPool {
 
         if (result.jobId !== job.id || job.settled) continue;
 
+        if (result.warning) {
+          await safeHandler(() => handlers.onWarning?.(job.id, result.warning!));
+        }
+
         if (result.status === 'idle') {
           await this.finishJob(slot, job, 'error', result.error || '任务不存在');
           progressed = true;
@@ -536,6 +543,10 @@ class DiscussionProcessPool {
           }
 
           if (job.settled) break;
+
+          if (ended.warning) {
+            await safeHandler(() => handlers.onWarning?.(job.id, ended.warning!));
+          }
 
           if (ended.status === 'done') {
             await this.finishJob(
