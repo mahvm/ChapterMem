@@ -205,6 +205,98 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
         </p>
       </div>
 
+      <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div className="mb-3 text-sm font-medium text-zinc-800 dark:text-zinc-100">
+          工具策略
+        </div>
+
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            工具白名单（逗号分隔；留空表示全部只读工具）
+          </span>
+          <input
+            name="toolAllowlist"
+            defaultValue={(agent?.toolPolicy.allowlist ?? []).join(', ')}
+            placeholder="list_worker_files, read_worker_file, web_search, web_fetch"
+            className={inputClass}
+          />
+        </label>
+
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">工具轮次上限</span>
+            <input
+              name="toolMaxRounds"
+              type="number"
+              min={2}
+              max={50}
+              defaultValue={agent?.toolPolicy.maxRounds ?? 8}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">工具调用总上限</span>
+            <input
+              name="toolMaxCalls"
+              type="number"
+              min={4}
+              max={200}
+              defaultValue={agent?.toolPolicy.maxCalls ?? 20}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">重复提醒次数</span>
+            <input
+              name="toolRepeatNoteAt"
+              type="number"
+              min={2}
+              max={10}
+              defaultValue={agent?.toolPolicy.repeatNoteAt ?? 3}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">重复阻断次数</span>
+            <input
+              name="toolRepeatStopAt"
+              type="number"
+              min={3}
+              max={50}
+              defaultValue={agent?.toolPolicy.repeatStopAt ?? 5}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">最终化尝试次数</span>
+            <input
+              name="toolFinalizationAttempts"
+              type="number"
+              min={1}
+              max={4}
+              defaultValue={agent?.toolPolicy.finalizationAttempts ?? 2}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">联网工具超时（ms）</span>
+            <input
+              name="toolWebTimeoutMs"
+              type="number"
+              min={1000}
+              max={120000}
+              step={1000}
+              defaultValue={agent?.toolPolicy.webTimeoutMs ?? 30000}
+              className={inputClass}
+            />
+          </label>
+        </div>
+
+        <p className="mt-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+          白名单为空表示允许全部只读工具。写文件、删除、数据库修改等工具永远不开放。
+        </p>
+      </div>
+
       <div className="flex items-center gap-3">
         <SubmitButton label={agent ? '保存修改' : '添加智能体'} />
         {state?.error && (

@@ -34,6 +34,26 @@ function parseAgentForm(formData: FormData) {
   const searchApiKey = String(formData.get('searchApiKey') ?? '').trim();
   const clearSearchKey = formData.get('clearSearchKey') === 'on';
   const searchMaxResults = Number(formData.get('searchMaxResults') ?? 5);
+  const toolAllowlist = String(formData.get('toolAllowlist') ?? '')
+    .split(/[，,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const toolMaxRounds = Number(formData.get('toolMaxRounds') ?? 8);
+  const toolMaxCalls = Number(formData.get('toolMaxCalls') ?? 20);
+  const toolRepeatNoteAt = Number(formData.get('toolRepeatNoteAt') ?? 3);
+  const toolRepeatStopAt = Number(formData.get('toolRepeatStopAt') ?? 5);
+  const toolFinalizationAttempts = Number(formData.get('toolFinalizationAttempts') ?? 2);
+  const toolWebTimeoutMs = Number(formData.get('toolWebTimeoutMs') ?? 30000);
+
+  const toolPolicy = {
+    allowlist: toolAllowlist,
+    maxRounds: toolMaxRounds,
+    maxCalls: toolMaxCalls,
+    repeatNoteAt: toolRepeatNoteAt,
+    repeatStopAt: toolRepeatStopAt,
+    finalizationAttempts: toolFinalizationAttempts,
+    webTimeoutMs: toolWebTimeoutMs,
+  };
 
   return {
     name,
@@ -51,6 +71,7 @@ function parseAgentForm(formData: FormData) {
     searchApiKey,
     clearSearchKey,
     searchMaxResults,
+    toolPolicy,
   };
 }
 
@@ -93,6 +114,48 @@ function validateAgentForm(parsed: ReturnType<typeof parseAgentForm>): string | 
   ) {
     return '搜索结果条数需在 1–20 之间';
   }
+
+  const allowedTools = new Set([
+    'list_worker_files',
+    'read_worker_file',
+    'search_worker_files',
+    'web_fetch',
+    'web_search',
+  ]);
+  if (parsed.toolPolicy.allowlist.some((name) => !allowedTools.has(name))) {
+    return '工具白名单只能包含：list_worker_files、read_worker_file、search_worker_files、web_fetch、web_search';
+  }
+  const policy = parsed.toolPolicy;
+  if (!Number.isInteger(policy.maxRounds) || policy.maxRounds < 2 || policy.maxRounds > 50) {
+    return '工具轮次需在 2–50 之间';
+  }
+  if (!Number.isInteger(policy.maxCalls) || policy.maxCalls < 4 || policy.maxCalls > 200) {
+    return '工具调用次数需在 4–200 之间';
+  }
+  if (!Number.isInteger(policy.repeatNoteAt) || policy.repeatNoteAt < 2 || policy.repeatNoteAt > 10) {
+    return '重复提醒次数需在 2–10 之间';
+  }
+  if (!Number.isInteger(policy.repeatStopAt) || policy.repeatStopAt < 3 || policy.repeatStopAt > 50) {
+    return '重复阻断次数需在 3–50 之间';
+  }
+  if (policy.repeatStopAt <= policy.repeatNoteAt) {
+    return '重复阻断次数必须大于重复提醒次数';
+  }
+  if (
+    !Number.isInteger(policy.finalizationAttempts) ||
+    policy.finalizationAttempts < 1 ||
+    policy.finalizationAttempts > 4
+  ) {
+    return '最终化尝试次数需在 1–4 之间';
+  }
+  if (
+    !Number.isInteger(policy.webTimeoutMs) ||
+    policy.webTimeoutMs < 1000 ||
+    policy.webTimeoutMs > 120000
+  ) {
+    return '联网工具超时需在 1000–120000ms 之间';
+  }
+
   return null;
 }
 
@@ -118,6 +181,7 @@ export async function createAgentAction(
     searchEndpoint: parsed.searchEndpoint,
     searchApiKey: parsed.searchApiKey || null,
     searchMaxResults: parsed.searchMaxResults,
+    toolPolicy: parsed.toolPolicy,
   });
 
   revalidatePath('/discussions/agents');
@@ -158,6 +222,7 @@ export async function updateAgentAction(
     searchEndpoint: parsed.searchEndpoint,
     searchApiKey: finalSearchKey,
     searchMaxResults: parsed.searchMaxResults,
+    toolPolicy: parsed.toolPolicy,
   });
 
   revalidatePath('/discussions/agents');

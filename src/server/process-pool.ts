@@ -8,6 +8,7 @@ type FinishStatus = 'done' | 'error';
 interface PollResult {
   type: 'poll_result';
   jobId: string;
+  generation: string;
   cursor: number;
   chunks: string[];
   status: WorkerState;
@@ -20,6 +21,7 @@ interface PollResult {
 interface LeaseEnd {
   type: 'leased_end';
   jobId: string;
+  generation: string;
   status: 'done' | 'error';
   text: string;
   error: string | null;
@@ -53,6 +55,7 @@ interface Slot {
 
 interface RunningJob {
   id: string;
+  generation: string;
   ordinal: number;
   payload: DiscussionWorkerJob;
   cursor: number;
@@ -150,7 +153,16 @@ class DiscussionProcessPool {
       const poll = message as
         | PollResult
         | (LeaseEnd & { type: 'leased_end' })
-        | { type: 'leased_delta'; jobId: string; text: string };
+        | { type: 'leased_delta'; jobId: string; generation: string; text: string };
+      const expectedGeneration = slot.current?.generation;
+
+      if (
+        typeof poll?.generation === 'string' &&
+        expectedGeneration &&
+        poll.generation !== expectedGeneration
+      ) {
+        return;
+      }
 
       if (poll?.type === 'poll_result') {
         const waiter = slot.waiter;
@@ -350,7 +362,12 @@ class DiscussionProcessPool {
       }, pollTimeoutMs());
 
       slot.waiter = { jobId: job.id, resolve, reject, timer };
-      this.send(slot, { type: 'poll', jobId: job.id, cursor: job.cursor });
+      this.send(slot, {
+        type: 'poll',
+        jobId: job.id,
+        generation: job.generation,
+        cursor: job.cursor,
+      });
     });
   }
 
@@ -399,14 +416,19 @@ class DiscussionProcessPool {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      this.send(slot, { type: 'grant', jobId: job.id, cursor: job.cursor });
+      this.send(slot, {
+        type: 'grant',
+        jobId: job.id,
+        generation: job.generation,
+        cursor: job.cursor,
+      });
     });
   }
 
   private abort(slot: Slot, job: RunningJob): void {
     if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) return;
     try {
-      slot.child.send({ type: 'abort', jobId: job.id });
+      slot.child.send({ type: 'abort', jobId: job.id, generation: job.generation });
     } catch {
       // 子进程可能已经退出
     }
@@ -443,6 +465,7 @@ class DiscussionProcessPool {
     const ordered = [...jobs].sort((a, b) => a.ordinal - b.ordinal);
     const queue: RunningJob[] = ordered.map((job) => ({
       id: job.id,
+      generation: job.payload.owner?.generation ?? job.id,
       ordinal: job.ordinal,
       payload: { ...job.payload, jobId: job.id },
       cursor: 0,

@@ -5,6 +5,7 @@ import {
   type ChatTurn,
 } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
+import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
 export interface DiscussionSearchConfig {
   enabled: boolean;
@@ -14,8 +15,16 @@ export interface DiscussionSearchConfig {
   maxResults: number;
 }
 
+export interface DiscussionWorkerOwner {
+  sessionId: string;
+  roundId: string;
+  agentId: string;
+  generation: string;
+}
+
 export interface DiscussionWorkerJob {
   jobId: string;
+  owner?: DiscussionWorkerOwner;
   settings: AiSettings;
   agent: {
     id: string;
@@ -28,6 +37,7 @@ export interface DiscussionWorkerJob {
   question: string;
   disableThinking: boolean;
   search: DiscussionSearchConfig;
+  toolPolicy?: DiscussionToolPolicy;
 }
 
 export type ToolStatus = 'ok' | 'empty' | 'warning' | 'error' | 'blocked';
@@ -41,6 +51,8 @@ export interface ToolEvent {
   status?: ToolStatus;
   code?: string;
   toolCallId?: string;
+  evidence?: DiscussionEvidence[];
+  details?: Record<string, unknown>;
 }
 
 interface ToolExecutionResult {
@@ -48,12 +60,326 @@ interface ToolExecutionResult {
   summary: string;
   ok: boolean;
   status?: ToolStatus;
+  evidence?: DiscussionEvidence[];
+  details?: Record<string, unknown>;
+}
+
+interface ToolExecutionContext {
+  toolCallId: string;
+  evidence: DiscussionEvidence[];
+}
+
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type JsonObject = Record<string, JsonValue>;
+
+function addEvidence(
+  ctx: ToolExecutionContext,
+  input: Omit<DiscussionEvidence, 'id' | 'toolCallId'>,
+): DiscussionEvidence {
+  const item: DiscussionEvidence = {
+    ...input,
+    id: `E${ctx.evidence.length + 1}`,
+    toolCallId: ctx.toolCallId,
+  };
+  ctx.evidence.push(item);
+  return item;
+}
+
+function validateJsonValue(
+  schema: JsonValue,
+  value: unknown,
+  path: string,
+): string[] {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return [];
+  const rule = schema as JsonObject;
+  const type = typeof rule.type === 'string' ? rule.type : '';
+
+  if (Array.isArray(rule.enum) && !rule.enum.includes(value as JsonValue)) {
+    return [`${path} 必须是 ${rule.enum.join(' / ')} 之一`];
+  }
+
+  if (type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return [`${path || '参数'} 必须是对象`];
+    }
+    const source = value as Record<string, unknown>;
+    const errors: string[] = [];
+    const properties = rule.properties && typeof rule.properties === 'object' && !Array.isArray(rule.properties)
+      ? (rule.properties as JsonObject)
+      : {};
+    const required = Array.isArray(rule.required) ? rule.required.map(String) : [];
+
+    for (const key of required) {
+      if (!(key in source) || source[key] === undefined || source[key] === null || source[key] === '') {
+        errors.push(`缺少参数 ${key}`);
+      }
+    }
+
+    for (const [key, item] of Object.entries(source)) {
+      if (key in properties) {
+        errors.push(...validateJsonValue(properties[key], item, path ? `${path}.${key}` : key));
+      } else if (rule.additionalProperties === false) {
+        errors.push(`未知参数 ${key}`);
+      }
+    }
+
+    return errors;
+  }
+
+  if (type === 'string') {
+    if (typeof value !== 'string') return [`${path} 必须是字符串`];
+    const min = Number(rule.minLength ?? 0);
+    if (value.length < min) return [`${path} 不能为空`];
+    return [];
+  }
+
+  if (type === 'integer' || type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return [`${path} 必须是${type === 'integer' ? '整数' : '数字'}`];
+    }
+    if (type === 'integer' && !Number.isInteger(value)) return [`${path} 必须是整数`];
+    if (typeof rule.minimum === 'number' && value < rule.minimum) {
+      return [`${path} 不能小于 ${rule.minimum}`];
+    }
+    if (typeof rule.maximum === 'number' && value > rule.maximum) {
+      return [`${path} 不能大于 ${rule.maximum}`];
+    }
+    return [];
+  }
+
+  if (type === 'boolean' && typeof value !== 'boolean') {
+    return [`${path} 必须是布尔值`];
+  }
+
+  return [];
+}
+
+interface AgentTool {
+  name: string;
+  label: string;
+  description: string;
+  parameters: JsonObject;
+  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
+  execute: (input: {
+    args: Record<string, unknown>;
+    signal: AbortSignal;
+    toolCallId: string;
+    evidence: DiscussionEvidence[];
+  }) => Promise<ToolExecutionResult>;
+}
+
+function jsonSchema(type: 'object', properties: JsonObject, required: string[] = []): JsonObject {
+  return {
+    type,
+    properties,
+    required,
+    additionalProperties: false,
+  };
+}
+
+function normalizeWorkerPolicy(policy?: DiscussionToolPolicy): DiscussionToolPolicy {
+  const source = policy ?? ({} as DiscussionToolPolicy);
+  const numberOr = (value: unknown, fallback: number) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
+  return {
+    allowlist: Array.isArray(source.allowlist) ? source.allowlist.map(String).filter(Boolean) : [],
+    maxRounds: Math.max(2, Math.min(50, Math.floor(numberOr(source.maxRounds, 8)))),
+    maxCalls: Math.max(4, Math.min(200, Math.floor(numberOr(source.maxCalls, 20)))),
+    repeatNoteAt: Math.max(2, Math.min(10, Math.floor(numberOr(source.repeatNoteAt, 3)))),
+    repeatStopAt: Math.max(3, Math.min(50, Math.floor(numberOr(source.repeatStopAt, 5)))),
+    finalizationAttempts: Math.max(
+      1,
+      Math.min(4, Math.floor(numberOr(source.finalizationAttempts, 2))),
+    ),
+    webTimeoutMs: Math.max(
+      1000,
+      Math.min(120000, Math.floor(numberOr(source.webTimeoutMs, 30000))),
+    ),
+  };
+}
+
+function normalizeString(args: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = typeof args[key] === 'string' ? args[key].trim() : args[key];
+  return value === undefined ? args : { ...args, [key]: value };
+}
+
+function normalizeInteger(
+  args: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  min: number,
+  max: number,
+): Record<string, unknown> {
+  const value = Number(args[key] ?? fallback);
+  const normalized = Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : fallback;
+  return { ...args, [key]: normalized };
+}
+
+function collectEvidence(
+  name: string,
+  args: Record<string, unknown>,
+  result: ToolExecutionResult,
+  ctx: ToolExecutionContext & { policy: DiscussionToolPolicy },
+): DiscussionEvidence[] {
+  const before = ctx.evidence.length;
+  const maxEvidence = 80;
+
+  const push = (input: Omit<DiscussionEvidence, 'id' | 'toolCallId'>) => {
+    if (ctx.evidence.length >= maxEvidence) return;
+    addEvidence(ctx, input);
+  };
+
+  if (name === 'web_search') {
+    const details = result.details ?? {};
+    const results = Array.isArray(details.results) ? details.results : [];
+    for (const item of results.slice(0, ctx.policy.maxCalls)) {
+      const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      push({
+        kind: 'web',
+        title: String(row.title ?? '搜索结果'),
+        ref: String(row.url ?? ''),
+        snippet: String(row.snippet ?? '').slice(0, 500),
+      });
+    }
+  } else if (name === 'web_fetch') {
+    const url = String(args.url ?? '');
+    push({
+      kind: 'fetch',
+      title: url ? new URL(url).hostname : '网页',
+      ref: url,
+      snippet: result.content.slice(0, 500),
+    });
+  } else if (name === 'read_worker_file') {
+    const fileName = String(result.details?.name ?? args.name ?? args.file ?? '私有资料');
+    push({
+      kind: 'file',
+      title: fileName,
+      ref: `${fileName}#${String(result.details?.start ?? 0)}`,
+      snippet: result.content.slice(0, 500),
+    });
+  } else if (name === 'search_worker_files') {
+    push({
+      kind: 'file',
+      title: '私有资料搜索',
+      ref: String(args.query ?? ''),
+      snippet: result.content.slice(0, 500),
+    });
+  }
+
+  const created = ctx.evidence.slice(before);
+  if (created.length === 0) return [];
+
+  const index = `【证据编号】\n${created
+    .map((item) => `[${item.id}] ${item.title}${item.ref ? `｜${item.ref}` : ''}`)
+    .join('\n')}`;
+
+  result.content = `${result.content}\n\n${index}`.slice(0, 20000);
+  result.evidence = created;
+  return created;
+}
+
+function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy): AgentTool[] {
+  const allowed = policy.allowlist.length > 0 ? new Set(policy.allowlist) : null;
+  const toolList: AgentTool[] = [
+    {
+      name: 'list_worker_files',
+      label: '列出私有资料',
+      description: '列出当前智能体自己的资料文件。',
+      parameters: jsonSchema('object', {}),
+      execute: async ({ signal }) =>
+        executeReadOnlyTool('list_worker_files', {}, job, signal, policy),
+    },
+    {
+      name: 'read_worker_file',
+      label: '读取私有资料',
+      description: '读取当前智能体私有资料的一个片段。',
+      parameters: jsonSchema(
+        'object',
+        {
+          name: { type: 'string', minLength: 1, description: '文件名或文件名片段' },
+          start: { type: 'integer', minimum: 0, maximum: 1000000 },
+          length: { type: 'integer', minimum: 200, maximum: 20000 },
+        },
+        ['name'],
+      ),
+      prepareArguments: (args) => {
+        const prepared = normalizeString(args, 'name');
+        return normalizeInteger(normalizeInteger(prepared, 'start', 0, 0, 1000000), 'length', 8000, 200, 20000);
+      },
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('read_worker_file', args, job, signal, policy),
+    },
+    {
+      name: 'search_worker_files',
+      label: '搜索私有资料',
+      description: '在当前智能体私有资料中搜索关键词。',
+      parameters: jsonSchema(
+        'object',
+        {
+          query: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 20 },
+        },
+        ['query'],
+      ),
+      prepareArguments: (args) =>
+        normalizeInteger(normalizeString(args, 'query'), 'limit', 5, 1, 20),
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('search_worker_files', args, job, signal, policy),
+    },
+    {
+      name: 'web_fetch',
+      label: '抓取网页',
+      description: '读取一个网页 URL 的正文，用于查看搜索结果的具体内容。',
+      parameters: jsonSchema(
+        'object',
+        { url: { type: 'string', minLength: 1 } },
+        ['url'],
+      ),
+      prepareArguments: (args) => normalizeString(args, 'url'),
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('web_fetch', args, job, signal, policy),
+    },
+  ];
+
+  if (job.search.enabled && job.search.provider !== 'none') {
+    toolList.push({
+      name: 'web_search',
+      label: '联网搜索',
+      description:
+        '联网搜索。返回标题、URL 和摘要；必要时可继续调用 web_fetch 读取 URL，或再次调用 web_search 换关键词验证。',
+      parameters: jsonSchema(
+        'object',
+        { query: { type: 'string', minLength: 1 } },
+        ['query'],
+      ),
+      prepareArguments: (args) => normalizeString(args, 'query'),
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('web_search', args, job, signal, policy),
+    });
+  }
+
+  return allowed ? toolList.filter((tool) => allowed.has(tool.name)) : toolList;
+}
+
+function toChatToolDefinitions(tools: AgentTool[]): ChatToolDefinition[] {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters as Record<string, unknown>,
+    },
+  }));
 }
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
 interface SlotState {
   jobId: string;
+  generation: string;
   status: WorkerState;
   buffer: string[];
   pending: string[];
@@ -69,14 +395,15 @@ interface SlotState {
 
 type WorkerIncoming =
   | { type: 'run'; job: DiscussionWorkerJob }
-  | { type: 'poll'; jobId: string; cursor: number }
-  | { type: 'grant'; jobId: string; cursor: number }
-  | { type: 'abort'; jobId: string };
+  | { type: 'poll'; jobId: string; cursor: number; generation?: string }
+  | { type: 'grant'; jobId: string; cursor: number; generation?: string }
+  | { type: 'abort'; jobId: string; generation?: string };
 
 type WorkerOutgoing =
   | {
       type: 'poll_result';
       jobId: string;
+      generation: string;
       cursor: number;
       chunks: string[];
       status: WorkerState;
@@ -85,17 +412,18 @@ type WorkerOutgoing =
       warning: string | null;
       toolEvents: ToolEvent[];
     }
-  | { type: 'leased_delta'; jobId: string; text: string }
+  | { type: 'leased_delta'; jobId: string; generation: string; text: string }
   | {
       type: 'leased_end';
       jobId: string;
+      generation: string;
       status: 'done' | 'error';
       text: string;
       error: string | null;
       warning: string | null;
       toolEvents: ToolEvent[];
     }
-  | { type: 'run_ack'; jobId: string };
+  | { type: 'run_ack'; jobId: string; generation: string };
 
 const slots = new Map<string, SlotState>();
 const controllers = new Map<string, AbortController>();
@@ -151,6 +479,7 @@ function maybeRelease(slot: SlotState): void {
   send({
     type: 'leased_end',
     jobId: slot.jobId!,
+    generation: slot.generation,
     status: slot.status === 'error' ? 'error' : 'done',
     text: slot.resultText,
     error: slot.error,
@@ -191,18 +520,18 @@ function htmlToText(html: string): string {
     .trim();
 }
 
-function webToolTimeoutMs(): number {
+function webToolTimeoutMs(policy?: DiscussionToolPolicy): number {
+  if (policy?.webTimeoutMs) return policy.webTimeoutMs;
   const value = Number(process.env.DISCUSSION_WEB_TOOL_TIMEOUT_MS ?? 30000);
   if (!Number.isFinite(value)) return 30000;
   return Math.max(1000, Math.min(120000, Math.floor(value)));
 }
 
-function networkErrorMessage(prefix: string, err: unknown): string {
+function networkErrorMessage(prefix: string, err: unknown, timeout: number): string {
   const message = err instanceof Error ? err.message : String(err);
-  const timeout = webToolTimeoutMs();
 
   if (/abort|timeout/i.test(message)) {
-    return `${prefix}超时：等待网络响应超过 ${timeout}ms。可增大 DISCUSSION_WEB_TOOL_TIMEOUT_MS，或稍后重试。`;
+    return `${prefix}超时：等待网络响应超过 ${timeout}ms。可调整该智能体的联网工具超时，或稍后重试。`;
   }
 
   return `${prefix}失败：${message}`;
@@ -218,8 +547,10 @@ async function searchWithProvider(
   query: string,
   config: DiscussionSearchConfig,
   signal: AbortSignal,
+  policy: DiscussionToolPolicy,
 ): Promise<SearchResult[]> {
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]);
+  const timeoutMs = webToolTimeoutMs(policy);
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const limit = Math.min(20, Math.max(1, config.maxResults || 5));
 
   if (config.provider === 'searxng') {
@@ -330,7 +661,9 @@ async function executeReadOnlyTool(
   args: Record<string, unknown>,
   job: DiscussionWorkerJob,
   signal: AbortSignal,
-): Promise<{ content: string; summary: string; ok: boolean }> {
+  policy: DiscussionToolPolicy,
+): Promise<ToolExecutionResult> {
+  const timeoutMs = webToolTimeoutMs(policy);
   if (name === 'list_worker_files') {
     const list = job.files.map((file) => `${file.name}（${file.content.length}字）`).join('\n') || '（没有资料文件）';
     return { content: list, summary: '列出私有资料', ok: true };
@@ -401,7 +734,7 @@ async function executeReadOnlyTool(
 
     try {
       const res = await fetch(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         headers: {
           'User-Agent': 'Mozilla/5.0 ChapterMemResearch',
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
@@ -413,7 +746,7 @@ async function executeReadOnlyTool(
       return { content: text, summary: `抓取网页 ${url.slice(0, 120)}`, ok: true };
     } catch (err) {
       return {
-        content: networkErrorMessage('抓取网页', err),
+        content: networkErrorMessage('抓取网页', err, timeoutMs),
         summary: `抓取网页 ${url.slice(0, 120)}`,
         ok: false,
       };
@@ -433,15 +766,22 @@ async function executeReadOnlyTool(
     }
 
     try {
-      const results = await searchWithProvider(query, job.search, signal);
+      const results = await searchWithProvider(query, job.search, signal, policy);
       return {
         content: formatSearchResults(job.search.provider, query, results).slice(0, 20000),
         summary: `联网搜索 ${query}｜${job.search.provider}`,
         ok: true,
+        details: {
+          provider: job.search.provider,
+          query,
+          results: results
+            .slice(0, job.search.maxResults)
+            .map((item) => ({ title: item.title, url: item.url, snippet: item.snippet })),
+        },
       };
     } catch (err) {
       return {
-        content: networkErrorMessage('联网搜索', err),
+        content: networkErrorMessage('联网搜索', err, timeoutMs),
         summary: `联网搜索 ${query}｜${job.search.provider}`,
         ok: false,
       };
@@ -453,86 +793,6 @@ async function executeReadOnlyTool(
     summary: `未知工具 ${name}`,
     ok: false,
   };
-}
-
-function workerTools(job: DiscussionWorkerJob): ChatToolDefinition[] {
-  const tools: ChatToolDefinition[] = [
-    {
-      type: 'function',
-      function: {
-        name: 'list_worker_files',
-        description: '列出当前智能体自己的资料文件。',
-        parameters: { type: 'object', properties: {}, additionalProperties: false },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'read_worker_file',
-        description: '读取当前智能体私有资料的一个片段。',
-        parameters: {
-          type: 'object',
-          properties: {
-            name: { type: 'string', description: '文件名或文件名片段' },
-            start: { type: 'integer', description: '起始字符位置' },
-            length: { type: 'integer', description: '读取字符数' },
-          },
-          required: ['name'],
-          additionalProperties: false,
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'search_worker_files',
-        description: '在当前智能体私有资料中搜索关键词。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '搜索关键词' },
-            limit: { type: 'integer', description: '最多返回几条' },
-          },
-          required: ['query'],
-          additionalProperties: false,
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'web_fetch',
-        description: '读取一个网页 URL 的正文，用于查看搜索结果的具体内容。',
-        parameters: {
-          type: 'object',
-          properties: { url: { type: 'string', description: 'http(s) 网页地址' } },
-          required: ['url'],
-          additionalProperties: false,
-        },
-      },
-    },
-  ];
-
-  if (job.search.enabled && job.search.provider !== 'none') {
-    tools.push({
-      type: 'function',
-      function: {
-        name: 'web_search',
-        description:
-          '联网搜索。用于第一轮查资料或后续换关键词补充搜索。返回标题、URL 和摘要；必要时可继续调用 web_fetch 读取 URL，或再次调用 web_search 换关键词验证。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '搜索关键词' },
-          },
-          required: ['query'],
-          additionalProperties: false,
-        },
-      },
-    });
-  }
-
-  return tools;
 }
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
@@ -581,7 +841,7 @@ function toolStatusFor(name: string, result: ToolExecutionResult): ToolStatus {
 function emitWorkerText(slot: SlotState, text: string): void {
   if (!text) return;
   if (slot.leased) {
-    send({ type: 'leased_delta', jobId: slot.jobId!, text });
+    send({ type: 'leased_delta', jobId: slot.jobId!, generation: slot.generation, text });
   } else {
     slot.buffer.push(text);
   }
@@ -591,16 +851,17 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const controller = new AbortController();
   controllers.set(job.jobId, controller);
   const turns = buildTurns(job);
-  const tools = workerTools(job);
+  const policy = normalizeWorkerPolicy(job.toolPolicy);
+  const agentTools = buildAgentTools(job, policy);
+  const tools = toChatToolDefinitions(agentTools);
+  const toolByName = new Map(agentTools.map((tool) => [tool.name, tool]));
+  const evidenceLedger: DiscussionEvidence[] = [];
 
-  const maxRounds = envInt('DISCUSSION_TOOL_ROUNDS', 8, 2, 50);
-  const maxToolCalls = envInt('DISCUSSION_TOOL_CALLS', 20, 4, 200);
-  const repeatNoteAt = envInt('DISCUSSION_TOOL_REPEAT_NOTE_AT', 3, 2, 10);
-  const repeatStopAt = Math.max(
-    repeatNoteAt + 1,
-    envInt('DISCUSSION_TOOL_REPEAT_STOP_AT', 5, 3, 50),
-  );
-  const finalizationAttempts = envInt('DISCUSSION_FINALIZATION_ATTEMPTS', 2, 1, 4);
+  const maxRounds = policy.maxRounds;
+  const maxToolCalls = policy.maxCalls;
+  const repeatNoteAt = policy.repeatNoteAt;
+  const repeatStopAt = policy.repeatStopAt;
+  const finalizationAttempts = policy.finalizationAttempts;
 
   const toolInstruction = [
     '## Execution Bias',
@@ -648,6 +909,8 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       status: input.status,
       code: input.code,
       toolCallId: input.call.id,
+      evidence: input.result.evidence ?? [],
+      details: input.result.details ?? {},
     });
 
     turns.push({
@@ -661,6 +924,8 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
         summary: input.result.summary,
         content: input.result.content,
         warnings: input.warnings,
+        evidence: (input.result.evidence ?? []).map((item) => item.id),
+        details: input.result.details ?? {},
       }),
     });
   };
@@ -676,6 +941,11 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
         '- 不要重复已完成调用，不要从头开始；只说明当前已有的证据。',
         '- 明确区分：已验证、仅初步发现、无法确认、工具失败且未成功重试。',
         '- 工具失败且未成功重试时，不能宣称完成；证据不足就明确说明不足。',
+        evidenceLedger.length > 0
+          ? `【私有证据账本】\n${evidenceLedger
+              .map((item) => `[${item.id}] ${item.kind}｜${item.title}｜${item.ref}\n${item.snippet}`)
+              .join('\n\n')}\n引用证据时使用 [E编号]。`
+          : '私有证据账本为空；不得声称有外部证据。',
       ].join('\n'),
     });
 
@@ -849,12 +1119,59 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           continue;
         }
 
-        const toolResult = await executeReadOnlyTool(
-          toolName,
-          args,
-          job,
-          controller.signal,
-        );
+        const tool = toolByName.get(toolName);
+        if (!tool) {
+          pushToolResult({
+            call,
+            name: toolName,
+            args,
+            started,
+            result: {
+              ok: false,
+              summary: `工具不可用 ${toolName}`,
+              content: `工具「${toolName}」不存在，或不在该智能体的工具白名单内；该调用未执行。`,
+            },
+            status: 'blocked',
+            warnings: [],
+            code: 'tool_not_allowed',
+          });
+          continue;
+        }
+
+        const preparedArgs = tool.prepareArguments ? tool.prepareArguments(args) : args;
+        const validationErrors = validateJsonValue(tool.parameters, preparedArgs, '');
+        if (validationErrors.length > 0) {
+          pushToolResult({
+            call,
+            name: toolName,
+            args: preparedArgs,
+            started,
+            result: {
+              ok: false,
+              summary: `参数错误 ${toolName}`,
+              content:
+                `工具参数校验失败：${validationErrors.join('；')}。该调用未执行。请修正参数后重试，` +
+                '或基于已有证据给出可见回答。',
+            },
+            status: 'error',
+            warnings: [],
+            code: 'invalid_tool_arguments',
+          });
+          continue;
+        }
+
+        const toolResult = await tool.execute({
+          args: preparedArgs,
+          signal: controller.signal,
+          toolCallId: call.id,
+          evidence: evidenceLedger,
+        });
+
+        collectEvidence(toolName, preparedArgs, toolResult, {
+          toolCallId: call.id,
+          evidence: evidenceLedger,
+          policy,
+        });
 
         const warnings: string[] = [];
         if (repeatCount === repeatNoteAt) {
@@ -983,17 +1300,23 @@ function drainToolEvents(slot: SlotState): ToolEvent[] {
   return events;
 }
 
-function handlePoll(jobId: string, cursor: number): void {
+function generationFor(jobId: string): string {
   const slot = slots.get(jobId);
-  if (!slot) {
+  return slot?.generation ?? jobId;
+}
+
+function handlePoll(jobId: string, cursor: number, expectedGeneration?: string): void {
+  const slot = slots.get(jobId);
+  if (!slot || (expectedGeneration && expectedGeneration !== slot.generation)) {
     send({
       type: 'poll_result',
       jobId,
+      generation: expectedGeneration ?? generationFor(jobId),
       cursor,
       chunks: [],
       status: 'idle',
       text: '',
-      error: '任务不存在',
+      error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
     });
@@ -1006,6 +1329,7 @@ function handlePoll(jobId: string, cursor: number): void {
   send({
     type: 'poll_result',
     jobId,
+    generation: slot.generation,
     cursor,
     chunks: slot.buffer.slice(cursor),
     status: slot.status,
@@ -1016,15 +1340,16 @@ function handlePoll(jobId: string, cursor: number): void {
   });
 }
 
-function handleGrant(jobId: string, cursor: number): void {
+function handleGrant(jobId: string, cursor: number, expectedGeneration?: string): void {
   const slot = slots.get(jobId);
-  if (!slot) {
+  if (!slot || (expectedGeneration && expectedGeneration !== slot.generation)) {
     send({
       type: 'leased_end',
       jobId,
+      generation: expectedGeneration ?? generationFor(jobId),
       status: 'error',
       text: '',
-      error: '任务不存在',
+      error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
     });
@@ -1034,18 +1359,20 @@ function handleGrant(jobId: string, cursor: number): void {
   slot.leased = true;
 
   for (const chunk of slot.buffer.slice(cursor)) {
-    send({ type: 'leased_delta', jobId, text: chunk });
+    send({ type: 'leased_delta', jobId, generation: slot.generation, text: chunk });
   }
   slot.buffer = [];
 
   maybeRelease(slot);
 }
 
-function handleAbort(jobId: string): void {
+function handleAbort(jobId: string, expectedGeneration?: string): void {
+  const slot = slots.get(jobId);
+  if (slot && expectedGeneration && expectedGeneration !== slot.generation) return;
+
   const controller = controllers.get(jobId);
   if (controller) controller.abort();
 
-  const slot = slots.get(jobId);
   if (slot && slot.status === 'running') {
     slot.error = '已中止';
     slot.status = 'error';
@@ -1065,6 +1392,7 @@ process.on('message', (message: unknown) => {
   if (input.type === 'run' && input.job) {
     const slot: SlotState = {
       jobId: input.job.jobId,
+      generation: input.job.owner?.generation ?? input.job.jobId,
       status: 'running',
       buffer: [],
       pending: [],
@@ -1079,21 +1407,25 @@ process.on('message', (message: unknown) => {
     };
     slots.set(input.job.jobId, slot);
     void run(input.job, slot);
-    send({ type: 'run_ack', jobId: input.job.jobId });
+    send({
+      type: 'run_ack',
+      jobId: input.job.jobId,
+      generation: input.job.owner?.generation ?? input.job.jobId,
+    });
     return;
   }
 
   if (input.type === 'poll' && input.jobId) {
-    handlePoll(input.jobId, Number(input.cursor) || 0);
+    handlePoll(input.jobId, Number(input.cursor) || 0, input.generation);
     return;
   }
 
   if (input.type === 'grant' && input.jobId) {
-    handleGrant(input.jobId, Number(input.cursor) || 0);
+    handleGrant(input.jobId, Number(input.cursor) || 0, input.generation);
     return;
   }
 
   if (input.type === 'abort' && input.jobId) {
-    handleAbort(input.jobId);
+    handleAbort(input.jobId, input.generation);
   }
 });

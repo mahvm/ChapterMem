@@ -261,6 +261,11 @@ export function DiscussionPanel({
                 ok: event.ok !== false,
                 status: String(event.status ?? 'ok'),
                 code: event.code === null || event.code === undefined ? null : String(event.code),
+                evidence: Array.isArray(event.evidence) ? (event.evidence as typeof toolCalls[number]['evidence']) : [],
+                details:
+                  event.details && typeof event.details === 'object'
+                    ? (event.details as Record<string, unknown>)
+                    : {},
                 durationMs: Number(event.durationMs ?? 0),
                 createdAt: new Date().toISOString(),
               },
@@ -542,6 +547,36 @@ export function DiscussionPanel({
                         title={call.result}
                       >
                         {call.result}
+                      </div>
+                    )}
+                    {call.evidence.length > 0 && (
+                      <div className="mt-2 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+                        <div className="mb-1 text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
+                          证据
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          {call.evidence.slice(0, 5).map((item) => (
+                            <div
+                              key={`${call.id}:${item.id}`}
+                              className="rounded bg-zinc-50 px-1.5 py-1 text-[10px] leading-4 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400"
+                            >
+                              <span className="font-mono text-sky-600 dark:text-sky-400">
+                                [{item.id}]
+                              </span>{' '}
+                              <span className="line-clamp-1">{item.title}</span>
+                              {item.ref && (
+                                <div className="truncate text-zinc-400 dark:text-zinc-600">
+                                  {item.ref}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {call.evidence.length > 5 && (
+                            <div className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                              还有 {call.evidence.length - 5} 条
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                     <div className="mt-1 text-[10px] text-zinc-400 dark:text-zinc-500">

@@ -52,6 +52,8 @@ export type DiscussionEvent =
       ok: boolean;
       status?: string;
       code?: string | null;
+      evidence?: unknown[];
+      details?: Record<string, unknown>;
       durationMs: number;
     }
   | {
@@ -235,6 +237,12 @@ async function buildWorkerJob(
   }
 
   return {
+    owner: {
+      sessionId: context.sessionId,
+      roundId: context.roundId,
+      agentId: member.agent.id,
+      generation: `${context.roundId}:${member.agent.id}`,
+    },
     settings: agentSettings(member.agent),
     agent: {
       id: member.agent.id,
@@ -253,6 +261,7 @@ async function buildWorkerJob(
       apiKey: member.agent.searchApiKey,
       maxResults: member.agent.searchMaxResults,
     },
+    toolPolicy: member.agent.toolPolicy,
   };
 }
 
@@ -498,6 +507,8 @@ async function runDiscussionRoundStreamLocked(
             ok: event.ok,
             status: event.status,
             code: event.code ?? null,
+            evidence: Array.isArray(event.evidence) ? event.evidence : [],
+            details: event.details ?? {},
             durationMs: event.durationMs,
           });
 
@@ -513,6 +524,8 @@ async function runDiscussionRoundStreamLocked(
             ok: record.ok,
             status: record.status,
             code: record.code,
+            evidence: record.evidence,
+            details: record.details,
             durationMs: record.durationMs,
           });
         }

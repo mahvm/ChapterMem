@@ -3,6 +3,26 @@ import { getDb, nowIso, withTransaction } from './db.ts';
 import { decodeTextFile } from './chat-files.ts';
 import type { AiSettings } from './ai/settings.ts';
 
+export interface DiscussionToolPolicy {
+  allowlist: string[];
+  maxRounds: number;
+  maxCalls: number;
+  repeatNoteAt: number;
+  repeatStopAt: number;
+  finalizationAttempts: number;
+  webTimeoutMs: number;
+}
+
+export const DEFAULT_DISCUSSION_TOOL_POLICY: DiscussionToolPolicy = {
+  allowlist: [],
+  maxRounds: 8,
+  maxCalls: 20,
+  repeatNoteAt: 3,
+  repeatStopAt: 5,
+  finalizationAttempts: 2,
+  webTimeoutMs: 30000,
+};
+
 export interface DiscussionAgent {
   id: string;
   name: string;
@@ -18,6 +38,7 @@ export interface DiscussionAgent {
   searchEndpoint: string;
   searchApiKey: string | null;
   searchMaxResults: number;
+  toolPolicy: DiscussionToolPolicy;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,8 +94,19 @@ export interface DiscussionToolCall {
   ok: boolean;
   status: string;
   code: string | null;
+  evidence: DiscussionEvidence[];
+  details: Record<string, unknown>;
   durationMs: number;
   createdAt: string;
+}
+
+export interface DiscussionEvidence {
+  id: string;
+  kind: 'web' | 'file' | 'fetch';
+  title: string;
+  ref: string;
+  snippet: string;
+  toolCallId: string;
 }
 
 export interface DiscussionMention {
@@ -109,6 +141,7 @@ export function ensureDiscussionTables(): void {
       search_endpoint   TEXT NOT NULL DEFAULT '',
       search_api_key    TEXT,
       search_max_results INTEGER NOT NULL DEFAULT 5,
+      tool_policy_json  TEXT NOT NULL DEFAULT '{}',
       created_at        TEXT NOT NULL,
       updated_at        TEXT NOT NULL
     );
@@ -187,6 +220,8 @@ export function ensureDiscussionTables(): void {
       ok          INTEGER NOT NULL DEFAULT 1,
       status      TEXT NOT NULL DEFAULT 'ok',
       code        TEXT,
+      evidence_json TEXT NOT NULL DEFAULT '[]',
+      detail_json   TEXT NOT NULL DEFAULT '{}',
       duration_ms INTEGER NOT NULL DEFAULT 0,
       created_at  TEXT NOT NULL
     );
@@ -238,6 +273,10 @@ export function ensureDiscussionTables(): void {
     'search_max_results',
     'ALTER TABLE discussion_agents ADD COLUMN search_max_results INTEGER NOT NULL DEFAULT 5',
   );
+  addAgentColumn(
+    'tool_policy_json',
+    "ALTER TABLE discussion_agents ADD COLUMN tool_policy_json TEXT NOT NULL DEFAULT '{}'",
+  );
 
   const toolColumns = getDb()
     .prepare('PRAGMA table_info(discussion_tool_calls)')
@@ -250,6 +289,14 @@ export function ensureDiscussionTables(): void {
     "ALTER TABLE discussion_tool_calls ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'",
   );
   addToolColumn('code', 'ALTER TABLE discussion_tool_calls ADD COLUMN code TEXT');
+  addToolColumn(
+    'evidence_json',
+    "ALTER TABLE discussion_tool_calls ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '[]'",
+  );
+  addToolColumn(
+    'detail_json',
+    "ALTER TABLE discussion_tool_calls ADD COLUMN detail_json TEXT NOT NULL DEFAULT '{}'",
+  );
 
   // 一个 worker 在同一轮只允许一条正文消息；先清理历史重复，再建唯一索引兜底
   getDb().exec(`
@@ -278,6 +325,50 @@ export function ensureDiscussionTables(): void {
   ensured = true;
 }
 
+function normalizeToolPolicy(value: unknown): DiscussionToolPolicy {
+  const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const numberOr = (key: keyof DiscussionToolPolicy, fallback: number) => {
+    const parsed = Number(source[key]);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
+  const allowlist = Array.isArray(source.allowlist)
+    ? source.allowlist.map(String).filter(Boolean)
+    : DEFAULT_DISCUSSION_TOOL_POLICY.allowlist;
+
+  return {
+    allowlist,
+    maxRounds: Math.max(2, Math.min(50, Math.floor(numberOr('maxRounds', 8)))),
+    maxCalls: Math.max(4, Math.min(200, Math.floor(numberOr('maxCalls', 20)))),
+    repeatNoteAt: Math.max(2, Math.min(10, Math.floor(numberOr('repeatNoteAt', 3)))),
+    repeatStopAt: Math.max(3, Math.min(50, Math.floor(numberOr('repeatStopAt', 5)))),
+    finalizationAttempts: Math.max(1, Math.min(4, Math.floor(numberOr('finalizationAttempts', 2)))),
+    webTimeoutMs: Math.max(1000, Math.min(120000, Math.floor(numberOr('webTimeoutMs', 30000)))),
+  };
+}
+
+function parseJsonRecord(value: unknown, fallback: Record<string, unknown>): Record<string, unknown> {
+  if (typeof value !== 'string') return fallback;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseJsonArray(value: unknown): unknown[] {
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function toAgent(r: Record<string, unknown>): DiscussionAgent {
   return {
     id: String(r.id),
@@ -297,6 +388,7 @@ function toAgent(r: Record<string, unknown>): DiscussionAgent {
         ? null
         : String(r.search_api_key),
     searchMaxResults: Number(r.search_max_results ?? 5),
+    toolPolicy: normalizeToolPolicy(parseJsonRecord(r.tool_policy_json, {})),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -393,6 +485,7 @@ export async function createAgent(input: {
   searchEndpoint: string;
   searchApiKey: string | null;
   searchMaxResults: number;
+  toolPolicy?: DiscussionToolPolicy;
 }): Promise<DiscussionAgent> {
   ensureDiscussionTables();
   const id = randomBytes(8).toString('hex');
@@ -404,8 +497,8 @@ export async function createAgent(input: {
          (id, name, description, base_url, model, api_key,
           context_budget, max_output_tokens, thinking,
           search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
-          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tool_policy_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -422,6 +515,7 @@ export async function createAgent(input: {
       input.searchEndpoint,
       input.searchApiKey,
       input.searchMaxResults,
+      JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       now,
       now,
     );
@@ -445,8 +539,9 @@ export async function updateAgent(
     searchEndpoint: string;
     searchApiKey: string | null;
     searchMaxResults: number;
-  },
-): Promise<void> {
+      toolPolicy?: DiscussionToolPolicy;
+    },
+    ): Promise<void> {
   ensureDiscussionTables();
   getDb()
     .prepare(
@@ -454,7 +549,8 @@ export async function updateAgent(
           SET name = ?, description = ?, base_url = ?, model = ?, api_key = ?,
               context_budget = ?, max_output_tokens = ?, thinking = ?,
               search_enabled = ?, search_provider = ?, search_endpoint = ?,
-              search_api_key = ?, search_max_results = ?, updated_at = ?
+              search_api_key = ?, search_max_results = ?, tool_policy_json = ?,
+              updated_at = ?
         WHERE id = ?`,
     )
     .run(
@@ -471,6 +567,7 @@ export async function updateAgent(
       input.searchEndpoint,
       input.searchApiKey,
       input.searchMaxResults,
+      JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       nowIso(),
       id,
     );
@@ -622,6 +719,11 @@ function toToolCall(r: Record<string, unknown>): DiscussionToolCall {
     ok: Number(r.ok ?? 1) === 1,
     status: String(r.status ?? 'ok'),
     code: r.code === null || r.code === undefined ? null : String(r.code),
+    evidence: parseJsonArray(r.evidence_json).filter(
+      (item): item is DiscussionEvidence =>
+        typeof item === 'object' && item !== null && typeof (item as DiscussionEvidence).id === 'string',
+    ),
+    details: parseJsonRecord(r.detail_json, {}),
     durationMs: Number(r.duration_ms ?? 0),
     createdAt: String(r.created_at),
   };
@@ -651,6 +753,8 @@ export async function appendToolCall(input: {
   ok: boolean;
   status?: string;
   code?: string | null;
+  evidence?: DiscussionEvidence[];
+  details?: Record<string, unknown>;
   durationMs: number;
 }): Promise<DiscussionToolCall> {
   ensureDiscussionTables();
@@ -659,8 +763,9 @@ export async function appendToolCall(input: {
     .prepare(
       `INSERT INTO discussion_tool_calls
          (session_id, round_id, round_no, agent_id, agent_name,
-          tool_name, summary, result, ok, status, code, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tool_name, summary, result, ok, status, code,
+          evidence_json, detail_json, duration_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.sessionId,
@@ -674,6 +779,8 @@ export async function appendToolCall(input: {
       input.ok ? 1 : 0,
       input.status ?? 'ok',
       input.code ?? null,
+      JSON.stringify(input.evidence ?? []),
+      JSON.stringify(input.details ?? {}),
       input.durationMs,
       now,
     );
@@ -691,6 +798,8 @@ export async function appendToolCall(input: {
     ok: input.ok,
     status: input.status ?? 'ok',
     code: input.code ?? null,
+    evidence: input.evidence ?? [],
+    details: input.details ?? {},
     durationMs: input.durationMs,
     createdAt: now,
   };
