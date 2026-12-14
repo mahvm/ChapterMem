@@ -259,6 +259,8 @@ export function DiscussionPanel({
                 summary: String(event.summary ?? ''),
                 result: String(event.result ?? ''),
                 ok: event.ok !== false,
+                status: String(event.status ?? 'ok'),
+                code: event.code === null || event.code === undefined ? null : String(event.code),
                 durationMs: Number(event.durationMs ?? 0),
                 createdAt: new Date().toISOString(),
               },
@@ -498,13 +500,28 @@ export function DiscussionPanel({
                         </span>
                       </div>
                       <span
+                        title={call.code ?? undefined}
                         className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
-                          call.ok
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
-                            : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                          call.status === 'warning' || call.status === 'empty'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400'
+                            : call.ok
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                              : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
                         }`}
                       >
-                        {call.ok ? '成功' : '失败'}
+                        {call.status === 'empty'
+                          ? '空结果'
+                          : call.status === 'warning'
+                            ? '警告'
+                            : call.status === 'blocked'
+                              ? call.code === 'tool_repeat_limit'
+                                ? '重复阻断'
+                                : '预算阻断'
+                              : call.status === 'error'
+                                ? '错误'
+                                : call.ok
+                                  ? '成功'
+                                  : '失败'}
                       </span>
                     </div>
 

@@ -50,6 +50,8 @@ export type DiscussionEvent =
       summary: string;
       result: string;
       ok: boolean;
+      status?: string;
+      code?: string | null;
       durationMs: number;
     }
   | {
@@ -494,6 +496,8 @@ async function runDiscussionRoundStreamLocked(
             summary: event.summary,
             result: event.result,
             ok: event.ok,
+            status: event.status,
+            code: event.code ?? null,
             durationMs: event.durationMs,
           });
 
@@ -507,6 +511,8 @@ async function runDiscussionRoundStreamLocked(
             summary: record.summary,
             result: record.result,
             ok: record.ok,
+            status: record.status,
+            code: record.code,
             durationMs: record.durationMs,
           });
         }

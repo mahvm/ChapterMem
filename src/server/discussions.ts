@@ -71,6 +71,8 @@ export interface DiscussionToolCall {
   summary: string;
   result: string;
   ok: boolean;
+  status: string;
+  code: string | null;
   durationMs: number;
   createdAt: string;
 }
@@ -183,6 +185,8 @@ export function ensureDiscussionTables(): void {
       summary     TEXT NOT NULL DEFAULT '',
       result      TEXT NOT NULL DEFAULT '',
       ok          INTEGER NOT NULL DEFAULT 1,
+      status      TEXT NOT NULL DEFAULT 'ok',
+      code        TEXT,
       duration_ms INTEGER NOT NULL DEFAULT 0,
       created_at  TEXT NOT NULL
     );
@@ -234,6 +238,18 @@ export function ensureDiscussionTables(): void {
     'search_max_results',
     'ALTER TABLE discussion_agents ADD COLUMN search_max_results INTEGER NOT NULL DEFAULT 5',
   );
+
+  const toolColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_tool_calls)')
+    .all() as { name: string }[];
+  const addToolColumn = (name: string, ddl: string) => {
+    if (!toolColumns.some((column) => column.name === name)) getDb().exec(ddl);
+  };
+  addToolColumn(
+    'status',
+    "ALTER TABLE discussion_tool_calls ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'",
+  );
+  addToolColumn('code', 'ALTER TABLE discussion_tool_calls ADD COLUMN code TEXT');
 
   // 一个 worker 在同一轮只允许一条正文消息；先清理历史重复，再建唯一索引兜底
   getDb().exec(`
@@ -604,6 +620,8 @@ function toToolCall(r: Record<string, unknown>): DiscussionToolCall {
     summary: String(r.summary ?? ''),
     result: String(r.result ?? ''),
     ok: Number(r.ok ?? 1) === 1,
+    status: String(r.status ?? 'ok'),
+    code: r.code === null || r.code === undefined ? null : String(r.code),
     durationMs: Number(r.duration_ms ?? 0),
     createdAt: String(r.created_at),
   };
@@ -631,6 +649,8 @@ export async function appendToolCall(input: {
   summary: string;
   result: string;
   ok: boolean;
+  status?: string;
+  code?: string | null;
   durationMs: number;
 }): Promise<DiscussionToolCall> {
   ensureDiscussionTables();
@@ -639,8 +659,8 @@ export async function appendToolCall(input: {
     .prepare(
       `INSERT INTO discussion_tool_calls
          (session_id, round_id, round_no, agent_id, agent_name,
-          tool_name, summary, result, ok, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tool_name, summary, result, ok, status, code, duration_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.sessionId,
@@ -652,6 +672,8 @@ export async function appendToolCall(input: {
       input.summary,
       input.result,
       input.ok ? 1 : 0,
+      input.status ?? 'ok',
+      input.code ?? null,
       input.durationMs,
       now,
     );
@@ -667,6 +689,8 @@ export async function appendToolCall(input: {
     summary: input.summary,
     result: input.result,
     ok: input.ok,
+    status: input.status ?? 'ok',
+    code: input.code ?? null,
     durationMs: input.durationMs,
     createdAt: now,
   };
