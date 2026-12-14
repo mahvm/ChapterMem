@@ -434,7 +434,7 @@ async function runDiscussionRoundStreamLocked(
       const notice = aborted
         ? `成员「${member.agent.name}」本轮已停止。`
         : anomaly
-          ? `成员「${member.agent.name}」${errorText}。本轮已自动跳过。`
+          ? `成员「${member.agent.name}」${errorText}。`
           : `成员「${member.agent.name}」本轮调用失败：${errorText}`;
       await appendSystemNotice(sessionId, notice);
       emit({ type: 'system', content: notice });

@@ -141,7 +141,7 @@ async function run(job: DiscussionWorkerJob): Promise<void> {
       signal: controller.signal,
       disableThinking: job.disableThinking,
       onReasoning: (piece) => {
-        handleReasoning(slot, piece);
+        handleReasoning(slot, piece, controller);
       },
       onDelta: (piece) => {
         if (slot.status !== 'running') return;
@@ -235,7 +235,7 @@ function detectReasoningLoop(tail: string): string | null {
   return detectSymbolLoop(tail) ?? detectRepeatedSentence(tail);
 }
 
-function handleReasoning(slot: SlotState, piece: string): void {
+function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
 
   slot.reasoningTail = (slot.reasoningTail + piece).slice(-6000);
@@ -243,8 +243,13 @@ function handleReasoning(slot: SlotState, piece: string): void {
   if (!reason) return;
 
   slot.loopDetected = true;
-  slot.warning = `检测到思考异常：${reason}。本轮仍在继续，请由用户决定是否处理。`;
-  // 只上报，不中止模型请求，也不改变 worker 状态
+  slot.error =
+    `检测到思考异常：${reason}，已停止该成员的模型请求；本轮其他成员继续`;
+  slot.status = 'error';
+
+  // 只停止这个 worker 对应的 AI 请求，不停止整轮调度
+  controller.abort();
+  maybeRelease(slot);
 }
 
 function handlePoll(jobId: string, cursor: number): void {
