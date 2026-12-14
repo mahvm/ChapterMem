@@ -37,6 +37,7 @@ export interface DiscussionWorkerJob {
     description: string;
   };
   instruction: string[];
+  runtimeContext?: string[];
   files: { id: string; name: string; chars: number }[];
   resources: {
     agentDir: string;
@@ -471,6 +472,13 @@ function truncateByBudget(text: string, budgetTokens: number): string {
 }
 
 function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
+  // 缓存友好顺序：
+  // 1. 稳定人设
+  // 2. 稳定工具/执行规则（由 run() 插到 index 1）
+  // 3. 稳定资料目录
+  // 4. 动态运行上下文
+  // 5. 历史
+  // 6. 用户问题
   const turns: ChatTurn[] = [
     { role: 'system', content: job.instruction.filter(Boolean).join('\n') },
   ];
@@ -484,6 +492,14 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
           .map((file) => `- ${file.id}｜${file.name}｜${file.chars}字`)
           .join('\n') +
         '\n使用 list_worker_files、read_worker_file、search_worker_files 按需读取；只能读取这里列出的资料。',
+    });
+  }
+
+  const runtimeContext = (job.runtimeContext ?? []).filter(Boolean);
+  if (runtimeContext.length > 0) {
+    turns.push({
+      role: 'system',
+      content: `【本轮运行上下文】\n${runtimeContext.join('\n')}`,
     });
   }
 

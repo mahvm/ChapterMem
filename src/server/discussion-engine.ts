@@ -220,6 +220,7 @@ async function buildWorkerJob(
 ): Promise<Omit<DiscussionWorkerJob, 'jobId'>> {
   const files = await listAgentFileRefs(member.agent.id);
 
+  // 稳定前缀：只在智能体本身配置变化时改变，可被模型服务 prefix cache 复用。
   const instruction: string[] = [
     `你是「${member.agent.name}」，正在一个多人剧情讨论群里。`,
     member.agent.description ? `你的定位：${member.agent.description}` : '',
@@ -228,18 +229,22 @@ async function buildWorkerJob(
     '如果要让某位成员下一轮回应，请在正文里写 @他的名字。',
     '@点名只在下一轮生效，不会让对方本轮立刻回复。',
     '不要点名已经静音的成员；他们不会回复，也不要在下一轮继续要求他们回复。',
+  ];
+
+  // 动态运行上下文：每轮都可能变化，放在稳定 system 前缀之后。
+  const runtimeContext: string[] = [
     context.mutedNames.length > 0
       ? `当前已静音成员：${context.mutedNames.join('、')}。请忽略他们的发言要求。`
       : '当前没有静音成员。',
   ];
 
   if (context.userMentions.includes(member.agent.id)) {
-    instruction.push('用户在本轮直接点名了你：请优先回答用户的问题。');
+    runtimeContext.push('用户在本轮直接点名了你：请优先回答用户的问题。');
   }
 
   const fromPrevious = context.pendingByTarget.get(member.agent.id);
   if (fromPrevious && fromPrevious.length > 0) {
-    instruction.push(
+    runtimeContext.push(
       `上一轮 ${fromPrevious.join('、')} 点名了你：请在回应其他成员之前，先回应这些点名；但用户点名仍然优先。`,
     );
   }
@@ -258,6 +263,7 @@ async function buildWorkerJob(
       description: member.agent.description,
     },
     instruction,
+    runtimeContext,
     files: files.map((file) => ({ id: file.id, name: file.name, chars: file.chars })),
     resources: agentResourcePaths(member.agent.id),
     history: context.history,
