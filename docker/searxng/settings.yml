@@ -1,0 +1,33 @@
+use_default_settings: true
+
+general:
+  instance_name: "ChapterMem SearXNG"
+  debug: false
+  contact_url: "mailto:local@chaptermem.invalid"
+
+search:
+  formats:
+    - html
+    - json
+  default_language: "zh-CN"
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  base_url: "http://127.0.0.1:8081/"
+  secret_key: "chaptermem-local-searxng-secret"
+  limiter: false
+
+engines:
+  - name: duckduckgo
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: wikidata
+    disabled: true
+  - name: wikipedia
+    disabled: true
+  - name: 360search
+    disabled: false
+  - name: bing
+    disabled: false

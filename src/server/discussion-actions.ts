@@ -28,6 +28,12 @@ function parseAgentForm(formData: FormData) {
   const maxOutputTokensRaw = String(formData.get('maxOutputTokens') ?? '-1').trim();
   const maxOutputTokens = Number(maxOutputTokensRaw);
   const thinking = formData.get('thinking') === 'on';
+  const searchEnabled = formData.get('searchEnabled') === 'on';
+  const searchProvider = String(formData.get('searchProvider') ?? 'none').trim().toLowerCase();
+  const searchEndpoint = String(formData.get('searchEndpoint') ?? '').trim();
+  const searchApiKey = String(formData.get('searchApiKey') ?? '').trim();
+  const clearSearchKey = formData.get('clearSearchKey') === 'on';
+  const searchMaxResults = Number(formData.get('searchMaxResults') ?? 5);
 
   return {
     name,
@@ -39,6 +45,12 @@ function parseAgentForm(formData: FormData) {
     contextBudget,
     maxOutputTokens,
     thinking,
+    searchEnabled,
+    searchProvider,
+    searchEndpoint,
+    searchApiKey,
+    clearSearchKey,
+    searchMaxResults,
   };
 }
 
@@ -60,6 +72,27 @@ function validateAgentForm(parsed: ReturnType<typeof parseAgentForm>): string | 
   ) {
     return '最大输出填 -1 表示不限制，或填 256–65536';
   }
+  if (!['none', 'searxng', 'tavily', 'serper', 'serpapi'].includes(parsed.searchProvider)) {
+    return '搜索服务只支持 none、searxng、tavily、serper、serpapi';
+  }
+  if (parsed.searchEnabled && parsed.searchProvider !== 'none') {
+    if (
+      parsed.searchEndpoint &&
+      !/^https?:\/\//.test(parsed.searchEndpoint)
+    ) {
+      return '搜索 API 地址必须以 http:// 或 https:// 开头';
+    }
+    if (parsed.searchProvider !== 'searxng' && !parsed.searchApiKey) {
+      return '当前搜索服务需要填写 API Key；SearXNG 可以不填';
+    }
+  }
+  if (
+    !Number.isInteger(parsed.searchMaxResults) ||
+    parsed.searchMaxResults < 1 ||
+    parsed.searchMaxResults > 20
+  ) {
+    return '搜索结果条数需在 1–20 之间';
+  }
   return null;
 }
 
@@ -80,6 +113,11 @@ export async function createAgentAction(
     contextBudget: parsed.contextBudget,
     maxOutputTokens: parsed.maxOutputTokens,
     thinking: parsed.thinking,
+    searchEnabled: parsed.searchEnabled,
+    searchProvider: parsed.searchProvider,
+    searchEndpoint: parsed.searchEndpoint,
+    searchApiKey: parsed.searchApiKey || null,
+    searchMaxResults: parsed.searchMaxResults,
   });
 
   revalidatePath('/discussions/agents');
@@ -99,6 +137,12 @@ export async function updateAgentAction(
 
   const existingKey = String(formData.get('existingKey') ?? '');
   const finalKey = parsed.apiKey ? parsed.apiKey : parsed.clearKey ? null : existingKey || null;
+  const existingSearchKey = String(formData.get('existingSearchKey') ?? '');
+  const finalSearchKey = parsed.searchApiKey
+    ? parsed.searchApiKey
+    : parsed.clearSearchKey
+      ? null
+      : existingSearchKey || null;
 
   await updateAgent(id, {
     name: parsed.name,
@@ -109,6 +153,11 @@ export async function updateAgentAction(
     contextBudget: parsed.contextBudget,
     maxOutputTokens: parsed.maxOutputTokens,
     thinking: parsed.thinking,
+    searchEnabled: parsed.searchEnabled,
+    searchProvider: parsed.searchProvider,
+    searchEndpoint: parsed.searchEndpoint,
+    searchApiKey: finalSearchKey,
+    searchMaxResults: parsed.searchMaxResults,
   });
 
   revalidatePath('/discussions/agents');

@@ -33,6 +33,9 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
     <form action={formAction} className="flex flex-col gap-3">
       {agent && <input type="hidden" name="id" value={agent.id} />}
       {agent && <input type="hidden" name="existingKey" value={agent.apiKey ?? ''} />}
+      {agent && (
+        <input type="hidden" name="existingSearchKey" value={agent.searchApiKey ?? ''} />
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5">
@@ -120,6 +123,87 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
         />
         允许思考
       </label>
+
+      <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div className="mb-3 text-sm font-medium text-zinc-800 dark:text-zinc-100">
+          联网搜索
+        </div>
+
+        <label className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+          <input
+            type="checkbox"
+            name="searchEnabled"
+            defaultChecked={agent?.searchEnabled ?? false}
+            className="size-3.5"
+          />
+          允许该智能体调用 web_search
+        </label>
+
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">搜索服务</span>
+            <select
+              name="searchProvider"
+              defaultValue={agent?.searchProvider ?? 'none'}
+              className={inputClass}
+            >
+              <option value="none">未配置</option>
+              <option value="searxng">SearXNG（本地/自建）</option>
+              <option value="tavily">Tavily（付费 API）</option>
+              <option value="serper">Serper（付费 API）</option>
+              <option value="serpapi">SerpAPI（付费 API）</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">结果条数</span>
+            <input
+              name="searchMaxResults"
+              type="number"
+              min={1}
+              max={20}
+              defaultValue={agent?.searchMaxResults ?? 5}
+              className={inputClass}
+            />
+          </label>
+        </div>
+
+        <label className="mt-3 flex flex-col gap-1.5">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            搜索 API 地址（SearXNG 可填 http://127.0.0.1:8081；其他服务可留空用默认地址）
+          </span>
+          <input
+            name="searchEndpoint"
+            defaultValue={agent?.searchEndpoint ?? ''}
+            placeholder="http://127.0.0.1:8081"
+            className={inputClass}
+          />
+        </label>
+
+        <label className="mt-3 flex flex-col gap-1.5">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            搜索 API Key（SearXNG 不需要；留空表示保持原值）
+          </span>
+          <input
+            name="searchApiKey"
+            type="password"
+            placeholder="留空保持不变"
+            className={inputClass}
+          />
+        </label>
+
+        {agent?.searchApiKey && (
+          <label className="mt-2 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <input type="checkbox" name="clearSearchKey" className="size-3.5" />
+            清除已保存搜索密钥
+          </label>
+        )}
+
+        <p className="mt-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+          第一层是模型服务商原生搜索；当前模型没有内置搜索时，走第二层外部搜索 API。
+          每个智能体可以单独配置，不想付费就用本地 SearXNG。
+        </p>
+      </div>
 
       <div className="flex items-center gap-3">
         <SubmitButton label={agent ? '保存修改' : '添加智能体'} />

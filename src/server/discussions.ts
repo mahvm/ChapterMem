@@ -13,6 +13,11 @@ export interface DiscussionAgent {
   contextBudget: number;
   maxOutputTokens: number;
   thinking: boolean;
+  searchEnabled: boolean;
+  searchProvider: string;
+  searchEndpoint: string;
+  searchApiKey: string | null;
+  searchMaxResults: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -97,6 +102,11 @@ export function ensureDiscussionTables(): void {
       context_budget    INTEGER NOT NULL DEFAULT 24000,
       max_output_tokens INTEGER NOT NULL DEFAULT -1,
       thinking          INTEGER NOT NULL DEFAULT 0,
+      search_enabled    INTEGER NOT NULL DEFAULT 0,
+      search_provider   TEXT NOT NULL DEFAULT 'none',
+      search_endpoint   TEXT NOT NULL DEFAULT '',
+      search_api_key    TEXT,
+      search_max_results INTEGER NOT NULL DEFAULT 5,
       created_at        TEXT NOT NULL,
       updated_at        TEXT NOT NULL
     );
@@ -198,6 +208,33 @@ export function ensureDiscussionTables(): void {
     );
   }
 
+  const agentColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_agents)')
+    .all() as { name: string }[];
+  const addAgentColumn = (name: string, ddl: string) => {
+    if (!agentColumns.some((column) => column.name === name)) getDb().exec(ddl);
+  };
+  addAgentColumn(
+    'search_enabled',
+    'ALTER TABLE discussion_agents ADD COLUMN search_enabled INTEGER NOT NULL DEFAULT 0',
+  );
+  addAgentColumn(
+    'search_provider',
+    "ALTER TABLE discussion_agents ADD COLUMN search_provider TEXT NOT NULL DEFAULT 'none'",
+  );
+  addAgentColumn(
+    'search_endpoint',
+    "ALTER TABLE discussion_agents ADD COLUMN search_endpoint TEXT NOT NULL DEFAULT ''",
+  );
+  addAgentColumn(
+    'search_api_key',
+    'ALTER TABLE discussion_agents ADD COLUMN search_api_key TEXT',
+  );
+  addAgentColumn(
+    'search_max_results',
+    'ALTER TABLE discussion_agents ADD COLUMN search_max_results INTEGER NOT NULL DEFAULT 5',
+  );
+
   // 一个 worker 在同一轮只允许一条正文消息；先清理历史重复，再建唯一索引兜底
   getDb().exec(`
     DELETE FROM discussion_messages
@@ -236,6 +273,14 @@ function toAgent(r: Record<string, unknown>): DiscussionAgent {
     contextBudget: Number(r.context_budget ?? 24000),
     maxOutputTokens: Number(r.max_output_tokens ?? -1),
     thinking: Number(r.thinking ?? 0) === 1,
+    searchEnabled: Number(r.search_enabled ?? 0) === 1,
+    searchProvider: String(r.search_provider ?? 'none'),
+    searchEndpoint: String(r.search_endpoint ?? ''),
+    searchApiKey:
+      r.search_api_key === null || r.search_api_key === undefined
+        ? null
+        : String(r.search_api_key),
+    searchMaxResults: Number(r.search_max_results ?? 5),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -327,6 +372,11 @@ export async function createAgent(input: {
   contextBudget: number;
   maxOutputTokens: number;
   thinking: boolean;
+  searchEnabled: boolean;
+  searchProvider: string;
+  searchEndpoint: string;
+  searchApiKey: string | null;
+  searchMaxResults: number;
 }): Promise<DiscussionAgent> {
   ensureDiscussionTables();
   const id = randomBytes(8).toString('hex');
@@ -336,8 +386,10 @@ export async function createAgent(input: {
     .prepare(
       `INSERT INTO discussion_agents
          (id, name, description, base_url, model, api_key,
-          context_budget, max_output_tokens, thinking, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          context_budget, max_output_tokens, thinking,
+          search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -349,6 +401,11 @@ export async function createAgent(input: {
       input.contextBudget,
       input.maxOutputTokens,
       input.thinking ? 1 : 0,
+      input.searchEnabled ? 1 : 0,
+      input.searchProvider,
+      input.searchEndpoint,
+      input.searchApiKey,
+      input.searchMaxResults,
       now,
       now,
     );
@@ -367,6 +424,11 @@ export async function updateAgent(
     contextBudget: number;
     maxOutputTokens: number;
     thinking: boolean;
+    searchEnabled: boolean;
+    searchProvider: string;
+    searchEndpoint: string;
+    searchApiKey: string | null;
+    searchMaxResults: number;
   },
 ): Promise<void> {
   ensureDiscussionTables();
@@ -374,7 +436,9 @@ export async function updateAgent(
     .prepare(
       `UPDATE discussion_agents
           SET name = ?, description = ?, base_url = ?, model = ?, api_key = ?,
-              context_budget = ?, max_output_tokens = ?, thinking = ?, updated_at = ?
+              context_budget = ?, max_output_tokens = ?, thinking = ?,
+              search_enabled = ?, search_provider = ?, search_endpoint = ?,
+              search_api_key = ?, search_max_results = ?, updated_at = ?
         WHERE id = ?`,
     )
     .run(
@@ -386,6 +450,11 @@ export async function updateAgent(
       input.contextBudget,
       input.maxOutputTokens,
       input.thinking ? 1 : 0,
+      input.searchEnabled ? 1 : 0,
+      input.searchProvider,
+      input.searchEndpoint,
+      input.searchApiKey,
+      input.searchMaxResults,
       nowIso(),
       id,
     );

@@ -244,6 +244,13 @@ async function buildWorkerJob(
     history: context.history,
     question: userContent,
     disableThinking: !member.agent.thinking,
+    search: {
+      enabled: member.agent.searchEnabled,
+      provider: member.agent.searchProvider,
+      endpoint: member.agent.searchEndpoint,
+      apiKey: member.agent.searchApiKey,
+      maxResults: member.agent.searchMaxResults,
+    },
   };
 }
 

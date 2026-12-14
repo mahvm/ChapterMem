@@ -1,6 +1,14 @@
 import { streamChat, type ChatTurn } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
 
+export interface DiscussionSearchConfig {
+  enabled: boolean;
+  provider: string;
+  endpoint: string;
+  apiKey: string | null;
+  maxResults: number;
+}
+
 export interface DiscussionWorkerJob {
   jobId: string;
   settings: AiSettings;
@@ -14,6 +22,7 @@ export interface DiscussionWorkerJob {
   history: string;
   question: string;
   disableThinking: boolean;
+  search: DiscussionSearchConfig;
 }
 
 export interface ToolEvent {
@@ -182,6 +191,123 @@ function networkErrorMessage(prefix: string, err: unknown): string {
   return `${prefix}失败：${message}`;
 }
 
+interface SearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+async function searchWithProvider(
+  query: string,
+  config: DiscussionSearchConfig,
+  signal: AbortSignal,
+): Promise<SearchResult[]> {
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]);
+  const limit = Math.min(20, Math.max(1, config.maxResults || 5));
+
+  if (config.provider === 'searxng') {
+    const base = (config.endpoint || 'http://127.0.0.1:8081').replace(/\/$/, '');
+    const url = `${base}/search?q=${encodeURIComponent(query)}&format=json&language=zh-CN`;
+    const res = await fetch(url, {
+      signal: timeout,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
+    const data = (await res.json()) as { results?: Record<string, unknown>[] };
+
+    return (data.results ?? []).slice(0, limit).map((item) => ({
+      title: String(item.title ?? '无标题'),
+      url: String(item.url ?? ''),
+      snippet: String(item.content ?? item.snippet ?? ''),
+    }));
+  }
+
+  if (config.provider === 'tavily') {
+    const endpoint = config.endpoint || 'https://api.tavily.com/search';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      signal: timeout,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: config.apiKey,
+        query,
+        search_depth: 'basic',
+        max_results: limit,
+      }),
+    });
+    if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
+    const data = (await res.json()) as { results?: Record<string, unknown>[] };
+
+    return (data.results ?? []).slice(0, limit).map((item) => ({
+      title: String(item.title ?? '无标题'),
+      url: String(item.url ?? ''),
+      snippet: String(item.content ?? item.snippet ?? ''),
+    }));
+  }
+
+  if (config.provider === 'serper') {
+    const endpoint = config.endpoint || 'https://google.serper.dev/search';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      signal: timeout,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-KEY': config.apiKey ?? '',
+      },
+      body: JSON.stringify({ q: query, num: limit }),
+    });
+    if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+    const data = (await res.json()) as { organic?: Record<string, unknown>[] };
+
+    return (data.organic ?? []).slice(0, limit).map((item) => ({
+      title: String(item.title ?? '无标题'),
+      url: String(item.link ?? ''),
+      snippet: String(item.snippet ?? ''),
+    }));
+  }
+
+  if (config.provider === 'serpapi') {
+    const endpoint = config.endpoint || 'https://serpapi.com/search';
+    const url = new URL(endpoint);
+    url.searchParams.set('engine', 'google');
+    url.searchParams.set('q', query);
+    url.searchParams.set('num', String(limit));
+    if (config.apiKey) url.searchParams.set('api_key', config.apiKey);
+
+    const res = await fetch(url.toString(), { signal: timeout });
+    if (!res.ok) throw new Error(`SerpAPI HTTP ${res.status}`);
+    const data = (await res.json()) as { organic_results?: Record<string, unknown>[] };
+
+    return (data.organic_results ?? []).slice(0, limit).map((item) => ({
+      title: String(item.title ?? '无标题'),
+      url: String(item.link ?? ''),
+      snippet: String(item.snippet ?? ''),
+    }));
+  }
+
+  throw new Error(`未配置的搜索服务：${config.provider || 'none'}`);
+}
+
+function formatSearchResults(
+  provider: string,
+  query: string,
+  results: SearchResult[],
+): string {
+  if (results.length === 0) {
+    return `搜索服务 ${provider} 没有返回结果：${query}`;
+  }
+
+  return (
+    `【联网搜索｜${provider}｜${query}】\n` +
+    results
+      .map(
+        (item, index) =>
+          `${index + 1}. ${item.title}\nURL: ${item.url}\n摘要：${item.snippet}`,
+      )
+      .join('\n\n')
+  );
+}
+
 async function executeReadOnlyTool(
   name: string,
   args: Record<string, unknown>,
@@ -281,38 +407,25 @@ async function executeReadOnlyTool(
     const query = String(args.query ?? '').trim();
     if (!query) return { content: '查询为空', summary: '联网搜索', ok: false };
 
-    try {
-      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-      const res = await fetch(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]),
-        headers: {
-          'User-Agent': 'Mozilla/5.0 ChapterMemResearch',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-      const html = await res.text();
-      const titles = [...html.matchAll(/class="result__a"[^>]*>([\s\S]*?)<\/a>/g)]
-        .slice(0, 10)
-        .map((match) => htmlToText(match[1]));
-      const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)]
-        .slice(0, 10)
-        .map((match) => htmlToText(match[1]));
-
-      const content = titles
-        .map((title, index) => `${index + 1}. ${title}\n${snippets[index] ?? ''}`)
-        .join('\n\n');
-
+    if (!job.search.enabled || job.search.provider === 'none') {
       return {
-        content: content.slice(0, 20000) || '没有搜索结果',
+        content: '该智能体没有启用联网搜索；请在智能体配置里开启并选择搜索服务。',
         summary: `联网搜索 ${query}`,
+        ok: false,
+      };
+    }
+
+    try {
+      const results = await searchWithProvider(query, job.search, signal);
+      return {
+        content: formatSearchResults(job.search.provider, query, results).slice(0, 20000),
+        summary: `联网搜索 ${query}｜${job.search.provider}`,
         ok: true,
       };
     } catch (err) {
       return {
         content: networkErrorMessage('联网搜索', err),
-        summary: `联网搜索 ${query}`,
+        summary: `联网搜索 ${query}｜${job.search.provider}`,
         ok: false,
       };
     }
@@ -330,9 +443,13 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   controllers.set(job.jobId, controller);
   const turns = buildTurns(job);
 
+  const webTools = job.search.enabled && job.search.provider !== 'none'
+    ? '、web_search、web_fetch'
+    : '、web_fetch';
+
   const toolInstruction = [
     '你可以使用只读工具查资料，所有工具结果只进入你自己的上下文。',
-    '可用工具：list_worker_files、read_worker_file、search_worker_files、web_search、web_fetch。',
+    `可用工具：list_worker_files、read_worker_file、search_worker_files${webTools}。`,
     '需要工具时，只输出一行：[[TOOL]]{"name":"工具名","args":{}}[[/TOOL]]',
     '工具结果会作为系统消息返回；你需要验证后再决定是否查细节。',
     '不要调用写文件、删除、数据库修改等工具；这些工具未开放。',
