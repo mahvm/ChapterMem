@@ -1,27 +1,23 @@
 import { getBookMeta } from '@/server/books';
-import { addPinnedMaterial, deletePinnedMaterial, getDiscussion } from '@/server/discussions';
 import { decodeTextFile } from '@/server/chat-files';
+import {
+  addAgentPinnedMaterial,
+  deleteAgentPinnedMaterial,
+  getAgent,
+} from '@/server/discussions';
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  if (!(await getDiscussion(id))) {
-    return Response.json({ error: '讨论不存在' }, { status: 404 });
+  if (!(await getAgent(id))) {
+    return Response.json({ error: '智能体不存在' }, { status: 404 });
   }
 
   try {
     const formData = await request.formData();
     const source = String(formData.get('source') ?? 'upload');
-    const agentIds = formData
-      .getAll('agentIds')
-      .map((item) => String(item).trim())
-      .filter(Boolean);
-
-    if (agentIds.length === 0) {
-      return Response.json({ error: '请至少指定一个智能体' }, { status: 400 });
-    }
 
     if (source === 'book') {
       const bookId = String(formData.get('bookId') ?? '').trim();
@@ -36,13 +32,12 @@ export async function POST(
         return Response.json({ error: '书籍正文为空' }, { status: 400 });
       }
 
-      const saved = await addPinnedMaterial({
-        sessionId: id,
+      const saved = await addAgentPinnedMaterial({
+        agentId: id,
         name: book.name,
         content: exported.text,
         sourceType: 'book',
         sourceBookId: book.id,
-        agentIds,
       });
       return Response.json(saved);
     }
@@ -60,12 +55,11 @@ export async function POST(
       return Response.json({ error: '文件内容为空' }, { status: 400 });
     }
 
-    const saved = await addPinnedMaterial({
-      sessionId: id,
+    const saved = await addAgentPinnedMaterial({
+      agentId: id,
       name: file.name || '未命名资料.txt',
       content,
       sourceType: 'upload',
-      agentIds,
     });
     return Response.json(saved);
   } catch (err) {
@@ -85,6 +79,6 @@ export async function DELETE(
     return Response.json({ error: '缺少资料编号' }, { status: 400 });
   }
 
-  await deletePinnedMaterial(id, materialId);
+  await deleteAgentPinnedMaterial(id, materialId);
   return Response.json({ ok: true });
 }

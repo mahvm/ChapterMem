@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { connection } from 'next/server';
+import { listBooks } from '@/server/books';
 import { listAgents } from '@/server/discussions';
 import { removeAgentAction } from '@/server/discussion-actions';
 import { AgentForm } from './AgentForm';
@@ -9,7 +10,7 @@ export const metadata = { title: '智能体配置' };
 
 export default async function AgentsPage() {
   await connection();
-  const agents = await listAgents();
+  const [agents, books] = await Promise.all([listAgents(), listBooks()]);
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6">
@@ -33,7 +34,7 @@ export default async function AgentsPage() {
 
       <section className="mb-10 rounded-lg border border-zinc-200 p-5 dark:border-zinc-800">
         <h2 className="mb-4 text-sm font-medium text-zinc-700 dark:text-zinc-300">添加智能体</h2>
-        <AgentForm />
+        <AgentForm books={books} />
       </section>
 
       <section className="flex flex-col gap-5">
@@ -72,7 +73,7 @@ export default async function AgentsPage() {
               </form>
             </div>
 
-            <AgentForm agent={agent} />
+            <AgentForm agent={agent} books={books} />
           </article>
         ))}
       </section>

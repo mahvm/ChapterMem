@@ -1,16 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
-import { listBooks, type BookSummary } from '@/server/books';
 import {
   getDiscussion,
   listAgentFiles,
   listAgents,
   listMembers,
   listMessages,
-  listPinnedMaterials,
   listToolCalls,
-  type DiscussionPinnedMaterial,
 } from '@/server/discussions';
 import { DiscussionPanel } from './DiscussionPanel';
 
@@ -30,13 +27,11 @@ export default async function DiscussionPage({ params }: Props) {
   const session = await getDiscussion(id);
   if (!session) notFound();
 
-  const [members, messages, toolCalls, allAgents, books, pinnedMaterials] = await Promise.all([
+  const [members, messages, toolCalls, allAgents] = await Promise.all([
     listMembers(id),
     listMessages(id),
     listToolCalls(id),
     listAgents(),
-    listBooks(),
-    listPinnedMaterials(id),
   ]);
 
   const filesByAgent: Record<string, Awaited<ReturnType<typeof listAgentFiles>>> = {};
@@ -76,8 +71,6 @@ export default async function DiscussionPage({ params }: Props) {
         toolCalls={toolCalls}
         filesByAgent={filesByAgent}
         allAgents={allAgents}
-        books={books}
-        pinnedMaterials={pinnedMaterials}
       />
     </div>
   );

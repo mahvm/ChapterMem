@@ -1,13 +1,15 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useState, useTransition } from 'react';
 import { useFormStatus } from 'react-dom';
+import { useRouter } from 'next/navigation';
 import {
   createAgentAction,
   updateAgentAction,
   type AgentState,
 } from '@/server/discussion-actions';
 import type { DiscussionAgent } from '@/server/discussions';
+import type { BookSummary } from '@/server/books';
 import { ModelContextBudget } from '@/components/ModelContextBudget';
 
 const inputClass =
@@ -26,9 +28,67 @@ function SubmitButton({ label }: { label: string }) {
   );
 }
 
-export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
+export function AgentForm({
+  agent,
+  books,
+}: {
+  agent?: DiscussionAgent;
+  books: BookSummary[];
+}) {
   const action = agent ? updateAgentAction : createAgentAction;
   const [state, formAction] = useActionState<AgentState, FormData>(action, null);
+  const router = useRouter();
+  const [pinSource, setPinSource] = useState<'book' | 'upload'>('book');
+  const [pinBookId, setPinBookId] = useState('');
+  const [pinFile, setPinFile] = useState<File | null>(null);
+  const [pinError, setPinError] = useState('');
+  const [pinning, startPinning] = useTransition();
+
+  async function addPinned() {
+    if (!agent) return;
+    setPinError('');
+
+    const body = new FormData();
+    body.set('source', pinSource);
+    if (pinSource === 'book') body.set('bookId', pinBookId);
+    else if (pinFile) body.set('file', pinFile);
+    else {
+      setPinError('请选择文件');
+      return;
+    }
+
+    startPinning(async () => {
+      try {
+        const res = await fetch(`/api/agents/${agent.id}/materials`, {
+          method: 'POST',
+          body,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '指定正本失败');
+        setPinBookId('');
+        setPinFile(null);
+        router.refresh();
+      } catch (err) {
+        setPinError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  }
+
+  async function removePinned(materialId: string) {
+    if (!agent) return;
+    setPinError('');
+    try {
+      const res = await fetch(
+        `/api/agents/${agent.id}/materials?materialId=${encodeURIComponent(materialId)}`,
+        { method: 'DELETE' },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '删除正本失败');
+      router.refresh();
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   return (
     <form action={formAction} className="flex flex-col gap-3">
@@ -293,6 +353,100 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
           白名单为空表示允许全部只读工具。写文件、删除、数据库修改等工具永远不开放。
         </p>
       </div>
+
+      {agent && (
+        <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+          <div className="mb-2 text-sm font-medium text-zinc-800 dark:text-zinc-100">
+            正本资料
+          </div>
+          <p className="mb-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+            这里指定的书籍或文件会作为该智能体的私有资料，并在讨论中优先进入 50% 资料区。
+          </p>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => setPinSource('book')}
+              className={`rounded border px-2 py-1 text-xs ${
+                pinSource === 'book'
+                  ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
+                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              书库
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinSource('upload')}
+              className={`rounded border px-2 py-1 text-xs ${
+                pinSource === 'upload'
+                  ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
+                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              上传
+            </button>
+
+            {pinSource === 'book' ? (
+              <select
+                value={pinBookId}
+                onChange={(event) => setPinBookId(event.target.value)}
+                className={inputClass}
+              >
+                <option value="">选择书籍…</option>
+                {books.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.name}（{book.totalChars}字）
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="file"
+                accept=".txt,.md,.markdown,text/plain"
+                onChange={(event) => setPinFile(event.target.files?.[0] ?? null)}
+                className={inputClass}
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={() => void addPinned()}
+              disabled={pinning || (pinSource === 'book' ? !pinBookId : !pinFile)}
+              className="shrink-0 rounded bg-zinc-900 px-3 py-1 text-xs text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+            >
+              {pinning ? '处理中…' : '指定正本'}
+            </button>
+          </div>
+
+          {agent.pinnedMaterials.length > 0 && (
+            <div className="mt-3 flex flex-col gap-1">
+              {agent.pinnedMaterials.map((material) => (
+                <div
+                  key={material.id}
+                  className="flex items-center justify-between gap-2 rounded bg-zinc-50 px-2 py-1 text-xs dark:bg-zinc-950"
+                >
+                  <span className="min-w-0 truncate" title={material.name}>
+                    {material.name}
+                    <span className="ml-2 text-zinc-400">
+                      {material.sourceType} · {material.chars}字
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void removePinned(material.id)}
+                    className="shrink-0 text-zinc-400 hover:text-red-600"
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {pinError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{pinError}</p>}
+        </div>
+      )}
 
       <div className="flex items-center gap-3">
         <SubmitButton label={agent ? '保存修改' : '添加智能体'} />

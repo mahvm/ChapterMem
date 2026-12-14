@@ -227,6 +227,8 @@ export async function updateAgentAction(
     : parsed.clearSearchKey
       ? null
       : existingSearchKey || null;
+  const existing = await getAgent(id);
+  if (!existing) return { error: '智能体不存在' };
 
   await updateAgent(id, {
     name: parsed.name,
@@ -244,6 +246,7 @@ export async function updateAgentAction(
     searchEndpoint: parsed.searchEndpoint,
     searchApiKey: finalSearchKey,
     searchMaxResults: parsed.searchMaxResults,
+    pinnedMaterials: existing.pinnedMaterials,
     toolPolicy: parsed.toolPolicy,
   });
 

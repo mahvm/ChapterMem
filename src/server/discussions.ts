@@ -51,6 +51,7 @@ export interface DiscussionAgent {
   searchEndpoint: string;
   searchApiKey: string | null;
   searchMaxResults: number;
+  pinnedMaterials: DiscussionPinnedMaterial[];
   toolPolicy: DiscussionToolPolicy;
   createdAt: string;
   updatedAt: string;
@@ -96,15 +97,13 @@ export interface DiscussionAgentFile {
 
 export interface DiscussionPinnedMaterial {
   id: string;
-  sessionId: string;
   name: string;
+  fileId: string;
   sourceType: 'book' | 'upload';
   sourceBookId: string | null;
   chars: number;
   size: number;
   createdAt: string;
-  agentIds: string[];
-  agentFiles?: Record<string, string>;
 }
 
 export interface DiscussionToolCall {
@@ -169,6 +168,7 @@ export function ensureDiscussionTables(): void {
       search_endpoint   TEXT NOT NULL DEFAULT '',
       search_api_key    TEXT,
       search_max_results INTEGER NOT NULL DEFAULT 5,
+      pinned_materials_json TEXT NOT NULL DEFAULT '[]',
       tool_policy_json  TEXT NOT NULL DEFAULT '{}',
       created_at        TEXT NOT NULL,
       updated_at        TEXT NOT NULL
@@ -235,19 +235,6 @@ export function ensureDiscussionTables(): void {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS discussion_pinned_materials (
-      id             TEXT PRIMARY KEY CHECK (length(id) = 16),
-      session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
-      name           TEXT NOT NULL,
-      source_type    TEXT NOT NULL DEFAULT 'upload',
-      source_book_id TEXT,
-      chars          INTEGER NOT NULL DEFAULT 0,
-      size           INTEGER NOT NULL DEFAULT 0,
-      agent_ids_json TEXT NOT NULL DEFAULT '[]',
-      agent_files_json TEXT NOT NULL DEFAULT '{}',
-      created_at     TEXT NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS discussion_tool_calls (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id  TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
@@ -275,18 +262,7 @@ export function ensureDiscussionTables(): void {
       ON discussion_agent_files (agent_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_discussion_tool_calls_session
       ON discussion_tool_calls (session_id, round_no, id);
-    CREATE INDEX IF NOT EXISTS idx_discussion_pinned_session
-      ON discussion_pinned_materials (session_id, id);
   `);
-
-  const pinnedColumns = getDb()
-    .prepare('PRAGMA table_info(discussion_pinned_materials)')
-    .all() as { name: string }[];
-  if (!pinnedColumns.some((column) => column.name === 'agent_files_json')) {
-    getDb().exec(
-      "ALTER TABLE discussion_pinned_materials ADD COLUMN agent_files_json TEXT NOT NULL DEFAULT '{}'",
-    );
-  }
 
   const messageColumns = getDb()
     .prepare('PRAGMA table_info(discussion_messages)')
@@ -328,6 +304,10 @@ export function ensureDiscussionTables(): void {
   addAgentColumn(
     'tool_policy_json',
     "ALTER TABLE discussion_agents ADD COLUMN tool_policy_json TEXT NOT NULL DEFAULT '{}'",
+  );
+  addAgentColumn(
+    'pinned_materials_json',
+    "ALTER TABLE discussion_agents ADD COLUMN pinned_materials_json TEXT NOT NULL DEFAULT '[]'",
   );
   addAgentColumn(
     'model_context_limit',
@@ -429,6 +409,31 @@ function parseJsonArray(value: unknown): unknown[] {
   }
 }
 
+function parsePinnedMaterials(value: unknown): DiscussionPinnedMaterial[] {
+  const rows = parseJsonArray(value);
+  return rows.flatMap((row) => {
+    if (!row || typeof row !== 'object') return [];
+    const item = row as Record<string, unknown>;
+    const fileId = String(item.fileId ?? '');
+    if (!fileId) return [];
+    return [
+      {
+        id: String(item.id ?? fileId),
+        name: String(item.name ?? '正本资料'),
+        fileId,
+        sourceType: String(item.sourceType ?? 'upload') === 'book' ? 'book' : 'upload',
+        sourceBookId:
+          item.sourceBookId === null || item.sourceBookId === undefined
+            ? null
+            : String(item.sourceBookId),
+        chars: Number(item.chars ?? 0),
+        size: Number(item.size ?? 0),
+        createdAt: String(item.createdAt ?? ''),
+      },
+    ];
+  });
+}
+
 function toAgent(r: Record<string, unknown>): DiscussionAgent {
   return {
     id: String(r.id),
@@ -453,6 +458,7 @@ function toAgent(r: Record<string, unknown>): DiscussionAgent {
         ? null
         : String(r.search_api_key),
     searchMaxResults: Number(r.search_max_results ?? 5),
+    pinnedMaterials: parsePinnedMaterials(r.pinned_materials_json),
     toolPolicy: normalizeToolPolicy(parseJsonRecord(r.tool_policy_json, {})),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
@@ -566,6 +572,7 @@ export async function createAgent(input: {
   searchEndpoint: string;
   searchApiKey: string | null;
   searchMaxResults: number;
+  pinnedMaterials?: DiscussionPinnedMaterial[];
   toolPolicy?: DiscussionToolPolicy;
 }): Promise<DiscussionAgent> {
   ensureDiscussionTables();
@@ -581,8 +588,8 @@ export async function createAgent(input: {
           context_budget, model_context_limit, model_context_source,
           max_output_tokens, thinking,
           search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
-          tool_policy_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pinned_materials_json, tool_policy_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -601,6 +608,7 @@ export async function createAgent(input: {
       input.searchEndpoint,
       input.searchApiKey,
       input.searchMaxResults,
+      JSON.stringify(input.pinnedMaterials ?? []),
       JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       now,
       now,
@@ -627,6 +635,7 @@ export async function updateAgent(
     searchEndpoint: string;
     searchApiKey: string | null;
     searchMaxResults: number;
+    pinnedMaterials?: DiscussionPinnedMaterial[];
     toolPolicy?: DiscussionToolPolicy;
   },
 ): Promise<void> {
@@ -638,7 +647,8 @@ export async function updateAgent(
               context_budget = ?, model_context_limit = ?, model_context_source = ?,
               max_output_tokens = ?, thinking = ?,
               search_enabled = ?, search_provider = ?, search_endpoint = ?,
-              search_api_key = ?, search_max_results = ?, tool_policy_json = ?,
+              search_api_key = ?, search_max_results = ?,
+              pinned_materials_json = ?, tool_policy_json = ?,
               updated_at = ?
         WHERE id = ?`,
     )
@@ -658,6 +668,7 @@ export async function updateAgent(
       input.searchEndpoint,
       input.searchApiKey,
       input.searchMaxResults,
+      JSON.stringify(input.pinnedMaterials ?? []),
       JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       nowIso(),
       id,
@@ -720,10 +731,6 @@ export async function deleteDiscussion(id: string): Promise<void> {
       .prepare('SELECT agent_id FROM discussion_members WHERE session_id = ?')
       .all(id) as { agent_id: string }[]
   ).map((row) => String(row.agent_id));
-
-  for (const material of await listPinnedMaterials(id)) {
-    await deletePinnedMaterial(id, material.id);
-  }
 
   getDb().prepare('DELETE FROM discussion_sessions WHERE id = ?').run(id);
 
@@ -1136,136 +1143,52 @@ export async function insertMention(input: {
     );
 }
 
-function toPinnedMaterial(r: Record<string, unknown>): DiscussionPinnedMaterial {
-  let agentIds: string[] = [];
-  try {
-    const parsed = JSON.parse(String(r.agent_ids_json ?? '[]'));
-    if (Array.isArray(parsed)) agentIds = parsed.map(String);
-  } catch {
-    agentIds = [];
-  }
-
-  let agentFiles: Record<string, string> = {};
-  try {
-    const parsed = JSON.parse(String(r.agent_files_json ?? '{}'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      agentFiles = Object.fromEntries(
-        Object.entries(parsed).map(([key, value]) => [key, String(value)]),
-      );
-    }
-  } catch {
-    agentFiles = {};
-  }
-
-  return {
-    id: String(r.id),
-    sessionId: String(r.session_id),
-    name: String(r.name),
-    sourceType: String(r.source_type ?? 'upload') === 'book' ? 'book' : 'upload',
-    sourceBookId:
-      r.source_book_id === null || r.source_book_id === undefined
-        ? null
-        : String(r.source_book_id),
-    chars: Number(r.chars ?? 0),
-    size: Number(r.size ?? 0),
-    createdAt: String(r.created_at),
-    agentIds,
-    agentFiles,
-  };
-}
-
-export async function listPinnedMaterials(sessionId: string): Promise<DiscussionPinnedMaterial[]> {
-  ensureDiscussionTables();
-  const rows = getDb()
-    .prepare('SELECT * FROM discussion_pinned_materials WHERE session_id = ? ORDER BY created_at ASC')
-    .all(sessionId) as Record<string, unknown>[];
-  return rows.map(toPinnedMaterial);
-}
-
-export async function addPinnedMaterial(input: {
-  sessionId: string;
+export async function addAgentPinnedMaterial(input: {
+  agentId: string;
   name: string;
   content: string;
   sourceType: 'book' | 'upload';
   sourceBookId?: string | null;
-  agentIds: string[];
 }): Promise<DiscussionPinnedMaterial> {
   ensureDiscussionTables();
-  const id = randomBytes(8).toString('hex');
-  const now = nowIso();
-  const bytes = new TextEncoder().encode(input.content).byteLength;
-  const agentFiles: Record<string, string> = {};
+  const agent = await getAgent(input.agentId);
+  if (!agent) throw new Error('智能体不存在');
 
-  for (const agentId of input.agentIds) {
-    const file = await saveAgentFile({
-      agentId,
-      name: input.name,
-      bytes: new TextEncoder().encode(input.content),
-    });
-    agentFiles[agentId] = file.id;
-  }
-
-  getDb()
-    .prepare(
-      `INSERT INTO discussion_pinned_materials
-         (id, session_id, name, source_type, source_book_id, chars, size,
-          agent_ids_json, agent_files_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id,
-      input.sessionId,
-      input.name,
-      input.sourceType,
-      input.sourceBookId ?? null,
-      input.content.length,
-      bytes,
-      JSON.stringify(input.agentIds),
-      JSON.stringify(agentFiles),
-      now,
-    );
-
-  return {
-    id,
-    sessionId: input.sessionId,
+  const file = await saveAgentFile({
+    agentId: input.agentId,
     name: input.name,
+    bytes: new TextEncoder().encode(input.content),
+  });
+
+  const material: DiscussionPinnedMaterial = {
+    id: file.id,
+    name: input.name,
+    fileId: file.id,
     sourceType: input.sourceType,
     sourceBookId: input.sourceBookId ?? null,
-    chars: input.content.length,
-    size: bytes,
-    createdAt: now,
-    agentIds: input.agentIds,
-    agentFiles,
+    chars: file.chars,
+    size: file.size,
+    createdAt: file.createdAt,
   };
+
+  await updateAgent(input.agentId, {
+    ...agent,
+    pinnedMaterials: [...agent.pinnedMaterials, material],
+  });
+
+  return material;
 }
 
-export async function deletePinnedMaterial(sessionId: string, id: string): Promise<void> {
-  ensureDiscussionTables();
-  const row = getDb()
-    .prepare('SELECT * FROM discussion_pinned_materials WHERE session_id = ? AND id = ?')
-    .get(sessionId, id) as Record<string, unknown> | undefined;
+export async function deleteAgentPinnedMaterial(
+  agentId: string,
+  materialId: string,
+): Promise<void> {
+  const agent = await getAgent(agentId);
+  if (!agent) return;
 
-  if (!row) return;
-
-  let agentFiles: Record<string, string> = {};
-  try {
-    const parsed = JSON.parse(String(row.agent_files_json ?? '{}'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      agentFiles = Object.fromEntries(
-        Object.entries(parsed).map(([agentId, fileId]) => [agentId, String(fileId)]),
-      );
-    }
-  } catch {
-    agentFiles = {};
-  }
-
-  getDb()
-    .prepare('DELETE FROM discussion_pinned_materials WHERE session_id = ? AND id = ?')
-    .run(sessionId, id);
-
-  for (const [agentId, fileId] of Object.entries(agentFiles)) {
-    await deleteAgentFile(agentId, fileId);
-  }
+  const next = agent.pinnedMaterials.filter((item) => item.id !== materialId);
+  await updateAgent(agentId, { ...agent, pinnedMaterials: next });
+  await deleteAgentFile(agentId, materialId);
 }
 
 export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {
