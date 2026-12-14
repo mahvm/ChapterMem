@@ -14,10 +14,10 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "ChapterMem",
-    template: "%s · ChapterMem",
+    default: "墨戏 Inkplay",
+    template: "%s · 墨戏 Inkplay",
   },
-  description: "把长篇文本切成章节，逐章阅读与记录。",
+  description: "把长篇文本切成章节，逐章阅读、内化并展开多智能体剧情讨论。",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

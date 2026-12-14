@@ -13,7 +13,7 @@ export default async function Home() {
     <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
       <header className="mb-8">
         <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-zinc-400">
-          ChapterMem
+          墨戏 · Inkplay
         </p>
         <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
           <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">

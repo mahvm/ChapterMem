@@ -1086,7 +1086,7 @@ async function executeReadOnlyTool(
       const res = await fetch(url, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         headers: {
-          'User-Agent': 'Mozilla/5.0 ChapterMemResearch',
+          'User-Agent': 'Mozilla/5.0 InkplayResearch',
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
         },
       });

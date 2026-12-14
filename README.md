@@ -1,8 +1,8 @@
-# ChapterMem
+# Inkplay（墨戏）
 
 **English** | [简体中文](./README.zh-CN.md)
 
-> One-line description of what this project does. <!-- TODO: 功能定了再填 -->
+> A writing tool for reading, internalizing, and colliding long-form texts through controlled agents.
 
 <!-- TODO: screenshot / live demo / quick start, once the site exists -->
 
@@ -10,7 +10,7 @@
 
 **Source available — not open source.**
 
-ChapterMem is licensed under the [Elastic License 2.0](./LICENSE).
+Inkplay is licensed under the [Elastic License 2.0](./LICENSE).
 
 The source is public so that you can read it, learn from it, and run it for
 yourself. It is deliberately **not** an OSI-approved open source license, and
@@ -25,7 +25,7 @@ please don't describe it as open source.
 
 ### You may not
 
-- Offer ChapterMem, or a modified version of it, to third parties as a hosted
+- Offer Inkplay, or a modified version of it, to third parties as a hosted
   or managed service — this includes deploying a copy on your own domain and
   charging for access, or otherwise operating it as a commercial service
 - Remove or obscure licensing or copyright notices

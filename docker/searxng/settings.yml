@@ -1,9 +1,9 @@
 use_default_settings: true
 
 general:
-  instance_name: "ChapterMem SearXNG"
+  instance_name: "墨戏 Inkplay SearXNG"
   debug: false
-  contact_url: "mailto:local@chaptermem.invalid"
+  contact_url: "mailto:local@inkplay.invalid"
 
 search:
   formats:
@@ -15,7 +15,7 @@ server:
   bind_address: "0.0.0.0"
   port: 8080
   base_url: "http://127.0.0.1:8081/"
-  secret_key: "chaptermem-local-searxng-secret"
+  secret_key: "inkplay-local-searxng-secret"
   limiter: false
 
 engines:
