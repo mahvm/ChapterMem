@@ -16,6 +16,7 @@ interface PollResult {
   error: string | null;
   warning: string | null;
   toolEvents: ToolEvent[];
+  awaitingTool: boolean;
 }
 
 interface LeaseEnd {
@@ -27,6 +28,7 @@ interface LeaseEnd {
   error: string | null;
   warning: string | null;
   toolEvents: ToolEvent[];
+  awaitingTool: boolean;
 }
 
 interface Slot {
@@ -558,6 +560,7 @@ class DiscussionProcessPool {
           result.chunks.length > 0 ||
           result.toolEvents.length > 0 ||
           result.warning ||
+          result.awaitingTool ||
           result.status !== 'running'
         ) {
           job.lastActivityAt = Date.now();
@@ -574,6 +577,10 @@ class DiscussionProcessPool {
         if (result.status === 'idle') {
           await this.finishJob(slot, job, 'error', result.error || '任务不存在');
           progressed = true;
+          continue;
+        }
+
+        if (result.awaitingTool) {
           continue;
         }
 
@@ -610,6 +617,8 @@ class DiscussionProcessPool {
           }
 
           if (job.settled) break;
+
+          if (ended.awaitingTool) job.lastActivityAt = Date.now();
 
           if (ended.warning) {
             await safeHandler(() => handlers.onWarning?.(job.id, ended.warning!));

@@ -448,6 +448,7 @@ interface SlotState {
   loopDetected: boolean;
   warning: string | null;
   toolEvents: ToolEvent[];
+  awaitingTool: boolean;
 }
 
 type WorkerIncoming =
@@ -475,6 +476,7 @@ type WorkerOutgoing =
       error: string | null;
       warning: string | null;
       toolEvents: ToolEvent[];
+      awaitingTool: boolean;
     }
   | { type: 'leased_delta'; jobId: string; generation: string; text: string }
   | {
@@ -486,6 +488,7 @@ type WorkerOutgoing =
       error: string | null;
       warning: string | null;
       toolEvents: ToolEvent[];
+      awaitingTool: boolean;
     }
   | { type: 'run_ack'; jobId: string; generation: string };
 
@@ -669,6 +672,7 @@ function endLease(
     error: slot.error,
     warning: slot.warning,
     toolEvents: drainToolEvents(slot),
+    awaitingTool: slot.awaitingTool,
   });
 
   slot.warning = null;
@@ -1506,12 +1510,35 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           continue;
         }
 
-        const toolResult = await tool.execute({
-          args: preparedArgs,
-          signal: controller.signal,
-          toolCallId: call.id,
-          evidence: evidenceLedger,
+        if (slot.leased) {
+          endLease(slot, 'yielded', { keepSlot: true });
+        }
+        slot.awaitingTool = true;
+        send({
+          type: 'poll_result',
+          jobId: job.jobId,
+          generation: slot.generation,
+          cursor: 0,
+          chunks: [],
+          status: 'running',
+          text: '',
+          error: null,
+          warning: null,
+          toolEvents: drainToolEvents(slot),
+          awaitingTool: true,
         });
+
+        let toolResult: ToolExecutionResult;
+        try {
+          toolResult = await tool.execute({
+            args: preparedArgs,
+            signal: controller.signal,
+            toolCallId: call.id,
+            evidence: evidenceLedger,
+          });
+        } finally {
+          slot.awaitingTool = false;
+        }
 
         collectEvidence(toolName, preparedArgs, toolResult, {
           toolCallId: call.id,
@@ -1665,6 +1692,7 @@ function handlePoll(jobId: string, cursor: number, expectedGeneration?: string):
       error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
+      awaitingTool: false,
     });
     return;
   }
@@ -1683,6 +1711,7 @@ function handlePoll(jobId: string, cursor: number, expectedGeneration?: string):
     error: slot.error,
     warning,
     toolEvents: drainToolEvents(slot),
+    awaitingTool: slot.awaitingTool,
   });
 }
 
@@ -1704,7 +1733,15 @@ function handleGrant(
       error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
+      awaitingTool: slot?.awaitingTool ?? false,
     });
+    return;
+  }
+
+  if (slot.awaitingTool) {
+    slot.leased = true;
+    slot.leaseEnded = false;
+    endLease(slot, 'yielded', { keepSlot: true });
     return;
   }
 
@@ -1779,6 +1816,7 @@ process.on('message', (message: unknown) => {
       loopDetected: false,
       warning: null,
       toolEvents: [],
+      awaitingTool: false,
     };
     slots.set(input.job.jobId, slot);
     void run(input.job, slot);
