@@ -1,5 +1,4 @@
-import { getDb } from '@/server/db.ts';
-import { getDiscussion } from '@/server/discussions';
+import { getDiscussion, readAgentFileContent } from '@/server/discussions';
 import {
   deleteAgentFile,
   listAgentFiles,
@@ -20,20 +19,15 @@ export async function GET(
   }
 
   if (fileId) {
-    const row = getDb()
-      .prepare(
-        `SELECT name, content
-           FROM discussion_agent_files
-          WHERE id = ? AND agent_id = ?`,
-      )
-      .get(fileId, agentId) as { name: string; content: string } | undefined;
+    const files = await listAgentFiles(agentId);
+    const file = files.find((item) => item.id === fileId);
+    if (!file) return Response.json({ error: '资料不存在' }, { status: 404 });
 
-    if (!row) return Response.json({ error: '资料不存在' }, { status: 404 });
-
-    return new Response(row.content, {
+    const content = await readAgentFileContent(agentId, fileId);
+    return new Response(content, {
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
-        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
       },
     });
   }

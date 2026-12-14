@@ -1,3 +1,4 @@
+import { agentDirectory, agentManifestPath } from './agent-files.ts';
 import { discussionProcessPool } from './process-pool.ts';
 import type { DiscussionWorkerJob } from './discussion-worker.ts';
 import {
@@ -10,7 +11,7 @@ import {
   findAgentMessage,
   getDiscussion,
   insertMention,
-  listAgentFileContents,
+  listAgentFileRefs,
   listMembers,
   listMessages,
   listPendingMentions,
@@ -205,12 +206,19 @@ async function prepareRound(
   };
 }
 
+function agentResourcePaths(agentId: string) {
+  return {
+    agentDir: agentDirectory(agentId),
+    manifestPath: agentManifestPath(agentId),
+  };
+}
+
 async function buildWorkerJob(
   context: RoundContext,
   member: DiscussionMember,
   userContent: string,
 ): Promise<Omit<DiscussionWorkerJob, 'jobId'>> {
-  const files = await listAgentFileContents(member.agent.id);
+  const files = await listAgentFileRefs(member.agent.id);
 
   const instruction: string[] = [
     `你是「${member.agent.name}」，正在一个多人剧情讨论群里。`,
@@ -250,7 +258,8 @@ async function buildWorkerJob(
       description: member.agent.description,
     },
     instruction,
-    files,
+    files: files.map((file) => ({ id: file.id, name: file.name, chars: file.chars })),
+    resources: agentResourcePaths(member.agent.id),
     history: context.history,
     question: userContent,
     disableThinking: !member.agent.thinking,

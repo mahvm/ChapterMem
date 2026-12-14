@@ -1,6 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import { decodeTextFile } from './chat-files.ts';
+import {
+  addAgentFileToDirectory,
+  ensureAgentDirectory,
+  listManifestFiles,
+  readAgentFileText,
+  removeAgentDirectory,
+  removeAgentFileFromDirectory,
+} from './agent-files.ts';
 import type { AiSettings } from './ai/settings.ts';
 
 export interface DiscussionToolPolicy {
@@ -491,6 +499,8 @@ export async function createAgent(input: {
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
 
+  await ensureAgentDirectory(id);
+
   getDb()
     .prepare(
       `INSERT INTO discussion_agents
@@ -576,6 +586,7 @@ export async function updateAgent(
 export async function deleteAgent(id: string): Promise<void> {
   ensureDiscussionTables();
   getDb().prepare('DELETE FROM discussion_agents WHERE id = ?').run(id);
+  await removeAgentDirectory(id);
 }
 
 export async function listSessions(): Promise<DiscussionSession[]> {
@@ -961,8 +972,46 @@ export async function setMentionStatus(id: number, status: 'delivered' | 'cancel
     .run(status, id);
 }
 
+async function migrateLegacyAgentFiles(agentId: string): Promise<void> {
+  ensureDiscussionTables();
+  await ensureAgentDirectory(agentId);
+
+  const rows = getDb()
+    .prepare(
+      `SELECT id, name, chars, size, content, created_at
+         FROM discussion_agent_files
+        WHERE agent_id = ? AND content <> ''`,
+    )
+    .all(agentId) as Record<string, unknown>[];
+
+  for (const row of rows) {
+    const fileId = String(row.id);
+    const content = String(row.content ?? '');
+    if (!content) continue;
+
+    await addAgentFileToDirectory({
+      agentId,
+      id: fileId,
+      name: String(row.name ?? '未命名文件.txt'),
+      content,
+      bytes: Number(row.size ?? inputBytes(content)),
+      createdAt: String(row.created_at ?? nowIso()),
+    });
+
+    getDb()
+      .prepare('UPDATE discussion_agent_files SET content = ? WHERE id = ? AND agent_id = ?')
+      .run('', fileId, agentId);
+  }
+}
+
+function inputBytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
 export async function listAgentFiles(agentId: string): Promise<DiscussionAgentFile[]> {
   ensureDiscussionTables();
+  await migrateLegacyAgentFiles(agentId);
+
   const rows = getDb()
     .prepare(
       `SELECT id, agent_id, name, chars, size, created_at
@@ -981,12 +1030,13 @@ export async function listAgentFiles(agentId: string): Promise<DiscussionAgentFi
   }));
 }
 
-export async function listAgentFileContents(agentId: string): Promise<{ name: string; content: string }[]> {
-  ensureDiscussionTables();
-  const rows = getDb()
-    .prepare('SELECT name, content FROM discussion_agent_files WHERE agent_id = ? ORDER BY created_at ASC')
-    .all(agentId) as { name: string; content: string }[];
-  return rows.map((row) => ({ name: String(row.name), content: String(row.content) }));
+export async function listAgentFileRefs(agentId: string): Promise<DiscussionAgentFile[]> {
+  return listAgentFiles(agentId);
+}
+
+export async function readAgentFileContent(agentId: string, fileId: string): Promise<string> {
+  await migrateLegacyAgentFiles(agentId);
+  return readAgentFileText(agentId, fileId);
 }
 
 export async function saveAgentFile(input: {
@@ -998,6 +1048,8 @@ export async function saveAgentFile(input: {
   if (input.bytes.byteLength > 30 * 1024 * 1024) {
     throw new Error('文件超过 30 MB 上限');
   }
+
+  await migrateLegacyAgentFiles(input.agentId);
 
   const content = decodeTextFile(
     input.bytes.buffer.slice(
@@ -1011,12 +1063,21 @@ export async function saveAgentFile(input: {
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
 
+  await addAgentFileToDirectory({
+    agentId: input.agentId,
+    id,
+    name: input.name,
+    content,
+    bytes: input.bytes.byteLength,
+    createdAt: now,
+  });
+
   getDb()
     .prepare(
       `INSERT INTO discussion_agent_files (id, agent_id, name, chars, size, content, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, input.agentId, input.name, content.length, input.bytes.byteLength, content, now);
+    .run(id, input.agentId, input.name, content.length, input.bytes.byteLength, '', now);
 
   return {
     id,
@@ -1030,9 +1091,11 @@ export async function saveAgentFile(input: {
 
 export async function deleteAgentFile(agentId: string, id: string): Promise<void> {
   ensureDiscussionTables();
+  await migrateLegacyAgentFiles(agentId);
   getDb()
     .prepare('DELETE FROM discussion_agent_files WHERE agent_id = ? AND id = ?')
     .run(agentId, id);
+  await removeAgentFileFromDirectory(agentId, id);
 }
 
 /**

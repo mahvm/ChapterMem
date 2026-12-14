@@ -5,6 +5,11 @@ import {
   type ChatTurn,
 } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
+import {
+  listManifestFiles,
+  readAgentChunk,
+  readAgentFileRange,
+} from './agent-files.ts';
 import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
 export interface DiscussionSearchConfig {
@@ -32,7 +37,11 @@ export interface DiscussionWorkerJob {
     description: string;
   };
   instruction: string[];
-  files: { name: string; content: string }[];
+  files: { id: string; name: string; chars: number }[];
+  resources: {
+    agentDir: string;
+    manifestPath: string;
+  };
   history: string;
   question: string;
   disableThinking: boolean;
@@ -299,14 +308,18 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
       parameters: jsonSchema(
         'object',
         {
+          fileId: { type: 'string', minLength: 1, description: '资料编号' },
+          chunkId: { type: 'string', minLength: 1, description: '分段编号' },
           name: { type: 'string', minLength: 1, description: '文件名或文件名片段' },
           start: { type: 'integer', minimum: 0, maximum: 1000000 },
           length: { type: 'integer', minimum: 200, maximum: 20000 },
         },
-        ['name'],
       ),
       prepareArguments: (args) => {
-        const prepared = normalizeString(args, 'name');
+        let prepared = args;
+        for (const key of ['fileId', 'chunkId', 'name']) {
+          if (key in prepared) prepared = normalizeString(prepared, key);
+        }
         return normalizeInteger(normalizeInteger(prepared, 'start', 0, 0, 1000000), 'length', 8000, 200, 20000);
       },
       execute: async ({ args, signal }) =>
@@ -462,10 +475,15 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
     { role: 'system', content: job.instruction.filter(Boolean).join('\n') },
   ];
 
-  for (const file of job.files) {
+  if (job.files.length > 0) {
     turns.push({
       role: 'system',
-      content: `【你的资料：${file.name}｜全文】\n${file.content}`,
+      content:
+        `【你的私有资料目录】\n` +
+        job.files
+          .map((file) => `- ${file.id}｜${file.name}｜${file.chars}字`)
+          .join('\n') +
+        '\n使用 list_worker_files、read_worker_file、search_worker_files 按需读取；只能读取这里列出的资料。',
     });
   }
 
@@ -692,26 +710,69 @@ async function executeReadOnlyTool(
 ): Promise<ToolExecutionResult> {
   const timeoutMs = webToolTimeoutMs(policy);
   if (name === 'list_worker_files') {
-    const list = job.files.map((file) => `${file.name}（${file.content.length}字）`).join('\n') || '（没有资料文件）';
-    return { content: list, summary: '列出私有资料', ok: true };
+    const files = await listManifestFiles(job.agent.id);
+    const list = files.map((file) => `${file.id}｜${file.name}（${file.chars}字）`).join('\n') || '（没有资料文件）';
+    return {
+      content: list,
+      summary: '列出私有资料',
+      ok: true,
+      details: { files: files.map((file) => ({ id: file.id, name: file.name, chars: file.chars })) },
+    };
   }
 
   if (name === 'read_worker_file') {
+    const fileId = String(args.fileId ?? '').trim();
+    const chunkId = String(args.chunkId ?? '').trim();
     const wanted = String(args.name ?? args.file ?? '').toLowerCase();
     const start = Math.max(0, Number(args.start ?? 0) || 0);
     const length = Math.min(20000, Math.max(200, Number(args.length ?? 8000) || 8000));
 
-    const file = job.files.find((item) =>
-      item.name.toLowerCase().includes(wanted),
-    );
+    try {
+      if (chunkId) {
+        const chunk = await readAgentChunk(job.agent.id, chunkId);
+        return {
+          content: chunk.text,
+          summary: `读取 chunk ${chunkId}`,
+          ok: true,
+          details: {
+            fileId: chunk.fileId,
+            chunkId,
+            start: chunk.start,
+            end: chunk.end,
+          },
+        };
+      }
 
-    if (!file) return { content: `未找到资料：${wanted || '(空)'}`, summary: `读取 ${wanted}`, ok: false };
+      let resolvedId = fileId;
+      if (!resolvedId && wanted) {
+        resolvedId =
+          job.files.find((item) => item.name.toLowerCase().includes(wanted))?.id ?? '';
+      }
+      if (!resolvedId) {
+        return { content: `未找到资料：${wanted || fileId || '(空)'}`, summary: '读取资料', ok: false };
+      }
 
-    return {
-      content: file.content.slice(start, start + length),
-      summary: `读取 ${file.name} ${start}–${start + length}`,
-      ok: true,
-    };
+      const range = await readAgentFileRange(job.agent.id, resolvedId, start, length);
+      const file = job.files.find((item) => item.id === resolvedId);
+      return {
+        content: range.text,
+        summary: `读取 ${file?.name ?? resolvedId} ${range.start}–${range.end}`,
+        ok: true,
+        details: {
+          fileId: range.fileId,
+          name: file?.name ?? resolvedId,
+          start: range.start,
+          end: range.end,
+          chunkIds: range.chunkIds,
+        },
+      };
+    } catch (err) {
+      return {
+        content: err instanceof Error ? err.message : String(err),
+        summary: `读取 ${fileId || chunkId || wanted}`,
+        ok: false,
+      };
+    }
   }
 
   if (name === 'search_worker_files') {
@@ -728,31 +789,55 @@ async function executeReadOnlyTool(
     const budgetMs = Math.min(policy.webTimeoutMs, 100);
     let truncated = false;
 
-    for (const file of job.files) {
-      for (const term of terms) {
-        const lower = file.content.toLowerCase();
-        const needle = term.toLowerCase();
-        let from = 0;
-        let count = 0;
+    try {
+      const manifestFiles = await listManifestFiles(job.agent.id);
 
-        while (count < limit) {
+      for (const file of manifestFiles) {
+        for (const chunk of file.chunks) {
           if (Date.now() - startedAt > budgetMs || results.length >= limit) {
             truncated = true;
             break;
           }
-          const index = lower.indexOf(needle, from);
-          if (index < 0) break;
-          const start = Math.max(0, index - 120);
-          const end = Math.min(file.content.length, index + needle.length + 240);
-          results.push(
-            `【${file.name}｜${start}】\n${file.content.slice(start, end)}`,
+
+          const chunkText = await readAgentFileRange(
+            job.agent.id,
+            file.id,
+            chunk.start,
+            chunk.chars,
           );
-          from = index + needle.length;
-          count += 1;
+          const lower = chunkText.text.toLowerCase();
+
+          for (const term of terms) {
+            const needle = term.toLowerCase();
+            let from = 0;
+
+            while (results.length < limit) {
+              const index = lower.indexOf(needle, from);
+              if (index < 0) break;
+              const start = Math.max(0, index - 120);
+              const end = Math.min(chunkText.text.length, index + needle.length + 240);
+              results.push(
+                `【${file.name}｜${chunk.id}｜${chunk.start + start}】\n${chunkText.text.slice(start, end)}`,
+              );
+              from = index + needle.length;
+            }
+
+            if (Date.now() - startedAt > budgetMs || results.length >= limit) {
+              truncated = true;
+              break;
+            }
+          }
+
+          if (truncated) break;
         }
         if (truncated) break;
       }
-      if (truncated) break;
+    } catch (err) {
+      return {
+        content: err instanceof Error ? err.message : String(err),
+        summary: `搜索私有资料 ${query}`,
+        ok: false,
+      };
     }
 
     return {
