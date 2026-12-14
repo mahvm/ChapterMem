@@ -214,7 +214,7 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
           <input
             name="toolAllowlist"
             defaultValue={(agent?.toolPolicy.allowlist ?? []).join(', ')}
-            placeholder="list_worker_files, read_worker_file, search_worker_files, search_discussion_history, read_pinned_material, web_search, web_fetch"
+            placeholder="list_worker_files, read_worker_file, search_worker_files, search_discussion_history, web_search, web_fetch"
             className={inputClass}
           />
         </label>

@@ -282,9 +282,11 @@ async function buildWorkerJob(
       .map((item) => ({
         id: item.id,
         name: item.name,
+        fileId: item.agentFiles?.[member.agent.id] ?? '',
         chars: item.chars,
         sourceType: item.sourceType,
-      })),
+      }))
+      .filter((item) => item.fileId),
     resources: agentResourcePaths(member.agent.id),
     history: context.history,
     historySnapshotPath: agentHistoryPath(member.agent.id, context.sessionId),

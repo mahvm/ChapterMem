@@ -11,7 +11,6 @@ import {
   readAgentFileRange,
   readAgentFileText,
   readAgentHistoryEvents,
-  readPinnedMaterialText,
 } from './agent-files.ts';
 import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
@@ -42,7 +41,13 @@ export interface DiscussionWorkerJob {
   instruction: string[];
   runtimeContext?: string[];
   files: { id: string; name: string; chars: number }[];
-  pinnedMaterials?: { id: string; name: string; chars: number; sourceType: 'book' | 'upload' }[];
+  pinnedMaterials?: {
+    id: string;
+    name: string;
+    fileId: string;
+    chars: number;
+    sourceType: 'book' | 'upload';
+  }[];
   resources: {
     agentDir: string;
     manifestPath: string;
@@ -282,13 +287,6 @@ function collectEvidence(
       ref: String(args.query ?? ''),
       snippet: result.content.slice(0, 500),
     });
-  } else if (name === 'read_pinned_material') {
-    push({
-      kind: 'pinned',
-      title: String(result.details?.name ?? args.materialId ?? '正本资料'),
-      ref: `${String(args.materialId ?? '')}#${String(result.details?.start ?? 0)}`,
-      snippet: result.content.slice(0, 500),
-    });
   } else if (name === 'search_discussion_history') {
     const details = result.details ?? {};
     const matches = Array.isArray(details.matches) ? details.matches : [];
@@ -384,26 +382,6 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
         normalizeInteger(normalizeString(args, 'query'), 'limit', 8, 1, 20),
       execute: async ({ args, signal }) =>
         executeReadOnlyTool('search_discussion_history', args, job, signal, policy),
-    },
-    {
-      name: 'read_pinned_material',
-      label: '读取正本资料',
-      description: '读取用户为当前讨论指定的正本资料片段。',
-      parameters: jsonSchema(
-        'object',
-        {
-          materialId: { type: 'string', minLength: 1 },
-          start: { type: 'integer', minimum: 0, maximum: 1000000 },
-          length: { type: 'integer', minimum: 200, maximum: 20000 },
-        },
-        ['materialId'],
-      ),
-      prepareArguments: (args) => {
-        const prepared = normalizeString(args, 'materialId');
-        return normalizeInteger(normalizeInteger(prepared, 'start', 0, 0, 1000000), 'length', 8000, 200, 20000);
-      },
-      execute: async ({ args, signal }) =>
-        executeReadOnlyTool('read_pinned_material', args, job, signal, policy),
     },
     {
       name: 'web_fetch',
@@ -617,11 +595,8 @@ async function buildTurns(job: DiscussionWorkerJob): Promise<ChatTurn[]> {
       if (pinnedUsed >= materialBudget) break;
 
       try {
-        const sessionId = job.owner?.sessionId ?? '';
-        if (!sessionId) continue;
-
         const remaining = materialBudget - pinnedUsed;
-        const fullText = await readPinnedMaterialText(sessionId, material.id);
+        const fullText = await readAgentFileText(job.agent.id, material.fileId);
         const text = truncateFromStartByBudget(fullText, remaining);
 
         pinnedBlocks.push(
@@ -1018,42 +993,6 @@ async function executeReadOnlyTool(
       ok: true,
       details: { query, limit, truncated, matches: results.slice(0, limit).length },
     };
-  }
-
-  if (name === 'read_pinned_material') {
-    const materialId = String(args.materialId ?? '').trim();
-    const start = Math.max(0, Number(args.start ?? 0) || 0);
-    const length = Math.min(20000, Math.max(200, Number(args.length ?? 8000) || 8000));
-    const sessionId = job.owner?.sessionId ?? '';
-
-    if (!materialId || !sessionId) {
-      return { content: '缺少正本资料编号或讨论编号', summary: '读取正本', ok: false };
-    }
-
-    try {
-      const fullText = await readPinnedMaterialText(sessionId, materialId);
-      const safeStart = Math.min(start, fullText.length);
-      const text = fullText.slice(safeStart, safeStart + length);
-      const material = job.pinnedMaterials?.find((item) => item.id === materialId);
-
-      return {
-        content: text,
-        summary: `读取正本 ${material?.name ?? materialId} ${safeStart}–${safeStart + text.length}`,
-        ok: true,
-        details: {
-          materialId,
-          name: material?.name ?? materialId,
-          start: safeStart,
-          end: safeStart + text.length,
-        },
-      };
-    } catch (err) {
-      return {
-        content: err instanceof Error ? err.message : String(err),
-        summary: `读取正本 ${materialId}`,
-        ok: false,
-      };
-    }
   }
 
   if (name === 'search_discussion_history') {

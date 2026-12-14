@@ -8,11 +8,7 @@ import {
   ensureAgentDirectory,
   listManifestFiles,
   readAgentFileText,
-  readPinnedMaterialText,
   removeAgentDirectory,
-  sessionMaterialDir,
-  removePinnedMaterialFiles,
-  savePinnedMaterial,
   removeAgentFileFromDirectory,
 } from './agent-files.ts';
 import type { AiSettings } from './ai/settings.ts';
@@ -108,6 +104,7 @@ export interface DiscussionPinnedMaterial {
   size: number;
   createdAt: string;
   agentIds: string[];
+  agentFiles?: Record<string, string>;
 }
 
 export interface DiscussionToolCall {
@@ -131,7 +128,7 @@ export interface DiscussionToolCall {
 
 export interface DiscussionEvidence {
   id: string;
-  kind: 'web' | 'file' | 'fetch' | 'history' | 'pinned';
+  kind: 'web' | 'file' | 'fetch' | 'history';
   title: string;
   ref: string;
   snippet: string;
@@ -247,6 +244,7 @@ export function ensureDiscussionTables(): void {
       chars          INTEGER NOT NULL DEFAULT 0,
       size           INTEGER NOT NULL DEFAULT 0,
       agent_ids_json TEXT NOT NULL DEFAULT '[]',
+      agent_files_json TEXT NOT NULL DEFAULT '{}',
       created_at     TEXT NOT NULL
     );
 
@@ -280,6 +278,15 @@ export function ensureDiscussionTables(): void {
     CREATE INDEX IF NOT EXISTS idx_discussion_pinned_session
       ON discussion_pinned_materials (session_id, id);
   `);
+
+  const pinnedColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_pinned_materials)')
+    .all() as { name: string }[];
+  if (!pinnedColumns.some((column) => column.name === 'agent_files_json')) {
+    getDb().exec(
+      "ALTER TABLE discussion_pinned_materials ADD COLUMN agent_files_json TEXT NOT NULL DEFAULT '{}'",
+    );
+  }
 
   const messageColumns = getDb()
     .prepare('PRAGMA table_info(discussion_messages)')
@@ -714,14 +721,15 @@ export async function deleteDiscussion(id: string): Promise<void> {
       .all(id) as { agent_id: string }[]
   ).map((row) => String(row.agent_id));
 
+  for (const material of await listPinnedMaterials(id)) {
+    await deletePinnedMaterial(id, material.id);
+  }
+
   getDb().prepare('DELETE FROM discussion_sessions WHERE id = ?').run(id);
 
   for (const agentId of agentIds) {
     await deleteAgentHistory(agentId, id);
   }
-
-  const { rm } = await import('node:fs/promises');
-  await rm(sessionMaterialDir(id), { recursive: true, force: true });
 }
 
 export async function listMembers(sessionId: string): Promise<DiscussionMember[]> {
@@ -1137,6 +1145,18 @@ function toPinnedMaterial(r: Record<string, unknown>): DiscussionPinnedMaterial 
     agentIds = [];
   }
 
+  let agentFiles: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(String(r.agent_files_json ?? '{}'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      agentFiles = Object.fromEntries(
+        Object.entries(parsed).map(([key, value]) => [key, String(value)]),
+      );
+    }
+  } catch {
+    agentFiles = {};
+  }
+
   return {
     id: String(r.id),
     sessionId: String(r.session_id),
@@ -1150,6 +1170,7 @@ function toPinnedMaterial(r: Record<string, unknown>): DiscussionPinnedMaterial 
     size: Number(r.size ?? 0),
     createdAt: String(r.created_at),
     agentIds,
+    agentFiles,
   };
 }
 
@@ -1173,18 +1194,23 @@ export async function addPinnedMaterial(input: {
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
   const bytes = new TextEncoder().encode(input.content).byteLength;
+  const agentFiles: Record<string, string> = {};
 
-  await savePinnedMaterial({
-    sessionId: input.sessionId,
-    id,
-    content: input.content,
-  });
+  for (const agentId of input.agentIds) {
+    const file = await saveAgentFile({
+      agentId,
+      name: input.name,
+      bytes: new TextEncoder().encode(input.content),
+    });
+    agentFiles[agentId] = file.id;
+  }
 
   getDb()
     .prepare(
       `INSERT INTO discussion_pinned_materials
-         (id, session_id, name, source_type, source_book_id, chars, size, agent_ids_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, session_id, name, source_type, source_book_id, chars, size,
+          agent_ids_json, agent_files_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -1195,6 +1221,7 @@ export async function addPinnedMaterial(input: {
       input.content.length,
       bytes,
       JSON.stringify(input.agentIds),
+      JSON.stringify(agentFiles),
       now,
     );
 
@@ -1208,19 +1235,37 @@ export async function addPinnedMaterial(input: {
     size: bytes,
     createdAt: now,
     agentIds: input.agentIds,
+    agentFiles,
   };
-}
-
-export async function readPinnedMaterial(sessionId: string, id: string): Promise<string> {
-  return readPinnedMaterialText(sessionId, id);
 }
 
 export async function deletePinnedMaterial(sessionId: string, id: string): Promise<void> {
   ensureDiscussionTables();
+  const row = getDb()
+    .prepare('SELECT * FROM discussion_pinned_materials WHERE session_id = ? AND id = ?')
+    .get(sessionId, id) as Record<string, unknown> | undefined;
+
+  if (!row) return;
+
+  let agentFiles: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(String(row.agent_files_json ?? '{}'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      agentFiles = Object.fromEntries(
+        Object.entries(parsed).map(([agentId, fileId]) => [agentId, String(fileId)]),
+      );
+    }
+  } catch {
+    agentFiles = {};
+  }
+
   getDb()
     .prepare('DELETE FROM discussion_pinned_materials WHERE session_id = ? AND id = ?')
     .run(sessionId, id);
-  await removePinnedMaterialFiles(sessionId, id);
+
+  for (const [agentId, fileId] of Object.entries(agentFiles)) {
+    await deleteAgentFile(agentId, fileId);
+  }
 }
 
 export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {
