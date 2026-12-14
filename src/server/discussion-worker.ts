@@ -16,6 +16,14 @@ export interface DiscussionWorkerJob {
   disableThinking: boolean;
 }
 
+export interface ToolEvent {
+  name: string;
+  summary: string;
+  result: string;
+  ok: boolean;
+  durationMs: number;
+}
+
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
 interface SlotState {
@@ -30,6 +38,7 @@ interface SlotState {
   reasoningTail: string;
   loopDetected: boolean;
   warning: string | null;
+  toolEvents: ToolEvent[];
 }
 
 type WorkerIncoming =
@@ -39,9 +48,27 @@ type WorkerIncoming =
   | { type: 'abort'; jobId: string };
 
 type WorkerOutgoing =
-  | { type: 'poll_result'; jobId: string; cursor: number; chunks: string[]; status: WorkerState; text: string; error: string | null; warning: string | null }
+  | {
+      type: 'poll_result';
+      jobId: string;
+      cursor: number;
+      chunks: string[];
+      status: WorkerState;
+      text: string;
+      error: string | null;
+      warning: string | null;
+      toolEvents: ToolEvent[];
+    }
   | { type: 'leased_delta'; jobId: string; text: string }
-  | { type: 'leased_end'; jobId: string; status: 'done' | 'error'; text: string; error: string | null; warning: string | null }
+  | {
+      type: 'leased_end';
+      jobId: string;
+      status: 'done' | 'error';
+      text: string;
+      error: string | null;
+      warning: string | null;
+      toolEvents: ToolEvent[];
+    }
   | { type: 'run_ack'; jobId: string };
 
 const slots = new Map<string, SlotState>();
@@ -51,23 +78,15 @@ function send(message: WorkerOutgoing): void {
   if (process.send) process.send(message);
 }
 
-function normalizeSkipText(text: string): string {
-  return text.replace(/[\s（）()“”"《》。.!！？?，,；;：:、]/g, '');
-}
-
-function looksLikeSkipPrefix(text: string): boolean {
-  const normalized = normalizeSkipText(text);
-  if (!normalized) return true;
-  return '本轮无补充'.startsWith(normalized) || '无补充'.startsWith(normalized);
-}
-
 function estimateTokens(text: string): number {
   let cjk = 0;
   let other = 0;
+
   for (const ch of text) {
     if (/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]/.test(ch)) cjk += 1;
     else other += 1;
   }
+
   return cjk + Math.ceil(other / 4);
 }
 
@@ -110,59 +129,284 @@ function maybeRelease(slot: SlotState): void {
     text: slot.resultText,
     error: slot.error,
     warning: slot.warning,
+    toolEvents: drainToolEvents(slot),
   });
 
   slots.delete(slot.jobId!);
 }
 
-async function run(job: DiscussionWorkerJob): Promise<void> {
-  const slot: SlotState = {
-    jobId: job.jobId,
-    status: 'running',
-    buffer: [],
-    pending: [],
-    resultText: '',
-    error: null,
-    leased: false,
-    released: false,
-    reasoningTail: '',
-    loopDetected: false,
-    warning: null,
-  };
-  slots.set(job.jobId, slot);
+function normalizeToolName(value: unknown): string {
+  return String(value ?? '')
+    .replace(/^functions\./, '')
+    .trim();
+}
 
+function summarizeArgs(args: Record<string, unknown>): string {
+  const parts: string[] = [];
+
+  for (const [key, value] of Object.entries(args)) {
+    const text = JSON.stringify(value);
+    parts.push(`${key}=${text.length > 80 ? text.slice(0, 80) + '…' : text}`);
+  }
+
+  return parts.join(', ');
+}
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function executeReadOnlyTool(
+  name: string,
+  args: Record<string, unknown>,
+  job: DiscussionWorkerJob,
+  signal: AbortSignal,
+): Promise<{ content: string; summary: string; ok: boolean }> {
+  if (name === 'list_worker_files') {
+    const list = job.files.map((file) => `${file.name}（${file.content.length}字）`).join('\n') || '（没有资料文件）';
+    return { content: list, summary: '列出私有资料', ok: true };
+  }
+
+  if (name === 'read_worker_file') {
+    const wanted = String(args.name ?? args.file ?? '').toLowerCase();
+    const start = Math.max(0, Number(args.start ?? 0) || 0);
+    const length = Math.min(20000, Math.max(200, Number(args.length ?? 8000) || 8000));
+
+    const file = job.files.find((item) =>
+      item.name.toLowerCase().includes(wanted),
+    );
+
+    if (!file) return { content: `未找到资料：${wanted || '(空)'}`, summary: `读取 ${wanted}`, ok: false };
+
+    return {
+      content: file.content.slice(start, start + length),
+      summary: `读取 ${file.name} ${start}–${start + length}`,
+      ok: true,
+    };
+  }
+
+  if (name === 'search_worker_files') {
+    const query = String(args.query ?? '').trim();
+    const limit = Math.min(20, Math.max(1, Number(args.limit ?? 5) || 5));
+    const terms = query.split(/[\s，,。.!！？?]+/).filter(Boolean);
+
+    if (!terms.length) {
+      return { content: '查询为空', summary: '搜索私有资料', ok: false };
+    }
+
+    const results: string[] = [];
+
+    for (const file of job.files) {
+      for (const term of terms) {
+        const lower = file.content.toLowerCase();
+        const needle = term.toLowerCase();
+        let from = 0;
+        let count = 0;
+
+        while (count < limit) {
+          const index = lower.indexOf(needle, from);
+          if (index < 0) break;
+          const start = Math.max(0, index - 120);
+          const end = Math.min(file.content.length, index + needle.length + 240);
+          results.push(
+            `【${file.name}｜${start}】\n${file.content.slice(start, end)}`,
+          );
+          from = index + needle.length;
+          count += 1;
+        }
+      }
+    }
+
+    return {
+      content: results.slice(0, limit).join('\n\n') || '没有命中',
+      summary: `搜索私有资料 ${query}`,
+      ok: true,
+    };
+  }
+
+  if (name === 'web_fetch') {
+    const url = String(args.url ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) {
+      return { content: 'URL 必须以 http(s) 开头', summary: '抓取网页', ok: false };
+    }
+
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        headers: { 'User-Agent': 'ChapterMemResearch/1.0' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const text = htmlToText(await res.text()).slice(0, 20000);
+      return { content: text, summary: `抓取网页 ${url.slice(0, 120)}`, ok: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { content: `抓取失败：${message}`, summary: `抓取网页 ${url.slice(0, 120)}`, ok: false };
+    }
+  }
+
+  if (name === 'web_search') {
+    const query = String(args.query ?? '').trim();
+    if (!query) return { content: '查询为空', summary: '联网搜索', ok: false };
+
+    try {
+      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+      const res = await fetch(url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        headers: { 'User-Agent': 'Mozilla/5.0 ChapterMemResearch' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const html = await res.text();
+      const titles = [...html.matchAll(/class="result__a"[^>]*>([\s\S]*?)<\/a>/g)]
+        .slice(0, 10)
+        .map((match) => htmlToText(match[1]));
+      const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)]
+        .slice(0, 10)
+        .map((match) => htmlToText(match[1]));
+
+      const content = titles
+        .map((title, index) => `${index + 1}. ${title}\n${snippets[index] ?? ''}`)
+        .join('\n\n');
+
+      return {
+        content: content.slice(0, 20000) || '没有搜索结果',
+        summary: `联网搜索 ${query}`,
+        ok: true,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { content: `搜索失败：${message}`, summary: `联网搜索 ${query}`, ok: false };
+    }
+  }
+
+  return {
+    content: `未知或不允许的只读工具：${name}`,
+    summary: `未知工具 ${name}`,
+    ok: false,
+  };
+}
+
+async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const controller = new AbortController();
   controllers.set(job.jobId, controller);
+  const turns = buildTurns(job);
+
+  const toolInstruction = [
+    '你可以使用只读工具查资料，所有工具结果只进入你自己的上下文。',
+    '可用工具：list_worker_files、read_worker_file、search_worker_files、web_search、web_fetch。',
+    '需要工具时，只输出一行：[[TOOL]]{"name":"工具名","args":{}}[[/TOOL]]',
+    '工具结果会作为系统消息返回；你需要验证后再决定是否查细节。',
+    '不要调用写文件、删除、数据库修改等工具；这些工具未开放。',
+  ].join('\n');
+
+  turns.splice(1, 0, { role: 'system', content: toolInstruction });
 
   try {
-    const result = await streamChat({
-      settings: job.settings,
-      messages: buildTurns(job),
-      signal: controller.signal,
-      disableThinking: job.disableThinking,
-      onReasoning: (piece) => {
-        handleReasoning(slot, piece, controller);
-      },
-      onDelta: (piece) => {
-        if (slot.status !== 'running') return;
+    const maxSteps = 5;
+    let finalText = '';
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (slot.status !== 'running') return;
+
+      let fullText = '';
+      let visibleText = '';
+      let lineBuffer = '';
+
+      const flushLine = (line: string) => {
+        const clean = line.trimEnd();
+        if (!clean) return;
+        if (clean.includes('[[TOOL]]') || clean.includes('[[/TOOL]]')) return;
 
         if (slot.leased) {
-          send({ type: 'leased_delta', jobId: job.jobId, text: piece });
-          return;
+          send({ type: 'leased_delta', jobId: job.jobId, text: clean + '\n' });
+        } else {
+          slot.buffer.push(clean + '\n');
         }
+        visibleText += clean + '\n';
+      };
 
-        slot.pending.push(piece);
-        const pendingText = slot.pending.join('');
+      const result = await streamChat({
+        settings: job.settings,
+        messages: turns,
+        signal: controller.signal,
+        disableThinking: job.disableThinking,
+        onReasoning: (piece) => handleReasoning(slot, piece, controller),
+        onDelta: (piece) => {
+          fullText += piece;
+          lineBuffer += piece;
 
-        if (looksLikeSkipPrefix(pendingText)) return;
+          while (lineBuffer.includes('\n')) {
+            const index = lineBuffer.indexOf('\n');
+            const line = lineBuffer.slice(0, index);
+            lineBuffer = lineBuffer.slice(index + 1);
+            flushLine(line);
+          }
 
-        slot.buffer.push(...slot.pending);
-        slot.pending = [];
-      },
-    });
+          if (lineBuffer.includes('[[TOOL]]')) return;
+        },
+      });
 
-    if (slot.status !== 'running') return;
-    slot.resultText = result.text || [...slot.buffer, ...slot.pending].join('');
+      if (!fullText && result.text) fullText = result.text;
+      if (lineBuffer && !lineBuffer.includes('[[TOOL]]')) flushLine(lineBuffer);
+      finalText = (visibleText || fullText).trim();
+
+      const toolMatch = fullText.match(/\[\[TOOL\]\]([\s\S]*?)\[\[\/TOOL\]\]/);
+
+      if (!toolMatch) {
+        slot.resultText = (visibleText || fullText).trim();
+        slot.status = 'done';
+        maybeRelease(slot);
+        return;
+      }
+
+      let toolName = '';
+      let toolArgs: Record<string, unknown> = {};
+
+      try {
+        const parsed = JSON.parse(toolMatch[1].trim());
+        toolName = normalizeToolName(parsed.name ?? parsed.tool);
+        toolArgs =
+          parsed.args && typeof parsed.args === 'object'
+            ? (parsed.args as Record<string, unknown>)
+            : {};
+      } catch {
+        toolName = '';
+      }
+
+      const started = Date.now();
+      const toolResult = toolName
+        ? await executeReadOnlyTool(toolName, toolArgs, job, controller.signal)
+        : { content: '工具调用格式无法解析', summary: '无法解析工具调用', ok: false };
+
+      const event: ToolEvent = {
+        name: toolName || 'unknown',
+        summary: `${summarizeArgs(toolArgs)}`,
+        result: toolResult.content.slice(0, 160),
+        ok: toolResult.ok,
+        durationMs: Date.now() - started,
+      };
+      slot.toolEvents.push(event);
+
+      turns.push({
+        role: 'system',
+        content:
+          `【工具结果：${event.name}｜${event.summary}】\n` +
+          `${toolResult.content}\n\n` +
+          '请基于工具结果继续：如果信息不足，可以再调用一个只读工具；如果足够，给出最终回答。',
+      });
+    }
+
+    slot.resultText = finalText || '工具步骤达到上限，请基于现有信息继续。';
     slot.status = 'done';
     maybeRelease(slot);
   } catch (err) {
@@ -186,7 +430,6 @@ function normalizeSentence(text: string): string {
     .toLocaleLowerCase();
 }
 
-/** 第一类：无意义符号循环，例如 "........" / "？？？？？"。 */
 function detectSymbolLoop(tail: string): string | null {
   const compact = tail.replace(/\s+/gu, '');
   if (!compact || compact.length < 12) return null;
@@ -210,7 +453,6 @@ function detectSymbolLoop(tail: string): string | null {
   return null;
 }
 
-/** 第二类：同一短句重复超过 4 次。兼容中文逗号/句号和英文逗号/句点。 */
 function detectRepeatedSentence(tail: string): string | null {
   const counts = new Map<string, number>();
 
@@ -227,10 +469,6 @@ function detectRepeatedSentence(tail: string): string | null {
   return null;
 }
 
-/**
- * 返回检测到的循环原因；没有异常返回 null。
- * 只监听 reasoning，不把思考内容发给界面。
- */
 function detectReasoningLoop(tail: string): string | null {
   return detectSymbolLoop(tail) ?? detectRepeatedSentence(tail);
 }
@@ -243,13 +481,16 @@ function handleReasoning(slot: SlotState, piece: string, controller: AbortContro
   if (!reason) return;
 
   slot.loopDetected = true;
-  slot.error =
-    `检测到思考异常：${reason}，已停止该成员的模型请求；本轮其他成员继续`;
+  slot.error = `检测到思考异常：${reason}，已停止该成员的模型请求；本轮其他成员继续`;
   slot.status = 'error';
-
-  // 只停止这个 worker 对应的 AI 请求，不停止整轮调度
   controller.abort();
   maybeRelease(slot);
+}
+
+function drainToolEvents(slot: SlotState): ToolEvent[] {
+  const events = slot.toolEvents;
+  slot.toolEvents = [];
+  return events;
 }
 
 function handlePoll(jobId: string, cursor: number): void {
@@ -264,6 +505,7 @@ function handlePoll(jobId: string, cursor: number): void {
       text: '',
       error: '任务不存在',
       warning: null,
+      toolEvents: [],
     });
     return;
   }
@@ -280,6 +522,7 @@ function handlePoll(jobId: string, cursor: number): void {
     text: slot.resultText,
     error: slot.error,
     warning,
+    toolEvents: drainToolEvents(slot),
   });
 }
 
@@ -293,6 +536,7 @@ function handleGrant(jobId: string, cursor: number): void {
       text: '',
       error: '任务不存在',
       warning: null,
+      toolEvents: [],
     });
     return;
   }
@@ -329,7 +573,22 @@ process.on('message', (message: unknown) => {
   if (!input || typeof input.type !== 'string') return;
 
   if (input.type === 'run' && input.job) {
-    void run(input.job);
+    const slot: SlotState = {
+      jobId: input.job.jobId,
+      status: 'running',
+      buffer: [],
+      pending: [],
+      resultText: '',
+      error: null,
+      leased: false,
+      released: false,
+      reasoningTail: '',
+      loopDetected: false,
+      warning: null,
+      toolEvents: [],
+    };
+    slots.set(input.job.jobId, slot);
+    void run(input.job, slot);
     send({ type: 'run_ack', jobId: input.job.jobId });
     return;
   }

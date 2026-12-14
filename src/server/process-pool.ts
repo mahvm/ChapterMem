@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import type { DiscussionWorkerJob } from './discussion-worker.ts';
+import type { DiscussionWorkerJob, ToolEvent } from './discussion-worker.ts';
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 type FinishStatus = 'done' | 'error';
@@ -14,6 +14,7 @@ interface PollResult {
   text: string;
   error: string | null;
   warning: string | null;
+  toolEvents: ToolEvent[];
 }
 
 interface LeaseEnd {
@@ -23,6 +24,7 @@ interface LeaseEnd {
   text: string;
   error: string | null;
   warning: string | null;
+  toolEvents: ToolEvent[];
 }
 
 interface Slot {
@@ -69,6 +71,7 @@ export interface PoolHandlers {
   onStart?: (job: PoolJob) => void | Promise<void>;
   onDelta: (jobId: string, text: string) => void | Promise<void>;
   onWarning?: (jobId: string, warning: string) => void | Promise<void>;
+  onToolEvents?: (jobId: string, events: ToolEvent[]) => void | Promise<void>;
   onDone: (jobId: string, text: string) => void | Promise<void>;
   onError: (jobId: string, error: string) => void | Promise<void>;
 }
@@ -504,6 +507,10 @@ class DiscussionProcessPool {
           await safeHandler(() => handlers.onWarning?.(job.id, result.warning!));
         }
 
+        if (result.toolEvents.length > 0) {
+          await safeHandler(() => handlers.onToolEvents?.(job.id, result.toolEvents));
+        }
+
         if (result.status === 'idle') {
           await this.finishJob(slot, job, 'error', result.error || '任务不存在');
           progressed = true;
@@ -546,6 +553,10 @@ class DiscussionProcessPool {
 
           if (ended.warning) {
             await safeHandler(() => handlers.onWarning?.(job.id, ended.warning!));
+          }
+
+          if (ended.toolEvents.length > 0) {
+            await safeHandler(() => handlers.onToolEvents?.(job.id, ended.toolEvents));
           }
 
           if (ended.status === 'done') {

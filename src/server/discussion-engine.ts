@@ -459,6 +459,21 @@ async function runDiscussionRoundStreamLocked(
         await appendSystemNotice(sessionId, content);
         emit({ type: 'system', content });
       },
+      onToolEvents: async (jobId, events) => {
+        const member = memberByJob.get(jobId);
+        const name = member?.agent.name ?? '某成员';
+
+        for (const event of events) {
+          const status = event.ok ? '成功' : '失败';
+          const content =
+            `【工具】成员「${name}」调用 ${event.name}` +
+            `${event.summary ? `（${event.summary}）` : ''}：${status}` +
+            `｜${event.durationMs}ms｜${event.result}`;
+
+          await appendSystemNotice(sessionId, content);
+          emit({ type: 'system', content });
+        }
+      },
       onDone: finalizeDone,
       onError: finalizeError,
     },
