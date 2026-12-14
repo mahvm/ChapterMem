@@ -541,10 +541,14 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const tools = workerTools(job);
 
   const toolInstruction = [
-    '你可以使用工具读取资料或联网查证；工具通过标准 tool_calls 发起，结果会以 tool 消息返回。',
-    '需要外部资料时调用 web_search；需要看某个结果详情时调用 web_fetch。',
-    '如果信息不足或有冲突，继续调用合适的工具；如果足够，直接给出最终回答。',
-    '不要尝试写文件、删除、数据库修改等写操作；这些工具没有开放。',
+    '## Execution Bias',
+    '- 只做用户要求的一件事；在当前任务范围内复用已有授权。遵守用户指令、技能门槛、安全规则和工具策略。',
+    '- 工具可访问不等于用户授权。读取和核查保持只读；不要做未要求的外部、破坏性、不可逆或隐私敏感动作。',
+    '- 常规且可逆的细节自行决定；有重大未定选择时询问用户，同时继续做不依赖该选择的部分。',
+    '- 对弱查询、空结果或不可信结果，必须换不同查询词或不同来源重试。可变事实必须实时核查。',
+    '- 最终判断必须基于证据。长任务中先给简短进度，然后继续执行。',
+    '- 工具通过标准 tool_calls 发起，结果会以 tool 消息返回。需要外部资料时调用 web_search；需要看某个结果详情时调用 web_fetch。',
+    '- 不要尝试写文件、删除、数据库修改等写操作；这些工具没有开放。',
   ].join('\n');
 
   turns.splice(1, 0, { role: 'system', content: toolInstruction });
