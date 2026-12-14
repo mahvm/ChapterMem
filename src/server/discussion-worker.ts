@@ -9,6 +9,7 @@ import {
   listManifestFiles,
   readAgentChunk,
   readAgentFileRange,
+  readAgentFileText,
   readAgentHistoryEvents,
 } from './agent-files.ts';
 import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
@@ -503,11 +504,36 @@ function truncateByBudget(text: string, budgetTokens: number): string {
   return text.slice(-Math.max(1000, budgetTokens));
 }
 
-function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
+function truncateFromStartByBudget(text: string, budgetTokens: number): string {
+  if (estimateTokens(text) <= budgetTokens) return text;
+
+  let cjk = 0;
+  let other = 0;
+  let cutoff = 0;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]/.test(ch)) cjk += 1;
+    else other += 1;
+
+    if (cjk + Math.ceil(other / 4) > budgetTokens) break;
+    cutoff = index + 1;
+  }
+
+  return `${text.slice(0, cutoff)}\n\n（资料过长，已按上下文预算截断）`;
+}
+
+function contextRatioEnv(name: string, fallback: number, min: number, max: number): number {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+async function buildTurns(job: DiscussionWorkerJob): Promise<ChatTurn[]> {
   // 缓存友好顺序：
   // 1. 稳定人设
   // 2. 稳定工具/执行规则（由 run() 插到 index 1）
-  // 3. 稳定资料目录
+  // 3. 稳定资料目录 + 大段资料全文
   // 4. 动态运行上下文
   // 5. 历史（已经包含本轮用户问题，不再单独追加）
   const turns: ChatTurn[] = [
@@ -515,14 +541,50 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
   ];
 
   if (job.files.length > 0) {
+    const materialRatio = contextRatioEnv(
+      'DISCUSSION_CONTEXT_MATERIAL_RATIO',
+      0.5,
+      0,
+      0.8,
+    );
+    const materialBudget = Math.max(
+      0,
+      Math.floor(job.settings.contextBudget * materialRatio),
+    );
+
+    const catalog =
+      `【你的私有资料目录】\n` +
+      job.files
+        .map((file) => `- ${file.id}｜${file.name}｜${file.chars}字`)
+        .join('\n') +
+      '\n以下资料全文按稳定顺序注入；超出预算的部分可用 read_worker_file / search_worker_files 继续读取。';
+
+    const materials: string[] = [];
+    let used = 0;
+
+    if (materialBudget > 0) {
+      const manifestFiles = await listManifestFiles(job.agent.id);
+
+      for (const file of manifestFiles) {
+        if (used >= materialBudget) break;
+
+        try {
+          const remaining = materialBudget - used;
+          const fullText = await readAgentFileText(job.agent.id, file.id);
+          const text = truncateFromStartByBudget(fullText, remaining);
+          const block = `【资料全文｜${file.id}｜${file.name}】\n${text}`;
+
+          materials.push(block);
+          used += estimateTokens(text);
+        } catch {
+          materials.push(`【资料全文｜${file.id}｜${file.name}】（读取失败）`);
+        }
+      }
+    }
+
     turns.push({
       role: 'system',
-      content:
-        `【你的私有资料目录】\n` +
-        job.files
-          .map((file) => `- ${file.id}｜${file.name}｜${file.chars}字`)
-          .join('\n') +
-        '\n使用 list_worker_files、read_worker_file、search_worker_files 按需读取；只能读取这里列出的资料。',
+      content: [catalog, ...materials].join('\n\n'),
     });
   }
 
@@ -534,9 +596,15 @@ function buildTurns(job: DiscussionWorkerJob): ChatTurn[] {
     });
   }
 
+  const historyRatio = contextRatioEnv(
+    'DISCUSSION_CONTEXT_HISTORY_RATIO',
+    0.3,
+    0.05,
+    0.6,
+  );
   const history = truncateByBudget(
     job.history,
-    Math.max(1000, Math.floor(job.settings.contextBudget * 0.6)),
+    Math.max(1000, Math.floor(job.settings.contextBudget * historyRatio)),
   );
   if (history) turns.push({ role: 'system', content: `【此前讨论记录】\n${history}` });
   else if (job.question) turns.push({ role: 'user', content: job.question });
@@ -1091,7 +1159,7 @@ function emitWorkerText(slot: SlotState, text: string): void {
 async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const controller = new AbortController();
   controllers.set(job.jobId, controller);
-  const turns = buildTurns(job);
+  const turns = await buildTurns(job);
   const policy = normalizeWorkerPolicy(job.toolPolicy);
   const agentTools = buildAgentTools(job, policy);
   const tools = toChatToolDefinitions(agentTools);

@@ -106,6 +106,12 @@ function chatTokenLimit(settings: AiSettings): number | null {
  */
 const OLLAMA_NUM_CTX = 32768;
 
+function ollamaNumCtx(settings: AiSettings): number {
+  const configured = Number(settings.contextBudget);
+  if (!Number.isFinite(configured)) return OLLAMA_NUM_CTX;
+  return Math.max(2048, Math.min(2_000_000, Math.floor(configured)));
+}
+
 function originOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
 }
@@ -496,7 +502,7 @@ async function streamOllama(options: {
       stream: true,
       think: !(options.disableThinking ?? false),
       // Ollama 用 -1 表示不限制
-      options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit ?? -1 },
+      options: { num_ctx: ollamaNumCtx(options.settings), num_predict: limit ?? -1 },
       ...(options.tools?.length ? { tools: options.tools } : {}),
     }),
   });
@@ -604,7 +610,7 @@ export async function completeChat(options: {
         messages: options.messages,
         stream: false,
         think: !disableThinking,
-        ...(limit === null ? {} : { options: { num_ctx: OLLAMA_NUM_CTX, num_predict: limit } }),
+        ...(limit === null ? {} : { options: { num_ctx: ollamaNumCtx(options.settings), num_predict: limit } }),
       }),
     });
 

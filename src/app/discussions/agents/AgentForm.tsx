@@ -88,7 +88,9 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5">
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">上下文预算</span>
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            上下文预算（可填 1000000 测试 1M 模型；材料区约 50%，历史约 30%）
+          </span>
           <input
             name="contextBudget"
             type="number"
