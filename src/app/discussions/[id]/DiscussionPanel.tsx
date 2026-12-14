@@ -324,6 +324,21 @@ export function DiscussionPanel({
     }
   }
 
+  async function deletePrivateFile(agentId: string, fileId: string) {
+    setError('');
+    try {
+      const res = await fetch(
+        `/api/discussions/${sessionId}/files?agentId=${encodeURIComponent(agentId)}&fileId=${encodeURIComponent(fileId)}`,
+        { method: 'DELETE' },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `删除资料失败：${res.status}`);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function memberStatus(member: DiscussionMember): string {
     if (member.muted) return '已静音';
 
@@ -422,14 +437,26 @@ export function DiscussionPanel({
                   </label>
 
                   {files.map((file) => (
-                    <a
+                    <span
                       key={file.id}
-                      href={`/api/discussions/${sessionId}/files?agentId=${member.agent.id}&fileId=${file.id}`}
-                      className="max-w-24 truncate rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400"
+                      className="flex max-w-28 items-center rounded bg-zinc-100 text-[10px] text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400"
                       title={file.name}
                     >
-                      {file.name}
-                    </a>
+                      <a
+                        href={`/api/discussions/${sessionId}/files?agentId=${member.agent.id}&fileId=${file.id}`}
+                        className="min-w-0 truncate py-0.5 pl-1.5"
+                      >
+                        {file.name}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void deletePrivateFile(member.agent.id, file.id)}
+                        className="shrink-0 px-1 py-0.5 text-zinc-400 hover:text-red-600"
+                        title="删除资料"
+                      >
+                        ×
+                      </button>
+                    </span>
                   ))}
 
                   <form action={removeMemberAction}>

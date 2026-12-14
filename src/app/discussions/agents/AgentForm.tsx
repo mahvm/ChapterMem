@@ -74,7 +74,7 @@ export function AgentForm({
     });
   }
 
-  async function removePinned(materialId: string) {
+  async function unpinMaterial(materialId: string) {
     if (!agent) return;
     setPinError('');
     try {
@@ -83,7 +83,7 @@ export function AgentForm({
         { method: 'DELETE' },
       );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '删除正本失败');
+      if (!res.ok) throw new Error(data.error || '取消正本失败');
       router.refresh();
     } catch (err) {
       setPinError(err instanceof Error ? err.message : String(err));
@@ -361,6 +361,7 @@ export function AgentForm({
           </div>
           <p className="mb-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
             这里指定的书籍或文件会作为该智能体的私有资料，并在讨论中优先进入 50% 资料区。
+            取消正本只取消这个特殊位置，不会删除资料本身。
           </p>
 
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -434,10 +435,10 @@ export function AgentForm({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void removePinned(material.id)}
+                    onClick={() => void unpinMaterial(material.id)}
                     className="shrink-0 text-zinc-400 hover:text-red-600"
                   >
-                    移除
+                    取消正本
                   </button>
                 </div>
               ))}

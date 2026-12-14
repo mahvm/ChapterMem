@@ -1,4 +1,9 @@
-import { getDiscussion, readAgentFileContent } from '@/server/discussions';
+import {
+  getAgent,
+  getDiscussion,
+  readAgentFileContent,
+  updateAgent,
+} from '@/server/discussions';
 import {
   deleteAgentFile,
   listAgentFiles,
@@ -73,6 +78,13 @@ export async function DELETE(
   const fileId = url.searchParams.get('fileId') ?? '';
   if (!agentId || !fileId) return Response.json({ error: '缺少参数' }, { status: 400 });
 
+  const agent = await getAgent(agentId);
+  if (!agent) return Response.json({ error: '智能体不存在' }, { status: 404 });
+
+  await updateAgent(agentId, {
+    ...agent,
+    pinnedMaterials: agent.pinnedMaterials.filter((item) => item.fileId !== fileId),
+  });
   await deleteAgentFile(agentId, fileId);
   return Response.json({ ok: true });
 }

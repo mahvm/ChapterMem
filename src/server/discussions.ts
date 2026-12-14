@@ -1188,7 +1188,6 @@ export async function deleteAgentPinnedMaterial(
 
   const next = agent.pinnedMaterials.filter((item) => item.id !== materialId);
   await updateAgent(agentId, { ...agent, pinnedMaterials: next });
-  await deleteAgentFile(agentId, materialId);
 }
 
 export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {
