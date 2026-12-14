@@ -29,6 +29,21 @@ export async function saveAiSettingsAction(
     return { error: '上下文预算需在 2000–2000000 之间' };
   }
 
+  const modelContextLimitRaw = String(formData.get('modelContextLimit') ?? '').trim();
+  const modelContextLimit = modelContextLimitRaw
+    ? Number(modelContextLimitRaw)
+    : null;
+  if (
+    modelContextLimit !== null &&
+    (!Number.isInteger(modelContextLimit) || modelContextLimit < 2000 || modelContextLimit > 2000000)
+  ) {
+    return { error: '模型上下文上限需在 2000–2000000 之间' };
+  }
+  const modelContextSource = String(formData.get('modelContextSource') ?? 'manual');
+  if (!['known', 'probe', 'manual'].includes(modelContextSource)) {
+    return { error: '模型上下文来源无效' };
+  }
+
   const maxOutputRaw = String(formData.get('maxOutputTokens') ?? '').trim();
   const maxOutputTokens = Number(maxOutputRaw);
   const unlimited = maxOutputTokens === -1;
@@ -46,6 +61,8 @@ export async function saveAiSettingsAction(
     model,
     apiKey: finalKey,
     contextBudget,
+    modelContextLimit,
+    modelContextSource: modelContextSource as AiSettings['modelContextSource'],
     maxOutputTokens,
     taskThinking,
   });

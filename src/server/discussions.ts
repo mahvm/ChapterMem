@@ -12,6 +12,7 @@ import {
   removeAgentFileFromDirectory,
 } from './agent-files.ts';
 import type { AiSettings } from './ai/settings.ts';
+import { resolveEffectiveContext } from './ai/model-context.ts';
 
 export interface DiscussionToolPolicy {
   allowlist: string[];
@@ -41,6 +42,8 @@ export interface DiscussionAgent {
   model: string;
   apiKey: string | null;
   contextBudget: number;
+  modelContextLimit?: number | null;
+  modelContextSource?: 'known' | 'probe' | 'manual';
   maxOutputTokens: number;
   thinking: boolean;
   searchEnabled: boolean;
@@ -144,6 +147,8 @@ export function ensureDiscussionTables(): void {
       model             TEXT NOT NULL,
       api_key           TEXT,
       context_budget    INTEGER NOT NULL DEFAULT 24000,
+      model_context_limit INTEGER,
+      model_context_source TEXT NOT NULL DEFAULT 'manual',
       max_output_tokens INTEGER NOT NULL DEFAULT -1,
       thinking          INTEGER NOT NULL DEFAULT 0,
       search_enabled    INTEGER NOT NULL DEFAULT 0,
@@ -287,6 +292,14 @@ export function ensureDiscussionTables(): void {
     'tool_policy_json',
     "ALTER TABLE discussion_agents ADD COLUMN tool_policy_json TEXT NOT NULL DEFAULT '{}'",
   );
+  addAgentColumn(
+    'model_context_limit',
+    'ALTER TABLE discussion_agents ADD COLUMN model_context_limit INTEGER',
+  );
+  addAgentColumn(
+    'model_context_source',
+    "ALTER TABLE discussion_agents ADD COLUMN model_context_source TEXT NOT NULL DEFAULT 'manual'",
+  );
 
   const toolColumns = getDb()
     .prepare('PRAGMA table_info(discussion_tool_calls)')
@@ -388,6 +401,11 @@ function toAgent(r: Record<string, unknown>): DiscussionAgent {
     model: String(r.model),
     apiKey: r.api_key === null || r.api_key === undefined ? null : String(r.api_key),
     contextBudget: Number(r.context_budget ?? 24000),
+    modelContextLimit:
+      r.model_context_limit === null || r.model_context_limit === undefined
+        ? null
+        : Number(r.model_context_limit),
+    modelContextSource: String(r.model_context_source ?? 'manual') as DiscussionAgent['modelContextSource'],
     maxOutputTokens: Number(r.max_output_tokens ?? -1),
     thinking: Number(r.thinking ?? 0) === 1,
     searchEnabled: Number(r.search_enabled ?? 0) === 1,
@@ -455,11 +473,25 @@ function toMention(r: Record<string, unknown>): DiscussionMention {
 }
 
 export function agentSettings(agent: DiscussionAgent): AiSettings {
+  const effective = resolveEffectiveContext(
+    {
+      baseUrl: agent.baseUrl,
+      model: agent.model,
+      contextBudget: agent.contextBudget,
+    },
+    {
+      limit: agent.modelContextLimit,
+      source: agent.modelContextSource,
+    },
+  );
+
   return {
     baseUrl: agent.baseUrl,
     model: agent.model,
     apiKey: agent.apiKey,
-    contextBudget: agent.contextBudget,
+    contextBudget: effective.budget,
+    modelContextLimit: effective.limit,
+    modelContextSource: effective.source,
     maxOutputTokens: agent.maxOutputTokens,
     taskThinking: agent.thinking,
   };
@@ -488,6 +520,8 @@ export async function createAgent(input: {
   model: string;
   apiKey: string | null;
   contextBudget: number;
+  modelContextLimit?: number | null;
+  modelContextSource?: DiscussionAgent['modelContextSource'];
   maxOutputTokens: number;
   thinking: boolean;
   searchEnabled: boolean;
@@ -507,10 +541,11 @@ export async function createAgent(input: {
     .prepare(
       `INSERT INTO discussion_agents
          (id, name, description, base_url, model, api_key,
-          context_budget, max_output_tokens, thinking,
+          context_budget, model_context_limit, model_context_source,
+          max_output_tokens, thinking,
           search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
           tool_policy_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -520,6 +555,8 @@ export async function createAgent(input: {
       input.model,
       input.apiKey,
       input.contextBudget,
+      input.modelContextLimit ?? null,
+      input.modelContextSource ?? 'manual',
       input.maxOutputTokens,
       input.thinking ? 1 : 0,
       input.searchEnabled ? 1 : 0,
@@ -544,6 +581,8 @@ export async function updateAgent(
     model: string;
     apiKey: string | null;
     contextBudget: number;
+    modelContextLimit?: number | null;
+    modelContextSource?: DiscussionAgent['modelContextSource'];
     maxOutputTokens: number;
     thinking: boolean;
     searchEnabled: boolean;
@@ -551,15 +590,16 @@ export async function updateAgent(
     searchEndpoint: string;
     searchApiKey: string | null;
     searchMaxResults: number;
-      toolPolicy?: DiscussionToolPolicy;
-    },
-    ): Promise<void> {
+    toolPolicy?: DiscussionToolPolicy;
+  },
+): Promise<void> {
   ensureDiscussionTables();
   getDb()
     .prepare(
       `UPDATE discussion_agents
           SET name = ?, description = ?, base_url = ?, model = ?, api_key = ?,
-              context_budget = ?, max_output_tokens = ?, thinking = ?,
+              context_budget = ?, model_context_limit = ?, model_context_source = ?,
+              max_output_tokens = ?, thinking = ?,
               search_enabled = ?, search_provider = ?, search_endpoint = ?,
               search_api_key = ?, search_max_results = ?, tool_policy_json = ?,
               updated_at = ?
@@ -572,6 +612,8 @@ export async function updateAgent(
       input.model,
       input.apiKey,
       input.contextBudget,
+      input.modelContextLimit ?? null,
+      input.modelContextSource ?? 'manual',
       input.maxOutputTokens,
       input.thinking ? 1 : 0,
       input.searchEnabled ? 1 : 0,

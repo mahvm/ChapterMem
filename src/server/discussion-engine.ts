@@ -219,6 +219,7 @@ async function buildWorkerJob(
   userContent: string,
 ): Promise<Omit<DiscussionWorkerJob, 'jobId'>> {
   const files = await listAgentFileRefs(member.agent.id);
+  const settings = agentSettings(member.agent);
 
   // 稳定前缀：只在智能体本身配置变化时改变，可被模型服务 prefix cache 复用。
   const instruction: string[] = [
@@ -238,6 +239,15 @@ async function buildWorkerJob(
       : '当前没有静音成员。',
   ];
 
+  const requestedBudget = member.agent.contextBudget;
+  const effectiveBudget = settings.contextBudget;
+  if (effectiveBudget < requestedBudget) {
+    runtimeContext.push(
+      `上下文预算已从 ${requestedBudget} 按模型上限夹紧到 ${effectiveBudget}` +
+        `（来源：${settings.modelContextSource ?? 'manual'}）。`,
+    );
+  }
+
   if (context.userMentions.includes(member.agent.id)) {
     runtimeContext.push('用户在本轮直接点名了你：请优先回答用户的问题。');
   }
@@ -256,7 +266,7 @@ async function buildWorkerJob(
       agentId: member.agent.id,
       generation: `${context.roundId}:${member.agent.id}`,
     },
-    settings: agentSettings(member.agent),
+    settings,
     agent: {
       id: member.agent.id,
       name: member.agent.name,

@@ -9,6 +9,7 @@ import {
   type TestState,
 } from '@/server/ai/actions';
 import type { ProviderPreset } from '@/server/ai/settings';
+import { ModelContextBudget } from '@/components/ModelContextBudget';
 
 const inputClass =
   'w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600';
@@ -36,6 +37,8 @@ export function AiSettingsForm({
     baseUrl: string;
     model: string;
     contextBudget: number;
+    modelContextLimit?: number | null;
+    modelContextSource?: 'known' | 'probe' | 'manual';
     maxOutputTokens: number;
     taskThinking: boolean;
   };
@@ -130,24 +133,14 @@ export function AiSettingsForm({
           )}
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="contextBudget" className="text-xs text-zinc-500 dark:text-zinc-400">
-            上下文预算（token），超出后自动滚动压缩
-          </label>
-          <input
-            id="contextBudget"
-            name="contextBudget"
-            type="number"
-            min={2000}
-            max={2000000}
-            step={1000}
-            defaultValue={initial.contextBudget}
-            className={inputClass}
-          />
-          <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
-            支持到 2000000，按你的模型窗口填写；1M 上下文可填 1000000。
-          </p>
-        </div>
+        <ModelContextBudget
+          inputName="contextBudget"
+          baseUrl={baseUrl}
+          model={model}
+          initialBudget={initial.contextBudget}
+          initialLimit={initial.modelContextLimit}
+          initialSource={initial.modelContextSource}
+        />
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="maxOutputTokens" className="text-xs text-zinc-500 dark:text-zinc-400">

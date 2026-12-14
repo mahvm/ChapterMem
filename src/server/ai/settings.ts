@@ -7,6 +7,10 @@ export interface AiSettings {
   apiKey: string | null;
   /** 上下文预算（token），超出后触发压缩 */
   contextBudget: number;
+  /** 探测或已知的模型上下文上限 */
+  modelContextLimit?: number | null;
+  /** 上下文上限来源 */
+  modelContextSource?: 'known' | 'probe' | 'manual';
   /** 单次生成的最大输出 token（含思考内容），太小会导致正文被截断 */
   maxOutputTokens: number;
   /** 内部任务（章节浓缩、上下文摘要）是否使用思考模式 */
@@ -79,6 +83,8 @@ function ensureTable(): void {
       model          TEXT NOT NULL,
       api_key        TEXT,
       context_budget INTEGER NOT NULL DEFAULT 24000,
+      model_context_limit INTEGER,
+      model_context_source TEXT NOT NULL DEFAULT 'manual',
       max_output_tokens INTEGER NOT NULL DEFAULT -1,
       task_thinking  INTEGER NOT NULL DEFAULT 0,
       updated_at     TEXT NOT NULL
@@ -99,6 +105,14 @@ function ensureTable(): void {
       'ALTER TABLE ai_settings ADD COLUMN task_thinking INTEGER NOT NULL DEFAULT 0',
     );
   }
+  if (!columns.some((c) => c.name === 'model_context_limit')) {
+    getDb().exec('ALTER TABLE ai_settings ADD COLUMN model_context_limit INTEGER');
+  }
+  if (!columns.some((c) => c.name === 'model_context_source')) {
+    getDb().exec(
+      "ALTER TABLE ai_settings ADD COLUMN model_context_source TEXT NOT NULL DEFAULT 'manual'",
+    );
+  }
 }
 
 export const getAiSettings = cache(async (): Promise<AiSettings> => {
@@ -114,6 +128,11 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
     model: String(row.model),
     apiKey: row.api_key === null ? null : String(row.api_key),
     contextBudget: Number(row.context_budget),
+    modelContextLimit:
+      row.model_context_limit === null || row.model_context_limit === undefined
+        ? null
+        : Number(row.model_context_limit),
+    modelContextSource: String(row.model_context_source ?? 'manual') as AiSettings['modelContextSource'],
     maxOutputTokens: Number(row.max_output_tokens ?? -1),
     taskThinking: Number(row.task_thinking ?? 0) === 1,
   };
@@ -124,14 +143,17 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
   getDb()
     .prepare(
       `INSERT INTO ai_settings
-         (id, base_url, model, api_key, context_budget, max_output_tokens,
-          task_thinking, updated_at)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+         (id, base_url, model, api_key, context_budget,
+          model_context_limit, model_context_source,
+          max_output_tokens, task_thinking, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          base_url = excluded.base_url,
          model = excluded.model,
          api_key = excluded.api_key,
          context_budget = excluded.context_budget,
+         model_context_limit = excluded.model_context_limit,
+         model_context_source = excluded.model_context_source,
          max_output_tokens = excluded.max_output_tokens,
          task_thinking = excluded.task_thinking,
          updated_at = excluded.updated_at`,
@@ -141,6 +163,8 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
       input.model,
       input.apiKey,
       input.contextBudget,
+      input.modelContextLimit ?? null,
+      input.modelContextSource ?? 'manual',
       input.maxOutputTokens,
       input.taskThinking ? 1 : 0,
       nowIso(),

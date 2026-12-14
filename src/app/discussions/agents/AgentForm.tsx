@@ -8,6 +8,7 @@ import {
   type AgentState,
 } from '@/server/discussion-actions';
 import type { DiscussionAgent } from '@/server/discussions';
+import { ModelContextBudget } from '@/components/ModelContextBudget';
 
 const inputClass =
   'w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600';
@@ -87,20 +88,14 @@ export function AgentForm({ agent }: { agent?: DiscussionAgent }) {
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1.5">
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            上下文预算（可填 1000000 测试 1M 模型；材料区约 50%，历史约 30%）
-          </span>
-          <input
-            name="contextBudget"
-            type="number"
-            min={2000}
-            max={2000000}
-            step={1000}
-            defaultValue={agent?.contextBudget ?? 24000}
-            className={inputClass}
-          />
-        </label>
+        <ModelContextBudget
+          inputName="contextBudget"
+          baseUrl={agent?.baseUrl ?? 'https://api.deepseek.com/v1'}
+          model={agent?.model ?? 'deepseek-flash'}
+          initialBudget={agent?.contextBudget ?? 24000}
+          initialLimit={agent?.modelContextLimit}
+          initialSource={agent?.modelContextSource}
+        />
         <label className="flex flex-col gap-1.5">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">
             最大输出（-1 不限制）

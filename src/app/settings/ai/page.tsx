@@ -47,6 +47,8 @@ export default async function AiSettingsPage() {
           baseUrl: settings.baseUrl,
           model: settings.model,
           contextBudget: settings.contextBudget,
+          modelContextLimit: settings.modelContextLimit,
+          modelContextSource: settings.modelContextSource,
           maxOutputTokens: settings.maxOutputTokens,
           taskThinking: settings.taskThinking,
         }}

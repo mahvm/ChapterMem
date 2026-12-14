@@ -13,6 +13,7 @@ import {
   removeMember,
   setMemberMuted,
   updateAgent,
+  type DiscussionAgent,
 } from './discussions.ts';
 
 export type AgentState = { error?: string; ok?: boolean } | null;
@@ -25,6 +26,9 @@ function parseAgentForm(formData: FormData) {
   const apiKey = String(formData.get('apiKey') ?? '').trim();
   const clearKey = formData.get('clearKey') === 'on';
   const contextBudget = Number(formData.get('contextBudget') ?? 24000);
+  const modelContextLimitRaw = String(formData.get('modelContextLimit') ?? '').trim();
+  const modelContextLimit = modelContextLimitRaw ? Number(modelContextLimitRaw) : null;
+  const modelContextSource = String(formData.get('modelContextSource') ?? 'manual');
   const maxOutputTokensRaw = String(formData.get('maxOutputTokens') ?? '-1').trim();
   const maxOutputTokens = Number(maxOutputTokensRaw);
   const thinking = formData.get('thinking') === 'on';
@@ -63,6 +67,8 @@ function parseAgentForm(formData: FormData) {
     apiKey,
     clearKey,
     contextBudget,
+    modelContextLimit,
+    modelContextSource,
     maxOutputTokens,
     thinking,
     searchEnabled,
@@ -85,6 +91,17 @@ function validateAgentForm(parsed: ReturnType<typeof parseAgentForm>): string | 
     parsed.contextBudget > 2_000_000
   ) {
     return '上下文预算需在 2000–2000000 之间';
+  }
+  if (
+    parsed.modelContextLimit !== null &&
+    (!Number.isInteger(parsed.modelContextLimit) ||
+      parsed.modelContextLimit < 2000 ||
+      parsed.modelContextLimit > 2_000_000)
+  ) {
+    return '模型上下文上限需在 2000–2000000 之间';
+  }
+  if (!['known', 'probe', 'manual'].includes(parsed.modelContextSource)) {
+    return '模型上下文来源无效';
   }
   if (
     !Number.isInteger(parsed.maxOutputTokens) ||
@@ -175,6 +192,8 @@ export async function createAgentAction(
     model: parsed.model,
     apiKey: parsed.apiKey || null,
     contextBudget: parsed.contextBudget,
+    modelContextLimit: parsed.modelContextLimit,
+    modelContextSource: parsed.modelContextSource as DiscussionAgent['modelContextSource'],
     maxOutputTokens: parsed.maxOutputTokens,
     thinking: parsed.thinking,
     searchEnabled: parsed.searchEnabled,
@@ -216,6 +235,8 @@ export async function updateAgentAction(
     model: parsed.model,
     apiKey: finalKey,
     contextBudget: parsed.contextBudget,
+    modelContextLimit: parsed.modelContextLimit,
+    modelContextSource: parsed.modelContextSource as DiscussionAgent['modelContextSource'],
     maxOutputTokens: parsed.maxOutputTokens,
     thinking: parsed.thinking,
     searchEnabled: parsed.searchEnabled,
