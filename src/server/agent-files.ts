@@ -27,6 +27,19 @@ export interface AgentManifest {
   files: AgentManifestFile[];
 }
 
+export interface AgentHistoryEvent {
+  key: string;
+  messageId: number;
+  sessionId: string;
+  roundId: string | null;
+  role: string;
+  agentId: string | null;
+  agentName: string;
+  content: string;
+  status: string;
+  createdAt: string;
+}
+
 const CHUNK_CHARS = 8000;
 
 function agentDataRoot(): string {
@@ -46,6 +59,15 @@ export function agentDirectory(agentId: string): string {
 
 export function agentManifestPath(agentId: string): string {
   return path.join(agentDirectory(agentId), 'manifest.json');
+}
+
+export function agentHistoryDir(agentId: string): string {
+  return path.join(agentDirectory(agentId), 'history');
+}
+
+export function agentHistoryPath(agentId: string, sessionId: string): string {
+  if (!/^[0-9a-f]{16}$/.test(sessionId)) throw new Error('讨论编号无效');
+  return path.join(agentHistoryDir(agentId), `${sessionId}.jsonl`);
 }
 
 function resolveInside(root: string, relativePath: string): string {
@@ -77,6 +99,7 @@ export async function ensureAgentDirectory(agentId: string): Promise<void> {
   const root = agentDirectory(agentId);
   await fs.mkdir(path.join(root, 'files'), { recursive: true, mode: 0o700 });
   await fs.mkdir(path.join(root, 'chunks'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(path.join(root, 'history'), { recursive: true, mode: 0o700 });
   await fs.chmod(root, 0o700);
 
   const manifestPath = agentManifestPath(agentId);
@@ -189,6 +212,81 @@ export async function removeAgentFileFromDirectory(
 export async function removeAgentDirectory(agentId: string): Promise<void> {
   const root = agentDirectory(agentId);
   await fs.rm(root, { recursive: true, force: true });
+}
+
+export async function appendAgentHistoryEvents(
+  agentIds: string[],
+  input: Omit<AgentHistoryEvent, 'key'>,
+): Promise<void> {
+  if (agentIds.length === 0) return;
+
+  const event: AgentHistoryEvent = {
+    ...input,
+    key: `${input.messageId}:${input.status}`,
+  };
+  const line = JSON.stringify(event) + '\n';
+
+  for (const agentId of agentIds) {
+    await ensureAgentDirectory(agentId);
+    const target = agentHistoryPath(agentId, input.sessionId);
+
+    let existing = '';
+    try {
+      existing = await readSafeText(agentHistoryDir(agentId), path.basename(target));
+    } catch {
+      existing = '';
+    }
+
+    if (
+      existing
+        .split('\n')
+        .filter(Boolean)
+        .some((row) => {
+          try {
+            return (JSON.parse(row) as AgentHistoryEvent).key === event.key;
+          } catch {
+            return false;
+          }
+        })
+    ) {
+      continue;
+    }
+
+    await fs.appendFile(target, line, { encoding: 'utf8', mode: 0o600 });
+  }
+}
+
+export async function readAgentHistoryEvents(
+  agentId: string,
+  sessionId: string,
+): Promise<AgentHistoryEvent[]> {
+  await ensureAgentDirectory(agentId);
+  const root = agentHistoryDir(agentId);
+  const relativePath = path.basename(agentHistoryPath(agentId, sessionId));
+
+  let raw = '';
+  try {
+    raw = await readSafeText(root, relativePath);
+  } catch {
+    return [];
+  }
+
+  return raw
+    .split('\n')
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        const item = JSON.parse(line) as AgentHistoryEvent;
+        return item && typeof item.key === 'string' ? [item] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+export async function deleteAgentHistory(agentId: string, sessionId: string): Promise<void> {
+  const target = agentHistoryPath(agentId, sessionId);
+  await fs.rm(target, { force: true });
 }
 
 export async function readAgentFileText(agentId: string, fileId: string): Promise<string> {

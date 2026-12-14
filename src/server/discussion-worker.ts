@@ -9,6 +9,7 @@ import {
   listManifestFiles,
   readAgentChunk,
   readAgentFileRange,
+  readAgentHistoryEvents,
 } from './agent-files.ts';
 import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
@@ -44,6 +45,7 @@ export interface DiscussionWorkerJob {
     manifestPath: string;
   };
   history: string;
+  historySnapshotPath?: string;
   question: string;
   disableThinking: boolean;
   search: DiscussionSearchConfig;
@@ -904,29 +906,51 @@ async function executeReadOnlyTool(
       return { content: '查询为空', summary: '搜索对话历史', ok: false };
     }
 
-    const lines = job.history.split(/\r?\n/u);
+    const sessionId = job.owner?.sessionId ?? '';
+    const events = sessionId ? await readAgentHistoryEvents(job.agent.id, sessionId) : [];
     const hits: { line: number; speaker: string; snippet: string }[] = [];
     const startedAt = Date.now();
     const budgetMs = Math.min(policy.webTimeoutMs, 80);
     let truncated = false;
 
-    for (let index = 0; index < lines.length; index += 1) {
-      if (Date.now() - startedAt > budgetMs || hits.length >= limit) {
-        truncated = true;
-        break;
+    if (events.length > 0) {
+      for (let index = 0; index < events.length; index += 1) {
+        if (Date.now() - startedAt > budgetMs || hits.length >= limit) {
+          truncated = true;
+          break;
+        }
+
+        const event = events[index];
+        const lower = event.content.toLowerCase();
+        if (!terms.every((term) => lower.includes(term))) continue;
+
+        hits.push({
+          line: index + 1,
+          speaker: event.agentName || '对话历史',
+          snippet: event.content.slice(0, 500),
+        });
       }
+    } else {
+      // 兼容旧任务：没有快照时退回到 job.history 文本。
+      const lines = job.history.split(/\r?\n/u);
+      for (let index = 0; index < lines.length; index += 1) {
+        if (Date.now() - startedAt > budgetMs || hits.length >= limit) {
+          truncated = true;
+          break;
+        }
 
-      const line = lines[index].trim();
-      if (!line) continue;
-      const lower = line.toLowerCase();
-      if (!terms.every((term) => lower.includes(term))) continue;
+        const line = lines[index].trim();
+        if (!line) continue;
+        const lower = line.toLowerCase();
+        if (!terms.every((term) => lower.includes(term))) continue;
 
-      const speaker = line.includes('：') ? line.slice(0, line.indexOf('：')) : '对话历史';
-      hits.push({
-        line: index + 1,
-        speaker,
-        snippet: line.slice(0, 500),
-      });
+        const speaker = line.includes('：') ? line.slice(0, line.indexOf('：')) : '对话历史';
+        hits.push({
+          line: index + 1,
+          speaker,
+          snippet: line.slice(0, 500),
+        });
+      }
     }
 
     const content =

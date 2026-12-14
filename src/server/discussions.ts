@@ -3,6 +3,8 @@ import { getDb, nowIso, withTransaction } from './db.ts';
 import { decodeTextFile } from './chat-files.ts';
 import {
   addAgentFileToDirectory,
+  appendAgentHistoryEvents,
+  deleteAgentHistory,
   ensureAgentDirectory,
   listManifestFiles,
   readAgentFileText,
@@ -634,7 +636,17 @@ export async function createDiscussion(title: string): Promise<DiscussionSession
 
 export async function deleteDiscussion(id: string): Promise<void> {
   ensureDiscussionTables();
+  const agentIds = (
+    getDb()
+      .prepare('SELECT agent_id FROM discussion_members WHERE session_id = ?')
+      .all(id) as { agent_id: string }[]
+  ).map((row) => String(row.agent_id));
+
   getDb().prepare('DELETE FROM discussion_sessions WHERE id = ?').run(id);
+
+  for (const agentId of agentIds) {
+    await deleteAgentHistory(agentId, id);
+  }
 }
 
 export async function listMembers(sessionId: string): Promise<DiscussionMember[]> {
@@ -840,6 +852,44 @@ export async function createRound(input: {
   return id;
 }
 
+async function appendHistorySnapshot(message: {
+  id: number;
+  sessionId: string;
+  roundId: string | null;
+  agentId: string | null;
+  role: DiscussionRole;
+  content: string;
+  status: DiscussionMessage['status'];
+  createdAt: string;
+  agentName?: string;
+  }): Promise<void> {
+  const status = message.status;
+  if (status === 'streaming') return;
+  if (!message.content.trim() && status === 'done') return;
+
+  const members = getDb()
+    .prepare('SELECT agent_id FROM discussion_members WHERE session_id = ?')
+    .all(message.sessionId) as { agent_id: string }[];
+  const agentIds = members.map((row) => String(row.agent_id));
+
+  await appendAgentHistoryEvents(agentIds, {
+    messageId: message.id,
+    sessionId: message.sessionId,
+    roundId: message.roundId,
+    role: message.role,
+    agentId: message.agentId,
+    agentName:
+      message.role === 'user'
+        ? '用户'
+        : message.role === 'system'
+          ? '系统'
+          : (message.agentName ?? '成员'),
+    content: message.content,
+    status,
+    createdAt: message.createdAt,
+  });
+}
+
 export async function appendMessage(input: {
   sessionId: string;
   roundId: string | null;
@@ -848,8 +898,10 @@ export async function appendMessage(input: {
   content: string;
   mentions?: string[];
   status?: DiscussionMessage['status'];
+  agentName?: string;
 }): Promise<number> {
   ensureDiscussionTables();
+  const createdAt = nowIso();
   const info = getDb()
     .prepare(
       `INSERT INTO discussion_messages
@@ -864,10 +916,23 @@ export async function appendMessage(input: {
       input.content,
       input.mentions ? JSON.stringify(input.mentions) : null,
       input.status ?? 'done',
-      nowIso(),
+      createdAt,
     );
 
-  return Number(info.lastInsertRowid);
+  const id = Number(info.lastInsertRowid);
+  await appendHistorySnapshot({
+    id,
+    sessionId: input.sessionId,
+    roundId: input.roundId,
+    agentId: input.agentId,
+    role: input.role,
+    content: input.content,
+    status: input.status ?? 'done',
+    createdAt,
+    agentName: input.agentName,
+  });
+
+  return id;
 }
 
 export async function findAgentMessage(
@@ -913,6 +978,29 @@ export async function updateMessage(id: number, patch: {
   getDb()
     .prepare(`UPDATE discussion_messages SET ${fields.join(', ')} WHERE id = ?`)
     .run(...(values as never[]));
+
+  const row = getDb()
+    .prepare(
+      `SELECT m.*, a.name AS agent_name
+         FROM discussion_messages m
+         LEFT JOIN discussion_agents a ON a.id = m.agent_id
+        WHERE m.id = ?`,
+    )
+    .get(id) as Record<string, unknown> | undefined;
+
+  if (!row) return;
+
+  await appendHistorySnapshot({
+    id,
+    sessionId: String(row.session_id),
+    roundId: row.round_id === null || row.round_id === undefined ? null : String(row.round_id),
+    agentId: row.agent_id === null || row.agent_id === undefined ? null : String(row.agent_id),
+    role: String(row.role) as DiscussionRole,
+    content: String(row.content ?? ''),
+    status: String(row.status ?? 'done') as DiscussionMessage['status'],
+    createdAt: String(row.created_at),
+    agentName: row.agent_name === null || row.agent_name === undefined ? undefined : String(row.agent_name),
+  });
 }
 
 export async function deleteMessage(id: number): Promise<void> {

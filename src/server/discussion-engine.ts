@@ -1,4 +1,4 @@
-import { agentDirectory, agentManifestPath } from './agent-files.ts';
+import { agentDirectory, agentHistoryPath, agentManifestPath } from './agent-files.ts';
 import { discussionProcessPool } from './process-pool.ts';
 import type { DiscussionWorkerJob } from './discussion-worker.ts';
 import {
@@ -267,6 +267,7 @@ async function buildWorkerJob(
     files: files.map((file) => ({ id: file.id, name: file.name, chars: file.chars })),
     resources: agentResourcePaths(member.agent.id),
     history: context.history,
+    historySnapshotPath: agentHistoryPath(member.agent.id, context.sessionId),
     question: userContent,
     disableThinking: !member.agent.thinking,
     search: {
