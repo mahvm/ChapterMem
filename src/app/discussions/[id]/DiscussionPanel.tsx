@@ -12,8 +12,10 @@ import type {
   DiscussionAgentFile,
   DiscussionMember,
   DiscussionMessage,
+  DiscussionPinnedMaterial,
   DiscussionToolCall,
 } from '@/server/discussions';
+import type { BookSummary } from '@/server/books';
 
 const AVATAR_COLORS = [
   'bg-sky-600',
@@ -26,6 +28,9 @@ const AVATAR_COLORS = [
   'bg-teal-600',
   'bg-fuchsia-600',
 ];
+
+const inputClass =
+  'w-full rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100';
 
 function avatarColor(index: number): string {
   return AVATAR_COLORS[index % AVATAR_COLORS.length];
@@ -50,6 +55,8 @@ export function DiscussionPanel({
   toolCalls,
   filesByAgent,
   allAgents,
+  books,
+  pinnedMaterials,
 }: {
   sessionId: string;
   members: DiscussionMember[];
@@ -57,12 +64,18 @@ export function DiscussionPanel({
   toolCalls: DiscussionToolCall[];
   filesByAgent: Record<string, DiscussionAgentFile[]>;
   allAgents: DiscussionAgent[];
+  books: BookSummary[];
+  pinnedMaterials: DiscussionPinnedMaterial[];
 }) {
   const [content, setContent] = useState('');
   const [targets, setTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
+  const [pinSource, setPinSource] = useState<'book' | 'upload'>('book');
+  const [pinBookId, setPinBookId] = useState('');
+  const [pinAgentIds, setPinAgentIds] = useState<string[]>([]);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
   const [localToolCalls, setLocalToolCalls] = useState<DiscussionToolCall[]>(toolCalls);
   const [showMobileMembers, setShowMobileMembers] = useState(false);
@@ -324,6 +337,47 @@ export function DiscussionPanel({
     }
   }
 
+  async function pinMaterial(formData: FormData) {
+    setPinning(true);
+    setError('');
+
+    try {
+      const body = new FormData();
+      body.set('source', pinSource);
+      if (pinSource === 'book') body.set('bookId', pinBookId);
+      const file = formData.get('file');
+      if (file instanceof File) body.set('file', file);
+      for (const agentId of pinAgentIds) body.append('agentIds', agentId);
+
+      const res = await fetch(`/api/discussions/${sessionId}/materials`, {
+        method: 'POST',
+        body,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `指定失败：${res.status}`);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPinning(false);
+    }
+  }
+
+  async function removePinned(materialId: string) {
+    setError('');
+    try {
+      const res = await fetch(
+        `/api/discussions/${sessionId}/materials?materialId=${encodeURIComponent(materialId)}`,
+        { method: 'DELETE' },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `删除失败：${res.status}`);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function memberStatus(member: DiscussionMember): string {
     if (member.muted) return '已静音';
 
@@ -448,6 +502,121 @@ export function DiscussionPanel({
           );
         })}
       </div>
+    );
+  }
+
+  function renderPinnedPanel() {
+    return (
+      <section className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+        <div className="mb-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+          正本资料
+        </div>
+
+        <form
+          action={pinMaterial}
+          className="flex flex-col gap-2"
+        >
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setPinSource('book')}
+              className={`flex-1 rounded border px-1.5 py-1 text-[11px] ${
+                pinSource === 'book'
+                  ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              书库
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinSource('upload')}
+              className={`flex-1 rounded border px-1.5 py-1 text-[11px] ${
+                pinSource === 'upload'
+                  ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              上传
+            </button>
+          </div>
+
+          {pinSource === 'book' ? (
+            <select
+              value={pinBookId}
+              onChange={(event) => setPinBookId(event.target.value)}
+              className={inputClass}
+            >
+              <option value="">选择书籍…</option>
+              {books.map((book) => (
+                <option key={book.id} value={book.id}>
+                  {book.name}（{book.totalChars}字）
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              name="file"
+              type="file"
+              accept=".txt,.md,.markdown,text/plain"
+              className={inputClass}
+            />
+          )}
+
+          <div className="flex flex-wrap gap-1">
+            {members.map((member) => (
+              <label
+                key={member.agent.id}
+                className="flex items-center gap-1 rounded bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400"
+              >
+                <input
+                  type="checkbox"
+                  checked={pinAgentIds.includes(member.agent.id)}
+                  onChange={() =>
+                    setPinAgentIds((list) =>
+                      list.includes(member.agent.id)
+                        ? list.filter((id) => id !== member.agent.id)
+                        : [...list, member.agent.id],
+                    )
+                  }
+                  className="size-3"
+                />
+                {member.agent.name}
+              </label>
+            ))}
+          </div>
+
+          <button
+            type="submit"
+            disabled={pinning || pinAgentIds.length === 0}
+            className="rounded bg-zinc-900 px-2 py-1 text-[11px] text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+          >
+            {pinning ? '指定中…' : '指定正本'}
+          </button>
+        </form>
+
+        {pinnedMaterials.length > 0 && (
+          <div className="mt-2 flex flex-col gap-1 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+            {pinnedMaterials.map((material) => (
+              <div
+                key={material.id}
+                className="flex items-center justify-between gap-1 rounded bg-zinc-50 px-1.5 py-1 text-[10px] dark:bg-zinc-950"
+              >
+                <span className="min-w-0 truncate" title={material.name}>
+                  {material.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void removePinned(material.id)}
+                  className="shrink-0 text-zinc-400 hover:text-red-600"
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     );
   }
 
@@ -602,7 +771,10 @@ export function DiscussionPanel({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">{renderMemberList()}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="mb-2">{renderPinnedPanel()}</div>
+          {renderMemberList()}
+        </div>
 
         <div className="border-t border-zinc-200 p-2 dark:border-zinc-800">
           {allAgents

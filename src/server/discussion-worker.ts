@@ -11,6 +11,7 @@ import {
   readAgentFileRange,
   readAgentFileText,
   readAgentHistoryEvents,
+  readPinnedMaterialText,
 } from './agent-files.ts';
 import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
@@ -41,6 +42,7 @@ export interface DiscussionWorkerJob {
   instruction: string[];
   runtimeContext?: string[];
   files: { id: string; name: string; chars: number }[];
+  pinnedMaterials?: { id: string; name: string; chars: number; sourceType: 'book' | 'upload' }[];
   resources: {
     agentDir: string;
     manifestPath: string;
@@ -280,6 +282,13 @@ function collectEvidence(
       ref: String(args.query ?? ''),
       snippet: result.content.slice(0, 500),
     });
+  } else if (name === 'read_pinned_material') {
+    push({
+      kind: 'pinned',
+      title: String(result.details?.name ?? args.materialId ?? '正本资料'),
+      ref: `${String(args.materialId ?? '')}#${String(result.details?.start ?? 0)}`,
+      snippet: result.content.slice(0, 500),
+    });
   } else if (name === 'search_discussion_history') {
     const details = result.details ?? {};
     const matches = Array.isArray(details.matches) ? details.matches : [];
@@ -375,6 +384,26 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
         normalizeInteger(normalizeString(args, 'query'), 'limit', 8, 1, 20),
       execute: async ({ args, signal }) =>
         executeReadOnlyTool('search_discussion_history', args, job, signal, policy),
+    },
+    {
+      name: 'read_pinned_material',
+      label: '读取正本资料',
+      description: '读取用户为当前讨论指定的正本资料片段。',
+      parameters: jsonSchema(
+        'object',
+        {
+          materialId: { type: 'string', minLength: 1 },
+          start: { type: 'integer', minimum: 0, maximum: 1000000 },
+          length: { type: 'integer', minimum: 200, maximum: 20000 },
+        },
+        ['materialId'],
+      ),
+      prepareArguments: (args) => {
+        const prepared = normalizeString(args, 'materialId');
+        return normalizeInteger(normalizeInteger(prepared, 'start', 0, 0, 1000000), 'length', 8000, 200, 20000);
+      },
+      execute: async ({ args, signal }) =>
+        executeReadOnlyTool('read_pinned_material', args, job, signal, policy),
     },
     {
       name: 'web_fetch',
@@ -540,7 +569,7 @@ async function buildTurns(job: DiscussionWorkerJob): Promise<ChatTurn[]> {
     { role: 'system', content: job.instruction.filter(Boolean).join('\n') },
   ];
 
-  if (job.files.length > 0) {
+  if (job.files.length > 0 || (job.pinnedMaterials ?? []).length > 0) {
     const materialRatio = contextRatioEnv(
       'DISCUSSION_CONTEXT_MATERIAL_RATIO',
       0.5,
@@ -552,40 +581,66 @@ async function buildTurns(job: DiscussionWorkerJob): Promise<ChatTurn[]> {
       Math.floor(job.settings.contextBudget * materialRatio),
     );
 
-    const catalog =
-      `【你的私有资料目录】\n` +
-      job.files
-        .map((file) => `- ${file.id}｜${file.name}｜${file.chars}字`)
-        .join('\n') +
-      '\n以下资料全文按稳定顺序注入；超出预算的部分可用 read_worker_file / search_worker_files 继续读取。';
+    const sections: string[] = [];
+    let summaryUsed = 0;
 
-    const materials: string[] = [];
-    let used = 0;
-
-    if (materialBudget > 0) {
+    if (job.files.length > 0) {
       const manifestFiles = await listManifestFiles(job.agent.id);
+      const catalogLines: string[] = [];
+      const summaryBudget = Math.max(600, Math.floor(materialBudget * 0.12));
 
       for (const file of manifestFiles) {
-        if (used >= materialBudget) break;
-
+        let summary = '';
         try {
-          const remaining = materialBudget - used;
           const fullText = await readAgentFileText(job.agent.id, file.id);
-          const text = truncateFromStartByBudget(fullText, remaining);
-          const block = `【资料全文｜${file.id}｜${file.name}】\n${text}`;
-
-          materials.push(block);
-          used += estimateTokens(text);
+          summary = truncateFromStartByBudget(fullText, Math.max(200, summaryBudget - summaryUsed));
+          summaryUsed += estimateTokens(summary);
         } catch {
-          materials.push(`【资料全文｜${file.id}｜${file.name}】（读取失败）`);
+          summary = '（读取失败）';
         }
+        catalogLines.push(
+          `- ${file.id}｜${file.name}｜${file.chars}字\n  摘要：${summary.slice(0, 300)}`,
+        );
+      }
+
+      sections.push(
+        `【智能体私有资料目录与摘要】\n${catalogLines.join('\n')}\n` +
+          '这是该智能体自己的长期资料；完整内容可用 read_worker_file / search_worker_files 按需读取。',
+      );
+    }
+
+    const pinned = job.pinnedMaterials ?? [];
+    let pinnedUsed = summaryUsed;
+    const pinnedBlocks: string[] = [];
+
+    for (const material of pinned) {
+      if (pinnedUsed >= materialBudget) break;
+
+      try {
+        const sessionId = job.owner?.sessionId ?? '';
+        if (!sessionId) continue;
+
+        const remaining = materialBudget - pinnedUsed;
+        const fullText = await readPinnedMaterialText(sessionId, material.id);
+        const text = truncateFromStartByBudget(fullText, remaining);
+
+        pinnedBlocks.push(
+          `【用户指定正本｜${material.id}｜${material.name}｜${material.sourceType}】\n${text}`,
+        );
+        pinnedUsed += estimateTokens(text);
+      } catch {
+        pinnedBlocks.push(`【用户指定正本｜${material.id}｜${material.name}】（读取失败）`);
       }
     }
 
-    turns.push({
-      role: 'system',
-      content: [catalog, ...materials].join('\n\n'),
-    });
+    if (pinnedBlocks.length > 0) {
+      sections.push(
+        `【用户指定正本资料区】\n${pinnedBlocks.join('\n\n')}\n` +
+          '这些正本是用户为当前讨论指定的全文资料，是本次异源碰撞的主要依据。',
+      );
+    }
+
+    turns.push({ role: 'system', content: sections.join('\n\n') });
   }
 
   const runtimeContext = (job.runtimeContext ?? []).filter(Boolean);
@@ -963,6 +1018,42 @@ async function executeReadOnlyTool(
       ok: true,
       details: { query, limit, truncated, matches: results.slice(0, limit).length },
     };
+  }
+
+  if (name === 'read_pinned_material') {
+    const materialId = String(args.materialId ?? '').trim();
+    const start = Math.max(0, Number(args.start ?? 0) || 0);
+    const length = Math.min(20000, Math.max(200, Number(args.length ?? 8000) || 8000));
+    const sessionId = job.owner?.sessionId ?? '';
+
+    if (!materialId || !sessionId) {
+      return { content: '缺少正本资料编号或讨论编号', summary: '读取正本', ok: false };
+    }
+
+    try {
+      const fullText = await readPinnedMaterialText(sessionId, materialId);
+      const safeStart = Math.min(start, fullText.length);
+      const text = fullText.slice(safeStart, safeStart + length);
+      const material = job.pinnedMaterials?.find((item) => item.id === materialId);
+
+      return {
+        content: text,
+        summary: `读取正本 ${material?.name ?? materialId} ${safeStart}–${safeStart + text.length}`,
+        ok: true,
+        details: {
+          materialId,
+          name: material?.name ?? materialId,
+          start: safeStart,
+          end: safeStart + text.length,
+        },
+      };
+    } catch (err) {
+      return {
+        content: err instanceof Error ? err.message : String(err),
+        summary: `读取正本 ${materialId}`,
+        ok: false,
+      };
+    }
   }
 
   if (name === 'search_discussion_history') {

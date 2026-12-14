@@ -8,7 +8,11 @@ import {
   ensureAgentDirectory,
   listManifestFiles,
   readAgentFileText,
+  readPinnedMaterialText,
   removeAgentDirectory,
+  sessionMaterialDir,
+  removePinnedMaterialFiles,
+  savePinnedMaterial,
   removeAgentFileFromDirectory,
 } from './agent-files.ts';
 import type { AiSettings } from './ai/settings.ts';
@@ -94,6 +98,18 @@ export interface DiscussionAgentFile {
   createdAt: string;
 }
 
+export interface DiscussionPinnedMaterial {
+  id: string;
+  sessionId: string;
+  name: string;
+  sourceType: 'book' | 'upload';
+  sourceBookId: string | null;
+  chars: number;
+  size: number;
+  createdAt: string;
+  agentIds: string[];
+}
+
 export interface DiscussionToolCall {
   id: number;
   sessionId: string;
@@ -115,7 +131,7 @@ export interface DiscussionToolCall {
 
 export interface DiscussionEvidence {
   id: string;
-  kind: 'web' | 'file' | 'fetch' | 'history';
+  kind: 'web' | 'file' | 'fetch' | 'history' | 'pinned';
   title: string;
   ref: string;
   snippet: string;
@@ -222,6 +238,18 @@ export function ensureDiscussionTables(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS discussion_pinned_materials (
+      id             TEXT PRIMARY KEY CHECK (length(id) = 16),
+      session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      name           TEXT NOT NULL,
+      source_type    TEXT NOT NULL DEFAULT 'upload',
+      source_book_id TEXT,
+      chars          INTEGER NOT NULL DEFAULT 0,
+      size           INTEGER NOT NULL DEFAULT 0,
+      agent_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at     TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS discussion_tool_calls (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id  TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
@@ -249,6 +277,8 @@ export function ensureDiscussionTables(): void {
       ON discussion_agent_files (agent_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_discussion_tool_calls_session
       ON discussion_tool_calls (session_id, round_no, id);
+    CREATE INDEX IF NOT EXISTS idx_discussion_pinned_session
+      ON discussion_pinned_materials (session_id, id);
   `);
 
   const messageColumns = getDb()
@@ -689,6 +719,9 @@ export async function deleteDiscussion(id: string): Promise<void> {
   for (const agentId of agentIds) {
     await deleteAgentHistory(agentId, id);
   }
+
+  const { rm } = await import('node:fs/promises');
+  await rm(sessionMaterialDir(id), { recursive: true, force: true });
 }
 
 export async function listMembers(sessionId: string): Promise<DiscussionMember[]> {
@@ -1093,6 +1126,101 @@ export async function insertMention(input: {
       input.priority,
       nowIso(),
     );
+}
+
+function toPinnedMaterial(r: Record<string, unknown>): DiscussionPinnedMaterial {
+  let agentIds: string[] = [];
+  try {
+    const parsed = JSON.parse(String(r.agent_ids_json ?? '[]'));
+    if (Array.isArray(parsed)) agentIds = parsed.map(String);
+  } catch {
+    agentIds = [];
+  }
+
+  return {
+    id: String(r.id),
+    sessionId: String(r.session_id),
+    name: String(r.name),
+    sourceType: String(r.source_type ?? 'upload') === 'book' ? 'book' : 'upload',
+    sourceBookId:
+      r.source_book_id === null || r.source_book_id === undefined
+        ? null
+        : String(r.source_book_id),
+    chars: Number(r.chars ?? 0),
+    size: Number(r.size ?? 0),
+    createdAt: String(r.created_at),
+    agentIds,
+  };
+}
+
+export async function listPinnedMaterials(sessionId: string): Promise<DiscussionPinnedMaterial[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare('SELECT * FROM discussion_pinned_materials WHERE session_id = ? ORDER BY created_at ASC')
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map(toPinnedMaterial);
+}
+
+export async function addPinnedMaterial(input: {
+  sessionId: string;
+  name: string;
+  content: string;
+  sourceType: 'book' | 'upload';
+  sourceBookId?: string | null;
+  agentIds: string[];
+}): Promise<DiscussionPinnedMaterial> {
+  ensureDiscussionTables();
+  const id = randomBytes(8).toString('hex');
+  const now = nowIso();
+  const bytes = new TextEncoder().encode(input.content).byteLength;
+
+  await savePinnedMaterial({
+    sessionId: input.sessionId,
+    id,
+    content: input.content,
+  });
+
+  getDb()
+    .prepare(
+      `INSERT INTO discussion_pinned_materials
+         (id, session_id, name, source_type, source_book_id, chars, size, agent_ids_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      input.sessionId,
+      input.name,
+      input.sourceType,
+      input.sourceBookId ?? null,
+      input.content.length,
+      bytes,
+      JSON.stringify(input.agentIds),
+      now,
+    );
+
+  return {
+    id,
+    sessionId: input.sessionId,
+    name: input.name,
+    sourceType: input.sourceType,
+    sourceBookId: input.sourceBookId ?? null,
+    chars: input.content.length,
+    size: bytes,
+    createdAt: now,
+    agentIds: input.agentIds,
+  };
+}
+
+export async function readPinnedMaterial(sessionId: string, id: string): Promise<string> {
+  return readPinnedMaterialText(sessionId, id);
+}
+
+export async function deletePinnedMaterial(sessionId: string, id: string): Promise<void> {
+  ensureDiscussionTables();
+  getDb()
+    .prepare('DELETE FROM discussion_pinned_materials WHERE session_id = ? AND id = ?')
+    .run(sessionId, id);
+  await removePinnedMaterialFiles(sessionId, id);
 }
 
 export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {

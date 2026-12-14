@@ -13,6 +13,7 @@ import {
   insertMention,
   listAgentFileRefs,
   listMembers,
+  listPinnedMaterials,
   listMessages,
   listPendingMentions,
   parseAgentMentions,
@@ -219,6 +220,7 @@ async function buildWorkerJob(
   userContent: string,
 ): Promise<Omit<DiscussionWorkerJob, 'jobId'>> {
   const files = await listAgentFileRefs(member.agent.id);
+  const pinned = await listPinnedMaterials(context.sessionId);
   const settings = agentSettings(member.agent);
 
   // 稳定前缀：只在智能体本身配置变化时改变，可被模型服务 prefix cache 复用。
@@ -275,6 +277,14 @@ async function buildWorkerJob(
     instruction,
     runtimeContext,
     files: files.map((file) => ({ id: file.id, name: file.name, chars: file.chars })),
+    pinnedMaterials: pinned
+      .filter((item) => item.agentIds.includes(member.agent.id))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        chars: item.chars,
+        sourceType: item.sourceType,
+      })),
     resources: agentResourcePaths(member.agent.id),
     history: context.history,
     historySnapshotPath: agentHistoryPath(member.agent.id, context.sessionId),
