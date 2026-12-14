@@ -281,6 +281,8 @@ async function buildWorkerJob(
       fileId: item.fileId,
       chars: item.chars,
       sourceType: item.sourceType,
+      edition: item.edition,
+      chapterSelection: item.chapterSelection,
     })),
     resources: agentResourcePaths(member.agent.id),
     history: context.history,

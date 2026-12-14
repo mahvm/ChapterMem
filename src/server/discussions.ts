@@ -101,6 +101,8 @@ export interface DiscussionPinnedMaterial {
   fileId: string;
   sourceType: 'book' | 'upload';
   sourceBookId: string | null;
+  edition?: 'original' | 'compressed';
+  chapterSelection?: string | null;
   chars: number;
   size: number;
   createdAt: string;
@@ -426,6 +428,11 @@ function parsePinnedMaterials(value: unknown): DiscussionPinnedMaterial[] {
           item.sourceBookId === null || item.sourceBookId === undefined
             ? null
             : String(item.sourceBookId),
+        edition: String(item.edition ?? 'original') === 'compressed' ? 'compressed' : 'original',
+        chapterSelection:
+          item.chapterSelection === null || item.chapterSelection === undefined
+            ? null
+            : String(item.chapterSelection),
         chars: Number(item.chars ?? 0),
         size: Number(item.size ?? 0),
         createdAt: String(item.createdAt ?? ''),
@@ -1149,6 +1156,8 @@ export async function addAgentPinnedMaterial(input: {
   content: string;
   sourceType: 'book' | 'upload';
   sourceBookId?: string | null;
+  edition?: 'original' | 'compressed';
+  chapterSelection?: string | null;
 }): Promise<DiscussionPinnedMaterial> {
   ensureDiscussionTables();
   const agent = await getAgent(input.agentId);
@@ -1166,6 +1175,8 @@ export async function addAgentPinnedMaterial(input: {
     fileId: file.id,
     sourceType: input.sourceType,
     sourceBookId: input.sourceBookId ?? null,
+    edition: input.edition ?? 'original',
+    chapterSelection: input.chapterSelection ?? null,
     chars: file.chars,
     size: file.size,
     createdAt: file.createdAt,

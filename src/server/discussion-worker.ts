@@ -47,6 +47,8 @@ export interface DiscussionWorkerJob {
     fileId: string;
     chars: number;
     sourceType: 'book' | 'upload';
+    edition?: 'original' | 'compressed';
+    chapterSelection?: string | null;
   }[];
   resources: {
     agentDir: string;
@@ -599,8 +601,13 @@ async function buildTurns(job: DiscussionWorkerJob): Promise<ChatTurn[]> {
         const fullText = await readAgentFileText(job.agent.id, material.fileId);
         const text = truncateFromStartByBudget(fullText, remaining);
 
+        const editionLabel =
+          material.edition === 'compressed' ? '浓缩版' : '原文版';
+        const chapterLabel = material.chapterSelection
+          ? `｜章节 ${material.chapterSelection}`
+          : '';
         pinnedBlocks.push(
-          `【用户指定正本｜${material.id}｜${material.name}｜${material.sourceType}】\n${text}`,
+          `【用户指定正本｜${material.id}｜${material.name}｜${editionLabel}${chapterLabel}】\n${text}`,
         );
         pinnedUsed += estimateTokens(text);
       } catch {

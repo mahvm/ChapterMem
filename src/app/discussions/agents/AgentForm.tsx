@@ -40,6 +40,8 @@ export function AgentForm({
   const router = useRouter();
   const [pinSource, setPinSource] = useState<'book' | 'upload'>('book');
   const [pinBookId, setPinBookId] = useState('');
+  const [pinEdition, setPinEdition] = useState<'original' | 'compressed'>('original');
+  const [pinChapters, setPinChapters] = useState('');
   const [pinFile, setPinFile] = useState<File | null>(null);
   const [pinError, setPinError] = useState('');
   const [pinning, startPinning] = useTransition();
@@ -50,9 +52,13 @@ export function AgentForm({
 
     const body = new FormData();
     body.set('source', pinSource);
-    if (pinSource === 'book') body.set('bookId', pinBookId);
-    else if (pinFile) body.set('file', pinFile);
-    else {
+    if (pinSource === 'book') {
+      body.set('bookId', pinBookId);
+      body.set('edition', pinEdition);
+      body.set('chapters', pinChapters);
+    } else if (pinFile) {
+      body.set('file', pinFile);
+    } else {
       setPinError('请选择文件');
       return;
     }
@@ -66,6 +72,7 @@ export function AgentForm({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '指定正本失败');
         setPinBookId('');
+        setPinChapters('');
         setPinFile(null);
         router.refresh();
       } catch (err) {
@@ -389,18 +396,36 @@ export function AgentForm({
             </button>
 
             {pinSource === 'book' ? (
-              <select
-                value={pinBookId}
-                onChange={(event) => setPinBookId(event.target.value)}
-                className={inputClass}
-              >
-                <option value="">选择书籍…</option>
-                {books.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.name}（{book.totalChars}字）
-                  </option>
-                ))}
-              </select>
+              <>
+                <select
+                  value={pinBookId}
+                  onChange={(event) => setPinBookId(event.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">选择书籍…</option>
+                  {books.map((book) => (
+                    <option key={book.id} value={book.id}>
+                      {book.name}（{book.totalChapters}章 / {book.totalChars}字）
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={pinEdition}
+                  onChange={(event) =>
+                    setPinEdition(event.target.value === 'compressed' ? 'compressed' : 'original')
+                  }
+                  className={inputClass}
+                >
+                  <option value="original">原文版</option>
+                  <option value="compressed">浓缩版</option>
+                </select>
+                <input
+                  value={pinChapters}
+                  onChange={(event) => setPinChapters(event.target.value)}
+                  placeholder="章节如 1,3,5-8；留空全部"
+                  className={inputClass}
+                />
+              </>
             ) : (
               <input
                 type="file"
@@ -430,7 +455,9 @@ export function AgentForm({
                   <span className="min-w-0 truncate" title={material.name}>
                     {material.name}
                     <span className="ml-2 text-zinc-400">
-                      {material.sourceType} · {material.chars}字
+                      {material.sourceType}
+                      {material.edition ? ` · ${material.edition === 'compressed' ? '浓缩版' : '原文版'}` : ''}
+                      {material.chapterSelection ? ` · 章节 ${material.chapterSelection}` : ''} · {material.chars}字
                     </span>
                   </span>
                   <button

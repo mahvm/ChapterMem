@@ -10,6 +10,34 @@ export interface ExportResult {
   total: number;
 }
 
+export function parseChapterSelection(raw: string | null | undefined, max: number): number[] | null {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+
+  const chosen = new Set<number>();
+  for (const part of value.split(/[,，]/).map((item) => item.trim()).filter(Boolean)) {
+    const range = part.match(/^(\d+)\s*[-–~]\s*(\d+)$/);
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      if (start < 1 || end < start) throw new Error(`章节范围无效：${part}`);
+      for (let idx = start; idx <= end; idx += 1) {
+        if (idx > max) throw new Error(`章节序号超过总数：${idx}`);
+        chosen.add(idx);
+      }
+      continue;
+    }
+
+    const single = Number(part);
+    if (!Number.isInteger(single) || single < 1 || single > max) {
+      throw new Error(`章节序号无效：${part}`);
+    }
+    chosen.add(single);
+  }
+
+  return [...chosen].sort((a, b) => a - b);
+}
+
 /** 去掉模型输出里自带的章节标题行，避免导出时重复 */
 function stripLeadingHeading(text: string): string {
   const firstLine = text.split('\n', 1)[0]?.trim() ?? '';
@@ -23,7 +51,11 @@ function stripLeadingHeading(text: string): string {
   return text;
 }
 
-export function buildBookExport(book: BookMeta, kind: ExportKind): ExportResult {
+export function buildBookExport(
+  book: BookMeta,
+  kind: ExportKind,
+  chapterSelection?: number[] | null,
+): ExportResult {
   const db = getDb();
   const rows = db
     .prepare(
@@ -42,6 +74,9 @@ export function buildBookExport(book: BookMeta, kind: ExportKind): ExportResult 
     body_compressed: string | null;
   }[];
 
+  const selectedRows = chapterSelection
+    ? rows.filter((row) => chapterSelection.includes(Number(row.idx)))
+    : rows;
   const title = kind === 'compressed' ? `${book.name} · 浓缩版` : book.name;
   const parts: string[] = [title];
 
@@ -51,7 +86,7 @@ export function buildBookExport(book: BookMeta, kind: ExportKind): ExportResult 
   }
   parts.push('');
 
-  for (const row of rows) {
+  for (const row of selectedRows) {
     const label = chapterLabel(
       row.kind as ChapterKind,
       row.number === null ? null : Number(row.number),
@@ -67,7 +102,7 @@ export function buildBookExport(book: BookMeta, kind: ExportKind): ExportResult 
 
   return {
     text: parts.join('\n'),
-    exported: rows.length,
+    exported: selectedRows.length,
     total: book.totalChapters,
   };
 }

@@ -1,5 +1,6 @@
 import { getBookMeta } from '@/server/books';
 import { decodeTextFile } from '@/server/chat-files';
+import { buildBookExport, parseChapterSelection } from '@/server/export';
 import {
   addAgentPinnedMaterial,
   deleteAgentPinnedMaterial,
@@ -21,23 +22,40 @@ export async function POST(
 
     if (source === 'book') {
       const bookId = String(formData.get('bookId') ?? '').trim();
+      const editionRaw = String(formData.get('edition') ?? 'original').trim();
+      const chapterRaw = String(formData.get('chapters') ?? '').trim();
+      const edition = editionRaw === 'compressed' ? 'compressed' : 'original';
+
       if (!bookId) return Response.json({ error: '缺少书籍编号' }, { status: 400 });
 
       const book = await getBookMeta(bookId);
       if (!book) return Response.json({ error: '书籍不存在' }, { status: 404 });
 
-      const { buildBookExport } = await import('@/server/export');
-      const exported = buildBookExport(book, 'original');
-      if (!exported.text.trim()) {
-        return Response.json({ error: '书籍正文为空' }, { status: 400 });
+      let chapterSelection: number[] | null = null;
+      try {
+        chapterSelection = parseChapterSelection(chapterRaw, book.totalChapters);
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : '章节选择无效' },
+          { status: 400 },
+        );
       }
 
+      const exported = buildBookExport(book, edition, chapterSelection);
+      if (!exported.text.trim() || exported.exported === 0) {
+        return Response.json({ error: '所选版本/章节没有正文' }, { status: 400 });
+      }
+
+      const suffix = edition === 'compressed' ? '浓缩版' : '原文版';
+      const chapterSuffix = chapterSelection ? `（${chapterSelection.length}章）` : '';
       const saved = await addAgentPinnedMaterial({
         agentId: id,
-        name: book.name,
+        name: `${book.name} · ${suffix}${chapterSuffix}`,
         content: exported.text,
         sourceType: 'book',
         sourceBookId: book.id,
+        edition,
+        chapterSelection: chapterRaw || null,
       });
       return Response.json(saved);
     }
