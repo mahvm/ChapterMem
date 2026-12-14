@@ -165,6 +165,23 @@ function htmlToText(html: string): string {
     .trim();
 }
 
+function webToolTimeoutMs(): number {
+  const value = Number(process.env.DISCUSSION_WEB_TOOL_TIMEOUT_MS ?? 30000);
+  if (!Number.isFinite(value)) return 30000;
+  return Math.max(1000, Math.min(120000, Math.floor(value)));
+}
+
+function networkErrorMessage(prefix: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const timeout = webToolTimeoutMs();
+
+  if (/abort|timeout/i.test(message)) {
+    return `${prefix}超时：等待网络响应超过 ${timeout}ms。可增大 DISCUSSION_WEB_TOOL_TIMEOUT_MS，或稍后重试。`;
+  }
+
+  return `${prefix}失败：${message}`;
+}
+
 async function executeReadOnlyTool(
   name: string,
   args: Record<string, unknown>,
@@ -241,16 +258,22 @@ async function executeReadOnlyTool(
 
     try {
       const res = await fetch(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-        headers: { 'User-Agent': 'ChapterMemResearch/1.0' },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 ChapterMemResearch',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const text = htmlToText(await res.text()).slice(0, 20000);
       return { content: text, summary: `抓取网页 ${url.slice(0, 120)}`, ok: true };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return { content: `抓取失败：${message}`, summary: `抓取网页 ${url.slice(0, 120)}`, ok: false };
+      return {
+        content: networkErrorMessage('抓取网页', err),
+        summary: `抓取网页 ${url.slice(0, 120)}`,
+        ok: false,
+      };
     }
   }
 
@@ -261,8 +284,11 @@ async function executeReadOnlyTool(
     try {
       const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
       const res = await fetch(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-        headers: { 'User-Agent': 'Mozilla/5.0 ChapterMemResearch' },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(webToolTimeoutMs())]),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 ChapterMemResearch',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
@@ -284,8 +310,11 @@ async function executeReadOnlyTool(
         ok: true,
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return { content: `搜索失败：${message}`, summary: `联网搜索 ${query}`, ok: false };
+      return {
+        content: networkErrorMessage('联网搜索', err),
+        summary: `联网搜索 ${query}`,
+        ok: false,
+      };
     }
   }
 

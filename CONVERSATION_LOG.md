@@ -693,3 +693,11 @@ e嗯，不对吧，现在job_errors表里book_id和chapter_id都是外键链接�
 ## 152 — 2026-12-14 09:45:52 CST
 
 嗯，工具调用不要写在聊天界面里呀，你在左面或右边，加个框，列出每轮，哪个子work调用了哪些工具就行了呗。
+
+## 153 — 2026-12-14 10:09:02 CST
+
+嗯，你做的工具出了问题吗？我实测智能体出现：web_search
+query="玄幻小说开篇钩子写法"
+搜索失败：The operation was aborted due to timeout
+10000ms
+你看看原因。
