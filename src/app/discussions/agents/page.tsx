@@ -2,8 +2,7 @@ import Link from 'next/link';
 import { connection } from 'next/server';
 import { listBooks } from '@/server/books';
 import { listAgents } from '@/server/discussions';
-import { removeAgentAction } from '@/server/discussion-actions';
-import { AgentForm } from './AgentForm';
+import { AgentManager } from './AgentManager';
 
 export const instant = false;
 export const metadata = { title: '智能体配置' };
@@ -32,51 +31,7 @@ export default async function AgentsPage() {
         </p>
       </header>
 
-      <section className="mb-10 rounded-lg border border-zinc-200 p-5 dark:border-zinc-800">
-        <h2 className="mb-4 text-sm font-medium text-zinc-700 dark:text-zinc-300">添加智能体</h2>
-        <AgentForm books={books} />
-      </section>
-
-      <section className="flex flex-col gap-5">
-        <h2 className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-          已有智能体（{agents.length}）
-        </h2>
-
-        {agents.length === 0 && (
-          <p className="rounded-lg border border-dashed border-zinc-200 p-8 text-center text-sm text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
-            还没有智能体。
-          </p>
-        )}
-
-        {agents.map((agent) => (
-          <article
-            key={agent.id}
-            className="rounded-lg border border-zinc-200 p-5 dark:border-zinc-800"
-          >
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-medium text-zinc-900 dark:text-zinc-50">
-                  {agent.name}
-                </h3>
-                <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">
-                  {agent.baseUrl} · {agent.model}
-                </p>
-              </div>
-              <form action={removeAgentAction}>
-                <input type="hidden" name="id" value={agent.id} />
-                <button
-                  type="submit"
-                  className="rounded-md border border-red-200 px-3 py-1 text-xs text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950"
-                >
-                  删除
-                </button>
-              </form>
-            </div>
-
-            <AgentForm agent={agent} books={books} />
-          </article>
-        ))}
-      </section>
+      <AgentManager agents={agents} books={books} />
     </main>
   );
 }

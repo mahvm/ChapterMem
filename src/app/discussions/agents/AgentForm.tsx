@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState, useTransition } from 'react';
+import { useActionState, useEffect, useRef, useState, useTransition } from 'react';
 import { useFormStatus } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import {
@@ -31,9 +31,11 @@ function SubmitButton({ label }: { label: string }) {
 export function AgentForm({
   agent,
   books,
+  onCreated,
 }: {
   agent?: DiscussionAgent;
   books: BookSummary[];
+  onCreated?: () => void;
 }) {
   const action = agent ? updateAgentAction : createAgentAction;
   const [state, formAction] = useActionState<AgentState, FormData>(action, null);
@@ -45,6 +47,15 @@ export function AgentForm({
   const [pinFile, setPinFile] = useState<File | null>(null);
   const [pinError, setPinError] = useState('');
   const [pinning, startPinning] = useTransition();
+  const onCreatedRef = useRef(onCreated);
+
+  useEffect(() => {
+    onCreatedRef.current = onCreated;
+  }, [onCreated]);
+
+  useEffect(() => {
+    if (state?.ok) onCreatedRef.current?.();
+  }, [state?.ok]);
 
   async function addPinned() {
     if (!agent) return;
