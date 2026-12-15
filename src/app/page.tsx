@@ -32,12 +32,6 @@ export default async function Home() {
             >
               剧情讨论
             </Link>
-            <Link
-              href="/settings/ai"
-              className="text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
-            >
-              设置
-            </Link>
           </div>
         </div>
         <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">

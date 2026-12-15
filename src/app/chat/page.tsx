@@ -87,12 +87,9 @@ export default async function ChatPage({ searchParams }: Props) {
         </nav>
 
         <div className="border-t border-zinc-200 p-3 dark:border-zinc-800">
-          <Link
-            href="/settings/ai"
-            className="block truncate text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
+          <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
             {settings.model}
-          </Link>
+          </div>
           <Link
             href="/"
             className="mt-1 block text-xs text-zinc-400 transition-colors hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
@@ -124,12 +121,9 @@ export default async function ChatPage({ searchParams }: Props) {
                 + 新对话
               </button>
             </form>
-            <Link
-              href="/settings/ai"
-              className="text-xs text-zinc-400 underline-offset-4 hover:underline dark:text-zinc-500"
-            >
-              先配置模型
-            </Link>
+            <p className="text-xs text-zinc-400 dark:text-zinc-500">
+              当前模型：{settings.model}
+            </p>
           </div>
         )}
       </main>
