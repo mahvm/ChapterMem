@@ -69,7 +69,6 @@ export async function runCompression(
     minChars,
   });
 
-  const maxTokens = Math.min(32768, Math.ceil(maxChars * 2) + 512);
   const disableThinking = !settings.taskThinking;
   const agentTurn = { role: 'system' as const, content: buildAgentPrompt(agent) };
 
@@ -78,7 +77,6 @@ export async function runCompression(
       await completeChat({
         settings,
         messages: [agentTurn, { role: 'user', content: prompt }],
-        maxTokens,
         disableThinking,
       })
     ).trim();
@@ -113,7 +111,6 @@ export async function runCompression(
               `保留关键画面、人物声口、关键信息与章末钩子。只返回重写后的正文。`,
           },
         ],
-        maxTokens,
         disableThinking,
       });
 
