@@ -471,6 +471,18 @@ class DiscussionProcessPool {
     }
   }
 
+  /** 只中止指定 job；找不到时返回 false，不影响其他 slot。 */
+  abortJob(jobId: string, generation?: string): boolean {
+    for (const slot of this.slots) {
+      const job = slot.current;
+      if (!job || job.id !== jobId) continue;
+      if (generation && job.generation !== generation) continue;
+      this.abort(slot, job);
+      return true;
+    }
+    return false;
+  }
+
   async runBatch(
     jobs: PoolJob[],
     handlers: PoolHandlers,

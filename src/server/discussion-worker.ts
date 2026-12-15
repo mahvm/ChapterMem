@@ -1856,7 +1856,7 @@ function handleAbort(jobId: string, expectedGeneration?: string): void {
   if (controller) controller.abort();
 
   if (slot && slot.status === 'running') {
-    slot.error = '已中止';
+    slot.error = '已停止';
     slot.status = 'error';
     maybeRelease(slot);
   }

@@ -9,6 +9,7 @@ import {
   createRound,
   deleteMessage,
   findAgentMessage,
+  findRoundId,
   getDiscussion,
   insertMention,
   listAgentFileRefs,
@@ -322,6 +323,20 @@ async function withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Prom
   }
 }
 
+export async function stopDiscussionAgent(
+  sessionId: string,
+  agentId: string,
+): Promise<boolean> {
+  const session = await getDiscussion(sessionId);
+  if (!session || session.currentRound <= 0) return false;
+
+  const roundId = await findRoundId(sessionId, session.currentRound);
+  if (!roundId) return false;
+
+  const jobId = `${roundId}:${agentId}`;
+  return discussionProcessPool.abortJob(jobId);
+}
+
 /** 非流式入口，保留给脚本或其他调用 */
 export async function runDiscussionRound(
   sessionId: string,
@@ -486,7 +501,7 @@ async function runDiscussionRoundStreamLocked(
   async function finalizeError(jobId: string, errorText: string): Promise<void> {
     const member = memberByJob.get(jobId);
     const messageId = messageByJob.get(jobId);
-    const aborted = signal?.aborted || errorText === '已停止';
+    const aborted = signal?.aborted || errorText === '已停止' || errorText === '已中止';
     const anomaly = errorText.includes('检测到思考异常');
 
     if (messageId !== undefined) {

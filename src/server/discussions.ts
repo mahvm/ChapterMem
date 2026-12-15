@@ -958,6 +958,17 @@ export async function createRound(input: {
   return id;
 }
 
+export async function findRoundId(
+  sessionId: string,
+  roundNo: number,
+): Promise<string | null> {
+  ensureDiscussionTables();
+  const row = getDb()
+    .prepare('SELECT id FROM discussion_rounds WHERE session_id = ? AND round_no = ?')
+    .get(sessionId, roundNo) as { id: string } | undefined;
+  return row ? String(row.id) : null;
+}
+
 async function appendHistorySnapshot(message: {
   id: number;
   sessionId: string;

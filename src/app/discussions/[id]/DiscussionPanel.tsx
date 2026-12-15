@@ -82,6 +82,7 @@ export function DiscussionPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
+  const [stoppingAgents, setStoppingAgents] = useState<string[]>([]);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
   const [localToolCalls, setLocalToolCalls] = useState<DiscussionToolCall[]>(toolCalls);
   const [showMobileMembers, setShowMobileMembers] = useState(false);
@@ -152,6 +153,27 @@ export function DiscussionPanel({
   }
 
   const stop = () => abortRef.current?.abort();
+
+  async function stopAgent(agentId: string) {
+    setError('');
+    setStoppingAgents((list) => (list.includes(agentId) ? list : [...list, agentId]));
+
+    try {
+      const res = await fetch(
+        `/api/discussions/${sessionId}/stop?agentId=${encodeURIComponent(agentId)}`,
+        { method: 'POST' },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `终止失败：${res.status}`);
+      if (!data.stopped) {
+        setError('该智能体当前没有正在执行的任务。');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStoppingAgents((list) => list.filter((id) => id !== agentId));
+    }
+  }
 
   async function sendRound() {
     const text = content.trim();
@@ -453,6 +475,17 @@ export function DiscussionPanel({
                     >
                       {status}
                     </span>
+                    {status === '输出中' && (
+                      <button
+                        type="button"
+                        onClick={() => void stopAgent(member.agent.id)}
+                        disabled={stoppingAgents.includes(member.agent.id)}
+                        className="shrink-0 rounded border border-red-200 px-1 py-0.5 text-[10px] text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                        title="终止这个智能体本轮输出，包括思考和正文"
+                      >
+                        {stoppingAgents.includes(member.agent.id) ? '终止中' : '终止'}
+                      </button>
+                    )}
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-zinc-400 dark:text-zinc-500">
                     {member.agent.model} · {files.length} 份资料
