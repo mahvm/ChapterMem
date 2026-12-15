@@ -558,6 +558,20 @@ function toMention(r: Record<string, unknown>): DiscussionMention {
   };
 }
 
+/**
+ * 智能体自身提示词：用户填写的描述与技能，所有任务每次都加入。
+ * 这里只负责表达"这个智能体是谁、会什么"，不写任务角色的覆盖规则。
+ */
+export function buildAgentPrompt(agent: DiscussionAgent): string {
+  return [
+    '## 智能体自身提示词（用户配置，每次加入）',
+    '【描述】',
+    agent.description || '（未填写）',
+    '【技能】',
+    agent.skills || '（未填写）',
+  ].join('\n');
+}
+
 export function agentSettings(agent: DiscussionAgent): AiSettings {
   const effective = resolveEffectiveContext(
     {

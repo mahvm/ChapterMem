@@ -3,7 +3,7 @@ import { resolveChapterCompressErrors } from './job-errors.ts';
 import { saveCompression } from './compression.ts';
 import { completeChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
-import { agentSettings, getAgent } from './discussions.ts';
+import { agentSettings, buildAgentPrompt, getAgent } from './discussions.ts';
 import type { AiSettings } from './ai/settings.ts';
 
 export type CompressionState = {
@@ -71,12 +71,13 @@ export async function runCompression(
 
   const maxTokens = Math.min(32768, Math.ceil(maxChars * 2) + 512);
   const disableThinking = !settings.taskThinking;
+  const agentTurn = { role: 'system' as const, content: buildAgentPrompt(agent) };
 
   try {
     let content = (
       await completeChat({
         settings,
-        messages: [{ role: 'user', content: prompt }],
+        messages: [agentTurn, { role: 'user', content: prompt }],
         maxTokens,
         disableThinking,
       })
@@ -99,6 +100,7 @@ export async function runCompression(
       const retry = await completeChat({
         settings,
         messages: [
+          agentTurn,
           { role: 'user', content: prompt },
           { role: 'assistant', content },
           {

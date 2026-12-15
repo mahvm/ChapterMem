@@ -197,12 +197,12 @@ export function AgentForm({
       </div>
 
       <label className="flex flex-col gap-1.5">
-        <span className="text-xs text-zinc-500 dark:text-zinc-400">定位 / 人设</span>
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">描述（性格 / 思维方式）</span>
         <textarea
           name="description"
           defaultValue={agent?.description}
           rows={3}
-          placeholder="从人物动机角度提出意见；不要替用户拍板。"
+          placeholder="性格冷静克制；看问题先从人物动机入手；说话简短锋利。"
           className={`${inputClass} resize-y leading-6`}
         />
       </label>
@@ -213,11 +213,11 @@ export function AgentForm({
           name="skills"
           defaultValue={agent?.skills}
           rows={3}
-          placeholder="擅长人物动机分析、叙事结构诊断；不替用户做最终决定。"
+          placeholder="擅长人物动机分析、叙事结构诊断、章节浓缩；不替用户做最终决定。"
           className={`${inputClass} resize-y leading-6`}
         />
         <span className="text-[11px] leading-5 text-zinc-400 dark:text-zinc-500">
-          这是智能体自己的能力和工作习惯。主进程分配的讨论角色、本轮任务和输出规则不写在这里。
+          这两段是智能体自己的提示词，每次任务都会加入。任务角色由主进程另行分配。
         </span>
       </label>
 
