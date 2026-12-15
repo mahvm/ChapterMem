@@ -336,62 +336,68 @@ export function runJob(jobId: string, recompress: boolean): void {
       if (!job || job.status !== 'running') return;
 
       const idxs = listChapterIdxs(job.bookId, recompress);
-      const agentIds = job.agentIds.length > 0 ? job.agentIds : [];
-      if (agentIds.length === 0) throw new Error('任务未指定压缩智能体');
+      const allAgentIds = job.agentIds.length > 0 ? job.agentIds : [];
+      if (allAgentIds.length === 0) throw new Error('任务未指定压缩智能体');
 
-      const tasks = idxs.map((idx, order) => ({
-        id: String(idx),
-        context: { idx, agentId: agentIds[order % agentIds.length] },
-      }));
-
-      type CompressionTask = { idx: number; agentId: string };
-
-      await runWorkerPool<CompressionTask, void>({
-        tasks,
-        concurrency: job.concurrency,
-        shouldStop: () => stopRequests.has(jobId),
-
-        run: async (task) => {
-          const result = await runCompression(job.bookId, task.context.idx, {
-            agentId: task.context.agentId,
-          });
-          if (!result?.ok) {
-            throw new Error(result?.error ?? '未知错误');
-          }
-        },
-
-        onTaskStart: (task) => {
-          active.add(task.context.idx);
-          updateJob(jobId, {
-            activeIdxs: [...active].sort((a, b) => a - b),
-            currentIdx: task.context.idx,
-          });
-        },
-
-        onTaskSuccess: (task) => {
-          active.delete(task.context.idx);
-          done += 1;
-          updateJob(jobId, {
-            done,
-            failed,
-            activeIdxs: [...active].sort((a, b) => a - b),
-          });
-        },
-
-        onTaskError: (task, error) => {
-          active.delete(task.context.idx);
-          failed += 1;
-          const message = error instanceof Error ? error.message : String(error);
-          recordError(job.bookId, jobId, task.context.idx, message);
-          updateJob(jobId, {
-            done,
-            failed,
-            activeIdxs: [...active].sort((a, b) => a - b),
-          });
-        },
+      const activeAgentIds = allAgentIds.slice(0, Math.max(1, job.concurrency));
+      const tasksByAgent = new Map<string, { id: string; context: number }[]>();
+      for (const agentId of activeAgentIds) tasksByAgent.set(agentId, []);
+      idxs.forEach((idx, order) => {
+        const agentId = activeAgentIds[order % activeAgentIds.length];
+        tasksByAgent.get(agentId)!.push({ id: String(idx), context: idx });
       });
 
-      const finishedAll = done + failed >= tasks.length;
+      const runAgentTasks = async (
+        agentId: string,
+        tasks: { id: string; context: number }[],
+      ) => {
+        await runWorkerPool<number, void>({
+          tasks,
+          concurrency: 1,
+          shouldStop: () => stopRequests.has(jobId),
+
+          run: async (task) => {
+            const result = await runCompression(job.bookId, task.context, { agentId });
+            if (!result?.ok) throw new Error(result?.error ?? '未知错误');
+          },
+
+          onTaskStart: (task) => {
+            active.add(task.context);
+            updateJob(jobId, {
+              activeIdxs: [...active].sort((a, b) => a - b),
+              currentIdx: task.context,
+            });
+          },
+
+          onTaskSuccess: (task) => {
+            active.delete(task.context);
+            done += 1;
+            updateJob(jobId, {
+              done,
+              failed,
+              activeIdxs: [...active].sort((a, b) => a - b),
+            });
+          },
+
+          onTaskError: (task, error) => {
+            active.delete(task.context);
+            failed += 1;
+            const message = error instanceof Error ? error.message : String(error);
+            recordError(job.bookId, jobId, task.context, message);
+            updateJob(jobId, {
+              done,
+              failed,
+              activeIdxs: [...active].sort((a, b) => a - b),
+            });
+          },
+        });
+      };
+
+      await Promise.all(
+        activeAgentIds.map((agentId) => runAgentTasks(agentId, tasksByAgent.get(agentId)!)),
+      );
+
+      const finishedAll = done + failed >= idxs.length;
       updateJob(jobId, {
         status: finishedAll ? 'done' : 'stopped',
         done,

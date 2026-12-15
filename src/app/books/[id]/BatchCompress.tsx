@@ -47,7 +47,11 @@ export function BatchCompress({
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>(
     agents[0] ? [agents[0].id] : [],
   );
+  const [concurrency, setConcurrency] = useState(1);
   const router = useRouter();
+
+  const maxConcurrency = Math.max(1, selectedAgentIds.length);
+  const effectiveConcurrency = Math.min(concurrency, maxConcurrency);
 
   const active = job?.status === 'running' || job?.status === 'stopping';
   const jobId = job?.id;
@@ -142,13 +146,15 @@ export function BatchCompress({
                     name="agentIds"
                     value={agent.id}
                     checked={checked}
-                    onChange={() =>
-                      setSelectedAgentIds((list) =>
-                        list.includes(agent.id)
-                          ? list.filter((id) => id !== agent.id)
-                          : [...list, agent.id],
-                      )
-                    }
+                    onChange={() => {
+                      const next = selectedAgentIds.includes(agent.id)
+                        ? selectedAgentIds.filter((id) => id !== agent.id)
+                        : [...selectedAgentIds, agent.id];
+                      setSelectedAgentIds(next);
+                      if (concurrency > next.length) {
+                        setConcurrency(Math.max(1, next.length));
+                      }
+                    }}
                     className="size-3"
                   />
                   {agent.name}
@@ -168,17 +174,16 @@ export function BatchCompress({
             并发
             <select
               name="concurrency"
-              defaultValue={3}
+              value={effectiveConcurrency}
+              onChange={(event) => setConcurrency(Number(event.target.value))}
               className="rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
             >
-              <option value={1}>1（本地模型推荐）</option>
-              <option value={2}>2</option>
-              <option value={3}>3（推荐）</option>
-              <option value={4}>4</option>
-              <option value={5}>5</option>
-              <option value={6}>6</option>
-              <option value={7}>7</option>
-              <option value={8}>8</option>
+              {Array.from({ length: maxConcurrency }, (_, index) => index + 1).map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                  {value === maxConcurrency ? '（最多为所选智能体数）' : ''}
+                </option>
+              ))}
             </select>
           </label>
           <label className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">

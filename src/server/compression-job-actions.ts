@@ -25,7 +25,10 @@ export async function startBookCompression(formData: FormData): Promise<void> {
     return;
   }
 
-  const concurrency = Number(formData.get('concurrency') ?? 3);
+  const requestedConcurrency = Number(formData.get('concurrency') ?? 1);
+  const concurrency = Number.isFinite(requestedConcurrency)
+    ? Math.max(1, Math.min(agentIds.length, Math.floor(requestedConcurrency)))
+    : 1;
 
   const job = await createJob(bookId, { recompress, concurrency, agentIds });
   runJob(job.id, recompress);
