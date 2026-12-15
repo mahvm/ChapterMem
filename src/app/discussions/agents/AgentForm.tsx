@@ -50,6 +50,7 @@ export function AgentForm({
   const [pinError, setPinError] = useState('');
   const [pinning, startPinning] = useTransition();
   const [pinningFileId, setPinningFileId] = useState<string | null>(null);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const onCreatedRef = useRef(onCreated);
 
   useEffect(() => {
@@ -135,6 +136,28 @@ export function AgentForm({
       setPinError(err instanceof Error ? err.message : String(err));
     } finally {
       setPinningFileId(null);
+    }
+  }
+
+  async function deletePrivateFile(fileId: string) {
+    if (!agent) return;
+    if (!window.confirm('删除这条私有资料？正本标记也会一起取消，资料文件不可恢复。')) return;
+
+    setPinError('');
+    setDeletingFileId(fileId);
+
+    try {
+      const res = await fetch(
+        `/api/agents/${agent.id}/files?fileId=${encodeURIComponent(fileId)}`,
+        { method: 'DELETE' },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '删除资料失败');
+      router.refresh();
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingFileId(null);
     }
   }
 
@@ -439,6 +462,7 @@ export function AgentForm({
                   const pinned = isPinned(file.id);
                   const mat = agent.pinnedMaterials.find((item) => item.fileId === file.id);
                   const busy = pinningFileId === file.id;
+                  const deleting = deletingFileId === file.id;
 
                   return (
                     <div
@@ -465,22 +489,32 @@ export function AgentForm({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          pinned
-                            ? void unpinMaterial(mat!.id)
-                            : void pinExistingFile(file.id)
-                        }
-                        className={`shrink-0 rounded border px-2 py-1 text-[11px] disabled:opacity-50 ${
-                          pinned
-                            ? 'border-sky-200 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950'
-                            : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900'
-                        }`}
-                      >
-                        {busy ? '处理中…' : pinned ? '取消正本' : '成为正本'}
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy || deleting}
+                          onClick={() =>
+                            pinned
+                              ? void unpinMaterial(mat!.id)
+                              : void pinExistingFile(file.id)
+                          }
+                          className={`rounded border px-2 py-1 text-[11px] disabled:opacity-50 ${
+                            pinned
+                              ? 'border-sky-200 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950'
+                              : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900'
+                          }`}
+                        >
+                          {busy ? '处理中…' : pinned ? '取消正本' : '成为正本'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || deleting}
+                          onClick={() => void deletePrivateFile(file.id)}
+                          className="rounded border border-red-200 px-2 py-1 text-[11px] text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                        >
+                          {deleting ? '删除中…' : '删除资料'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

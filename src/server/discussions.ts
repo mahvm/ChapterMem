@@ -1457,6 +1457,18 @@ export async function saveAgentFile(input: {
   };
 }
 
+export async function deleteAgentPrivateFile(agentId: string, id: string): Promise<void> {
+  const agent = await getAgent(agentId);
+  if (agent) {
+    const next = agent.pinnedMaterials.filter((item) => item.fileId !== id);
+    if (next.length !== agent.pinnedMaterials.length) {
+      await updateAgent(agentId, { ...agent, pinnedMaterials: next });
+    }
+  }
+
+  await deleteAgentFile(agentId, id);
+}
+
 export async function deleteAgentFile(agentId: string, id: string): Promise<void> {
   ensureDiscussionTables();
   await migrateLegacyAgentFiles(agentId);
