@@ -774,7 +774,15 @@ export function DiscussionPanel({
                             .join('、')}
                         </span>
                       )}
-                      {message.status === 'streaming' && <span>正在输入…</span>}
+                      {message.status === 'streaming' && (
+                        <span>
+                          {!message.content && !message.reasoning
+                            ? '正在思考…'
+                            : message.content
+                              ? '正在输入…'
+                              : '正在思考…'}
+                        </span>
+                      )}
                     </div>
 
                     {message.reasoning ? (

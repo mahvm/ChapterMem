@@ -97,8 +97,8 @@ function poolSize(): number {
 }
 
 function pollIntervalMs(): number {
-  const value = Number(process.env.DISCUSSION_POLL_INTERVAL_MS ?? 250);
-  if (!Number.isFinite(value)) return 250;
+  const value = Number(process.env.DISCUSSION_POLL_INTERVAL_MS ?? 80);
+  if (!Number.isFinite(value)) return 80;
   return Math.max(50, Math.floor(value));
 }
 
@@ -123,8 +123,8 @@ function leaseTimeoutMs(): number {
 
 /** 每个时间片最多发送多少正文字符 */
 function sliceMaxChars(): number {
-  const value = Number(process.env.DISCUSSION_SLICE_MAX_CHARS ?? 2000);
-  if (!Number.isFinite(value)) return 2000;
+  const value = Number(process.env.DISCUSSION_SLICE_MAX_CHARS ?? 600);
+  if (!Number.isFinite(value)) return 600;
   return Math.max(200, Math.min(20000, Math.floor(value)));
 }
 
@@ -133,6 +133,13 @@ function sliceMaxMs(): number {
   const value = Number(process.env.DISCUSSION_SLICE_MAX_MS ?? 80);
   if (!Number.isFinite(value)) return 80;
   return Math.max(10, Math.min(1000, Math.floor(value)));
+}
+
+/** 每个时间片最多发送多少个输出块（正文/思考共用） */
+function sliceMaxChunks(): number {
+  const value = Number(process.env.DISCUSSION_SLICE_MAX_CHUNKS ?? 1);
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(1, Math.min(64, Math.floor(value)));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -450,6 +457,7 @@ class DiscussionProcessPool {
         cursor: job.cursor,
         maxChars: sliceMaxChars(),
         maxMs: sliceMaxMs(),
+        maxChunks: sliceMaxChunks(),
       });
     });
   }

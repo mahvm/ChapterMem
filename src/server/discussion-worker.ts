@@ -466,6 +466,7 @@ type WorkerIncoming =
       generation?: string;
       maxChars?: number;
       maxMs?: number;
+      maxChunks?: number;
     }
   | { type: 'abort'; jobId: string; generation?: string };
 
@@ -1737,6 +1738,7 @@ function handleGrant(
   expectedGeneration: string | undefined,
   maxChars: number,
   maxMs: number,
+  maxChunks: number,
 ): void {
   const slot = slots.get(jobId);
   if (!slot || (expectedGeneration && expectedGeneration !== slot.generation)) {
@@ -1769,7 +1771,12 @@ function handleGrant(
   let sentChars = 0;
   let sentChunks = 0;
 
-  while (sentChunks < available.length && sentChars < maxChars && Date.now() - started < maxMs) {
+  while (
+    sentChunks < available.length &&
+    sentChunks < maxChunks &&
+    sentChars < maxChars &&
+    Date.now() - started < maxMs
+  ) {
     const chunk = available[sentChunks];
     send({ type: 'leased_delta', jobId, generation: slot.generation, chunk });
     sentChars += chunk.text.length;
@@ -1777,7 +1784,11 @@ function handleGrant(
   }
 
   if (slot.status !== 'running') {
-    maybeRelease(slot);
+    if (sentChunks < available.length) {
+      endLease(slot, 'yielded', { keepSlot: true });
+    } else {
+      maybeRelease(slot);
+    }
     return;
   }
 
@@ -1854,8 +1865,9 @@ process.on('message', (message: unknown) => {
       input.jobId,
       Number(input.cursor) || 0,
       input.generation,
-      Number(input.maxChars ?? 2000) || 2000,
+      Number(input.maxChars ?? 600) || 600,
       Number(input.maxMs ?? 80) || 80,
+      Number(input.maxChunks ?? 2) || 2,
     );
     return;
   }

@@ -519,6 +519,9 @@ async function runDiscussionRoundStreamLocked(
   await discussionProcessPool.runBatch(
     jobs,
     {
+      onStart: async (job) => {
+        await ensureStarted(job.id);
+      },
       onDelta: async (jobId, text) => {
         const messageId = await ensureStarted(jobId);
         if (messageId !== undefined) {
