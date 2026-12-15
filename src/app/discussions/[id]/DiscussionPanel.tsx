@@ -86,10 +86,13 @@ export function DiscussionPanel({
   const [localToolCalls, setLocalToolCalls] = useState<DiscussionToolCall[]>(toolCalls);
   const [showMobileMembers, setShowMobileMembers] = useState(false);
   const [showMobileTools, setShowMobileTools] = useState(false);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
   const localIdRef = useRef(-1);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(true);
   const router = useRouter();
 
   useEffect(() => {
@@ -104,8 +107,30 @@ export function DiscussionPanel({
   }, [toolCalls]);
 
   useEffect(() => {
+    if (!followRef.current) return;
     bottomRef.current?.scrollIntoView({ block: 'end' });
   }, [localMessages]);
+
+  function isNearBottom(element: HTMLDivElement): boolean {
+    return element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+  }
+
+  function handleScroll() {
+    const element = scrollRef.current;
+    if (!element) return;
+
+    const nearBottom = isNearBottom(element);
+    if (followRef.current !== nearBottom) {
+      followRef.current = nearBottom;
+      setAwayFromBottom(!nearBottom);
+    }
+  }
+
+  function scrollToBottom() {
+    followRef.current = true;
+    setAwayFromBottom(false);
+    bottomRef.current?.scrollIntoView({ block: 'end' });
+  }
 
   function toggleTarget(id: string) {
     setTargets((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
@@ -136,6 +161,8 @@ export function DiscussionPanel({
     setBusy(true);
     setError('');
     setContent('');
+    followRef.current = true;
+    setAwayFromBottom(false);
 
     addLocalMessage({
       id: nextLocalId(),
@@ -711,7 +738,20 @@ export function DiscussionPanel({
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="relative min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6"
+        >
+          {awayFromBottom && (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="fixed bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-full border border-zinc-200 bg-white/95 px-3 py-1 text-xs text-zinc-600 shadow-sm transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              回到底部
+            </button>
+          )}
           <div className="mx-auto flex max-w-4xl flex-col gap-4">
             {localMessages.length === 0 && (
               <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
