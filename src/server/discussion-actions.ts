@@ -185,7 +185,7 @@ export async function createAgentAction(
   const error = validateAgentForm(parsed);
   if (error) return { error };
 
-  await createAgent({
+  const agent = await createAgent({
     name: parsed.name,
     description: parsed.description,
     baseUrl: parsed.baseUrl,
@@ -206,7 +206,7 @@ export async function createAgentAction(
 
   revalidatePath('/discussions/agents');
   revalidatePath('/discussions');
-  return { ok: true };
+  redirect(`/discussions/agents/${agent.id}`);
 }
 
 export async function updateAgentAction(
@@ -260,6 +260,7 @@ export async function removeAgentAction(formData: FormData): Promise<void> {
   if (id) await deleteAgent(id);
   revalidatePath('/discussions/agents');
   revalidatePath('/discussions');
+  redirect('/discussions/agents');
 }
 
 export async function createDiscussionAction(formData: FormData): Promise<void> {
