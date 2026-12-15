@@ -1,6 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import type { DiscussionWorkerJob, ToolEvent } from './discussion-worker.ts';
+import type {
+  DiscussionWorkerJob,
+  ToolEvent,
+  WorkerOutputChunk,
+} from './discussion-worker.ts';
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 type FinishStatus = 'done' | 'error';
@@ -10,7 +14,7 @@ interface PollResult {
   jobId: string;
   generation: string;
   cursor: number;
-  chunks: string[];
+  chunks: WorkerOutputChunk[];
   status: WorkerState;
   text: string;
   error: string | null;
@@ -48,7 +52,7 @@ interface Slot {
     resolve: (result: LeaseEnd) => void;
     reject: (error: Error) => void;
     timer: NodeJS.Timeout;
-    onDelta: (text: string) => void | Promise<void>;
+    onOutput: (chunk: WorkerOutputChunk) => void | Promise<void>;
     chain: Promise<void>;
     onAbort: (() => void) | null;
     signal: AbortSignal | undefined;
@@ -171,8 +175,12 @@ class DiscussionProcessPool {
       const poll = message as
         | PollResult
         | (LeaseEnd & { type: 'leased_end' })
-        | { type: 'leased_delta'; jobId: string; generation: string; text: string }
-        | { type: 'reasoning_delta'; jobId: string; generation: string; text: string };
+        | {
+            type: 'leased_delta';
+            jobId: string;
+            generation: string;
+            chunk: WorkerOutputChunk;
+          };
       const expectedGeneration = slot.current?.generation;
 
       if (
@@ -192,21 +200,13 @@ class DiscussionProcessPool {
         return;
       }
 
-      if (poll?.type === 'reasoning_delta') {
-        const current = slot.current;
-        if (!current || current.id !== poll.jobId) return;
-        current.lastActivityAt = Date.now();
-        void safeHandler(() => slot.handlers?.onReasoning?.(poll.jobId, poll.text));
-        return;
-      }
-
       if (poll?.type === 'leased_delta') {
         const lease = slot.leaseWaiter;
         if (!lease || lease.jobId !== poll.jobId) return;
         lease.chain = lease.chain
           .then(async () => {
             this.touchLease(slot, lease);
-            await lease.onDelta(poll.text);
+            await lease.onOutput(poll.chunk);
           })
           .catch((err) => {
             lease.reject(err instanceof Error ? err : new Error(String(err)));
@@ -401,7 +401,7 @@ class DiscussionProcessPool {
   private grantLease(
     slot: Slot,
     job: RunningJob,
-    onDelta: (text: string) => void | Promise<void>,
+    onOutput: (chunk: WorkerOutputChunk) => void | Promise<void>,
     signal?: AbortSignal,
   ): Promise<LeaseEnd> {
     if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) {
@@ -429,7 +429,7 @@ class DiscussionProcessPool {
         resolve,
         reject,
         timer,
-        onDelta,
+        onOutput,
         chain: Promise.resolve(),
         onAbort,
         signal,
@@ -610,9 +610,13 @@ class DiscussionProcessPool {
             ended = await this.grantLease(
               slot,
               job,
-              async (text) => {
-                await handlers.onDelta(job.id, text);
-                job.emitted.push(text);
+              async (chunk) => {
+                if (chunk.type === 'reasoning') {
+                  await handlers.onReasoning?.(job.id, chunk.text);
+                } else {
+                  await handlers.onDelta(job.id, chunk.text);
+                  job.emitted.push(chunk.text);
+                }
                 job.cursor += 1;
               },
               signal,

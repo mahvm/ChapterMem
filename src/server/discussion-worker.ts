@@ -433,11 +433,16 @@ function toChatToolDefinitions(tools: AgentTool[]): ChatToolDefinition[] {
 
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 
+export interface WorkerOutputChunk {
+  type: 'text' | 'reasoning';
+  text: string;
+}
+
 interface SlotState {
   jobId: string;
   generation: string;
   status: WorkerState;
-  buffer: string[];
+  buffer: WorkerOutputChunk[];
   pending: string[];
   resultText: string;
   error: string | null;
@@ -470,7 +475,7 @@ type WorkerOutgoing =
       jobId: string;
       generation: string;
       cursor: number;
-      chunks: string[];
+      chunks: WorkerOutputChunk[];
       status: WorkerState;
       text: string;
       error: string | null;
@@ -478,8 +483,12 @@ type WorkerOutgoing =
       toolEvents: ToolEvent[];
       awaitingTool: boolean;
     }
-  | { type: 'leased_delta'; jobId: string; generation: string; text: string }
-  | { type: 'reasoning_delta'; jobId: string; generation: string; text: string }
+  | {
+      type: 'leased_delta';
+      jobId: string;
+      generation: string;
+      chunk: WorkerOutputChunk;
+    }
   | {
       type: 'leased_end';
       jobId: string;
@@ -1193,9 +1202,13 @@ function toolStatusFor(name: string, result: ToolExecutionResult): ToolStatus {
   return result.status ?? 'ok';
 }
 
-function emitWorkerText(slot: SlotState, text: string): void {
+function emitOutput(slot: SlotState, type: WorkerOutputChunk['type'], text: string): void {
   if (!text) return;
-  slot.buffer.push(text);
+  slot.buffer.push({ type, text });
+}
+
+function emitWorkerText(slot: SlotState, text: string): void {
+  emitOutput(slot, 'text', text);
 }
 
 async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
@@ -1657,12 +1670,7 @@ function detectReasoningLoop(tail: string): string | null {
 function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
 
-  send({
-    type: 'reasoning_delta',
-    jobId: slot.jobId!,
-    generation: slot.generation,
-    text: piece,
-  });
+  emitOutput(slot, 'reasoning', piece);
 
   slot.reasoningTail = (slot.reasoningTail + piece).slice(-6000);
   const reason = detectReasoningLoop(slot.reasoningTail);
@@ -1763,8 +1771,8 @@ function handleGrant(
 
   while (sentChunks < available.length && sentChars < maxChars && Date.now() - started < maxMs) {
     const chunk = available[sentChunks];
-    send({ type: 'leased_delta', jobId, generation: slot.generation, text: chunk });
-    sentChars += chunk.length;
+    send({ type: 'leased_delta', jobId, generation: slot.generation, chunk });
+    sentChars += chunk.text.length;
     sentChunks += 1;
   }
 
