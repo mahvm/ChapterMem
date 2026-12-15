@@ -1212,10 +1212,24 @@ function emitWorkerText(slot: SlotState, text: string): void {
   emitOutput(slot, 'text', text);
 }
 
+function logTiming(jobId: string, phase: string, fields: Record<string, unknown>): void {
+  if (process.env.DISCUSSION_TIMING_LOG === '0') return;
+  console.log(`[worker-timing] job=${jobId} phase=${phase} ${JSON.stringify(fields)}`);
+}
+
 async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
   const controller = new AbortController();
   controllers.set(job.jobId, controller);
+
+  const buildStartedAt = Date.now();
   const turns = await buildTurns(job);
+  logTiming(job.jobId, 'buildTurns', {
+    ms: Date.now() - buildStartedAt,
+    files: job.files.length,
+    pinned: job.pinnedMaterials?.length ?? 0,
+    historyChars: job.history.length,
+  });
+
   const policy = normalizeWorkerPolicy(job.toolPolicy);
   const agentTools = buildAgentTools(job, policy);
   const tools = toChatToolDefinitions(agentTools);
@@ -1318,15 +1332,29 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       if (slot.status !== 'running' || controller.signal.aborted) return;
 
       let collected = '';
+      const streamStartedAt = Date.now();
+      let firstReasoningMs: number | null = null;
+      let firstTextMs: number | null = null;
       const result = await streamChat({
         settings: job.settings,
         messages: turns,
         signal: controller.signal,
         disableThinking: job.disableThinking,
-        onReasoning: (piece) => handleReasoning(slot, piece, controller),
+        onReasoning: (piece) => {
+          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+          handleReasoning(slot, piece, controller);
+        },
         onDelta: (piece) => {
+          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
           collected += piece;
         },
+      });
+      logTiming(job.jobId, 'finalizeStream', {
+        attempt,
+        ms: Date.now() - streamStartedAt,
+        firstReasoningMs,
+        firstTextMs,
+        chars: collected.length,
       });
 
       const answer = (collected || result.text || '').trim();
@@ -1356,6 +1384,9 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       if (slot.status !== 'running') return;
 
       let stepText = '';
+      const streamStartedAt = Date.now();
+      let firstReasoningMs: number | null = null;
+      let firstTextMs: number | null = null;
 
       const result = await streamChat({
         settings: job.settings,
@@ -1364,11 +1395,24 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
         disableThinking: job.disableThinking,
         tools,
         toolChoice: 'auto',
-        onReasoning: (piece) => handleReasoning(slot, piece, controller),
+        onReasoning: (piece) => {
+          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+          handleReasoning(slot, piece, controller);
+        },
         onDelta: (piece) => {
+          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
           stepText += piece;
           emitWorkerText(slot, piece);
         },
+      });
+
+      logTiming(job.jobId, 'streamChat', {
+        step,
+        ms: Date.now() - streamStartedAt,
+        firstReasoningMs,
+        firstTextMs,
+        chars: stepText.length,
+        toolCalls: (result.toolCalls ?? []).length,
       });
 
       const toolCalls: ChatToolCall[] = (result.toolCalls ?? []).filter(
