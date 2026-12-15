@@ -43,6 +43,25 @@ function renderContent(content: string) {
   );
 }
 
+function ThinkingDetails({ text, streaming }: { text: string; streaming: boolean }) {
+  const [open, setOpen] = useState(streaming);
+
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="mb-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950"
+    >
+      <summary className="cursor-pointer text-zinc-500 dark:text-zinc-400">
+        {streaming ? '思考中…' : '查看思考过程'}（{text.length} 字）
+      </summary>
+      <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap leading-6 text-zinc-500 dark:text-zinc-400">
+        {text}
+      </div>
+    </details>
+  );
+}
+
 export function DiscussionPanel({
   sessionId,
   members,
@@ -199,6 +218,7 @@ export function DiscussionPanel({
               agentName: String(event.agentName ?? ''),
               role: 'agent',
               content: '',
+              reasoning: '',
               mentions: [],
               status: 'streaming',
               createdAt: new Date().toISOString(),
@@ -211,6 +231,18 @@ export function DiscussionPanel({
             setLocalMessages((list) =>
               list.map((item) =>
                 item.id === id ? { ...item, content: item.content + event.text } : item,
+              ),
+            );
+            continue;
+          }
+
+          if (type === 'agent_reasoning' && typeof event.text === 'string') {
+            const id = Number(event.messageId);
+            setLocalMessages((list) =>
+              list.map((item) =>
+                item.id === id
+                  ? { ...item, reasoning: `${item.reasoning ?? ''}${event.text}` }
+                  : item,
               ),
             );
             continue;
@@ -744,6 +776,13 @@ export function DiscussionPanel({
                       )}
                       {message.status === 'streaming' && <span>正在输入…</span>}
                     </div>
+
+                    {message.reasoning ? (
+                      <ThinkingDetails
+                        text={message.reasoning}
+                        streaming={message.status === 'streaming'}
+                      />
+                    ) : null}
 
                     <div
                       className={`rounded-xl rounded-tl-sm border px-3.5 py-2.5 text-sm leading-7 shadow-sm ${

@@ -81,6 +81,7 @@ export interface DiscussionMessage {
   agentName: string | null;
   role: DiscussionRole;
   content: string;
+  reasoning?: string | null;
   mentions: string[];
   status: 'streaming' | 'done' | 'stopped' | 'error';
   createdAt: string;
@@ -208,6 +209,7 @@ export function ensureDiscussionTables(): void {
       agent_id      TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
       role          TEXT NOT NULL CHECK (role IN ('user', 'agent', 'system')),
       content       TEXT NOT NULL DEFAULT '',
+      reasoning     TEXT,
       mentions_json TEXT,
       status        TEXT NOT NULL DEFAULT 'done'
                     CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
@@ -269,6 +271,9 @@ export function ensureDiscussionTables(): void {
   const messageColumns = getDb()
     .prepare('PRAGMA table_info(discussion_messages)')
     .all() as { name: string }[];
+  if (!messageColumns.some((column) => column.name === 'reasoning')) {
+    getDb().exec('ALTER TABLE discussion_messages ADD COLUMN reasoning TEXT');
+  }
   if (!messageColumns.some((column) => column.name === 'status')) {
     getDb().exec(
       `ALTER TABLE discussion_messages
@@ -501,6 +506,10 @@ function toMessage(r: Record<string, unknown>): DiscussionMessage {
     agentName: r.agent_name === null || r.agent_name === undefined ? null : String(r.agent_name),
     role: String(r.role) as DiscussionRole,
     content: String(r.content),
+    reasoning:
+      r.reasoning === null || r.reasoning === undefined
+        ? null
+        : String(r.reasoning),
     mentions,
     status: (String(r.status ?? 'done') as DiscussionMessage['status']),
     createdAt: String(r.created_at),
@@ -993,6 +1002,7 @@ export async function appendMessage(input: {
   agentId: string | null;
   role: DiscussionRole;
   content: string;
+  reasoning?: string | null;
   mentions?: string[];
   status?: DiscussionMessage['status'];
   agentName?: string;
@@ -1002,8 +1012,8 @@ export async function appendMessage(input: {
   const info = getDb()
     .prepare(
       `INSERT INTO discussion_messages
-         (session_id, round_id, agent_id, role, content, mentions_json, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (session_id, round_id, agent_id, role, content, reasoning, mentions_json, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.sessionId,
@@ -1011,6 +1021,7 @@ export async function appendMessage(input: {
       input.agentId,
       input.role,
       input.content,
+      input.reasoning ?? null,
       input.mentions ? JSON.stringify(input.mentions) : null,
       input.status ?? 'done',
       createdAt,
@@ -1050,6 +1061,7 @@ export async function findAgentMessage(
 
 export async function updateMessage(id: number, patch: {
   content?: string;
+  reasoning?: string | null;
   mentions?: string[];
   status?: DiscussionMessage['status'];
 }): Promise<void> {
@@ -1060,6 +1072,10 @@ export async function updateMessage(id: number, patch: {
   if (patch.content !== undefined) {
     fields.push('content = ?');
     values.push(patch.content);
+  }
+  if (patch.reasoning !== undefined) {
+    fields.push('reasoning = ?');
+    values.push(patch.reasoning);
   }
   if (patch.mentions !== undefined) {
     fields.push('mentions_json = ?');

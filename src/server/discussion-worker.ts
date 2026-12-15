@@ -479,6 +479,7 @@ type WorkerOutgoing =
       awaitingTool: boolean;
     }
   | { type: 'leased_delta'; jobId: string; generation: string; text: string }
+  | { type: 'reasoning_delta'; jobId: string; generation: string; text: string }
   | {
       type: 'leased_end';
       jobId: string;
@@ -1655,6 +1656,13 @@ function detectReasoningLoop(tail: string): string | null {
 
 function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
+
+  send({
+    type: 'reasoning_delta',
+    jobId: slot.jobId!,
+    generation: slot.generation,
+    text: piece,
+  });
 
   slot.reasoningTail = (slot.reasoningTail + piece).slice(-6000);
   const reason = detectReasoningLoop(slot.reasoningTail);

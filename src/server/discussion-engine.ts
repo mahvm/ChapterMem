@@ -34,6 +34,7 @@ export type DiscussionEvent =
       agentName: string;
     }
   | { type: 'agent_delta'; messageId: number; text: string }
+  | { type: 'agent_reasoning'; messageId: number; text: string }
   | {
       type: 'agent_done';
       messageId: number;
@@ -362,6 +363,7 @@ async function runDiscussionRoundStreamLocked(
 
   const memberByJob = new Map<string, DiscussionMember>();
   const messageByJob = new Map<string, number>();
+  const reasoningByJob = new Map<string, string>();
   const startingByJob = new Map<string, Promise<number | undefined>>();
 
   async function ensureStarted(jobId: string): Promise<number | undefined> {
@@ -444,7 +446,13 @@ async function runDiscussionRoundStreamLocked(
       (id) => id !== member.agent.id,
     );
 
-    await updateMessage(messageId, { content, mentions, status: 'done' });
+    const reasoning = reasoningByJob.get(jobId) ?? '';
+    await updateMessage(messageId, {
+      content,
+      reasoning,
+      mentions,
+      status: 'done',
+    });
     emit({ type: 'agent_done', messageId, content, mentions });
 
     const mutedMentions: string[] = [];
@@ -485,6 +493,7 @@ async function runDiscussionRoundStreamLocked(
       const content = aborted ? '已停止' : anomaly ? errorText : `调用失败：${errorText}`;
       await updateMessage(messageId, {
         content,
+        reasoning: reasoningByJob.get(jobId) ?? '',
         status: aborted ? 'stopped' : 'error',
       });
       emit({
@@ -514,6 +523,14 @@ async function runDiscussionRoundStreamLocked(
         const messageId = await ensureStarted(jobId);
         if (messageId !== undefined) {
           emit({ type: 'agent_delta', messageId, text });
+        }
+      },
+      onReasoning: async (jobId, text) => {
+        const messageId = await ensureStarted(jobId);
+        if (messageId !== undefined) {
+          const reasoning = `${reasoningByJob.get(jobId) ?? ''}${text}`.slice(0, 50000);
+          reasoningByJob.set(jobId, reasoning);
+          emit({ type: 'agent_reasoning', messageId, text });
         }
       },
       onWarning: async (jobId, warning) => {

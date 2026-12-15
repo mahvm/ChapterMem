@@ -76,6 +76,7 @@ export interface PoolJob {
 export interface PoolHandlers {
   onStart?: (job: PoolJob) => void | Promise<void>;
   onDelta: (jobId: string, text: string) => void | Promise<void>;
+  onReasoning?: (jobId: string, text: string) => void | Promise<void>;
   onWarning?: (jobId: string, warning: string) => void | Promise<void>;
   onToolEvents?: (jobId: string, events: ToolEvent[]) => void | Promise<void>;
   onDone: (jobId: string, text: string) => void | Promise<void>;
@@ -170,7 +171,8 @@ class DiscussionProcessPool {
       const poll = message as
         | PollResult
         | (LeaseEnd & { type: 'leased_end' })
-        | { type: 'leased_delta'; jobId: string; generation: string; text: string };
+        | { type: 'leased_delta'; jobId: string; generation: string; text: string }
+        | { type: 'reasoning_delta'; jobId: string; generation: string; text: string };
       const expectedGeneration = slot.current?.generation;
 
       if (
@@ -187,6 +189,14 @@ class DiscussionProcessPool {
         clearTimeout(waiter.timer);
         slot.waiter = null;
         waiter.resolve(poll);
+        return;
+      }
+
+      if (poll?.type === 'reasoning_delta') {
+        const current = slot.current;
+        if (!current || current.id !== poll.jobId) return;
+        current.lastActivityAt = Date.now();
+        void safeHandler(() => slot.handlers?.onReasoning?.(poll.jobId, poll.text));
         return;
       }
 
