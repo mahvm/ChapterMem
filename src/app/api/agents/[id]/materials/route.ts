@@ -2,9 +2,10 @@ import { getBookMeta } from '@/server/books';
 import { decodeTextFile } from '@/server/chat-files';
 import { buildBookExport, parseChapterSelection } from '@/server/export';
 import {
-  addAgentPinnedMaterial,
+  addAgentPrivateFile,
   deleteAgentPinnedMaterial,
   getAgent,
+  pinAgentFile,
 } from '@/server/discussions';
 
 export async function POST(
@@ -19,6 +20,15 @@ export async function POST(
   try {
     const formData = await request.formData();
     const source = String(formData.get('source') ?? 'upload');
+
+    if (source === 'file') {
+      const fileId = String(formData.get('fileId') ?? '').trim();
+      if (!fileId) return Response.json({ error: '缺少资料编号' }, { status: 400 });
+
+      const saved = await pinAgentFile(id, fileId);
+      if (!saved) return Response.json({ error: '私有资料不存在' }, { status: 404 });
+      return Response.json(saved);
+    }
 
     if (source === 'book') {
       const bookId = String(formData.get('bookId') ?? '').trim();
@@ -48,7 +58,7 @@ export async function POST(
 
       const suffix = edition === 'compressed' ? '浓缩版' : '原文版';
       const chapterSuffix = chapterSelection ? `（${chapterSelection.length}章）` : '';
-      const saved = await addAgentPinnedMaterial({
+      const saved = await addAgentPrivateFile({
         agentId: id,
         name: `${book.name} · ${suffix}${chapterSuffix}`,
         content: exported.text,
@@ -73,7 +83,7 @@ export async function POST(
       return Response.json({ error: '文件内容为空' }, { status: 400 });
     }
 
-    const saved = await addAgentPinnedMaterial({
+    const saved = await addAgentPrivateFile({
       agentId: id,
       name: file.name || '未命名资料.txt',
       content,

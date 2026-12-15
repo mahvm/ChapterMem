@@ -93,6 +93,10 @@ export interface DiscussionAgentFile {
   name: string;
   chars: number;
   size: number;
+  sourceType: 'book' | 'upload';
+  sourceBookId: string | null;
+  edition?: 'original' | 'compressed';
+  chapterSelection?: string | null;
   createdAt: string;
 }
 
@@ -236,6 +240,10 @@ export function ensureDiscussionTables(): void {
       chars      INTEGER NOT NULL DEFAULT 0,
       size       INTEGER NOT NULL DEFAULT 0,
       content    TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'upload',
+      source_book_id TEXT,
+      edition TEXT NOT NULL DEFAULT 'original',
+      chapter_selection TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -267,6 +275,18 @@ export function ensureDiscussionTables(): void {
     CREATE INDEX IF NOT EXISTS idx_discussion_tool_calls_session
       ON discussion_tool_calls (session_id, round_no, id);
   `);
+
+  const fileColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_agent_files)')
+    .all() as { name: string }[];
+  for (const [name, ddl] of [
+    ['source_type', "ALTER TABLE discussion_agent_files ADD COLUMN source_type TEXT NOT NULL DEFAULT 'upload'"],
+    ['source_book_id', 'ALTER TABLE discussion_agent_files ADD COLUMN source_book_id TEXT'],
+    ['edition', "ALTER TABLE discussion_agent_files ADD COLUMN edition TEXT NOT NULL DEFAULT 'original'"],
+    ['chapter_selection', 'ALTER TABLE discussion_agent_files ADD COLUMN chapter_selection TEXT'],
+  ] as const) {
+    if (!fileColumns.some((column) => column.name === name)) getDb().exec(ddl);
+  }
 
   const messageColumns = getDb()
     .prepare('PRAGMA table_info(discussion_messages)')
@@ -1177,6 +1197,30 @@ export async function insertMention(input: {
     );
 }
 
+export async function addAgentPrivateFile(input: {
+  agentId: string;
+  name: string;
+  content: string;
+  sourceType: 'book' | 'upload';
+  sourceBookId?: string | null;
+  edition?: 'original' | 'compressed';
+  chapterSelection?: string | null;
+}): Promise<DiscussionAgentFile> {
+  ensureDiscussionTables();
+  const agent = await getAgent(input.agentId);
+  if (!agent) throw new Error('智能体不存在');
+
+  return saveAgentFile({
+    agentId: input.agentId,
+    name: input.name,
+    bytes: new TextEncoder().encode(input.content),
+    sourceType: input.sourceType,
+    sourceBookId: input.sourceBookId,
+    edition: input.edition,
+    chapterSelection: input.chapterSelection,
+  });
+}
+
 export async function addAgentPinnedMaterial(input: {
   agentId: string;
   name: string;
@@ -1186,16 +1230,10 @@ export async function addAgentPinnedMaterial(input: {
   edition?: 'original' | 'compressed';
   chapterSelection?: string | null;
 }): Promise<DiscussionPinnedMaterial> {
-  ensureDiscussionTables();
   const agent = await getAgent(input.agentId);
   if (!agent) throw new Error('智能体不存在');
 
-  const file = await saveAgentFile({
-    agentId: input.agentId,
-    name: input.name,
-    bytes: new TextEncoder().encode(input.content),
-  });
-
+  const file = await addAgentPrivateFile(input);
   const material: DiscussionPinnedMaterial = {
     id: file.id,
     name: input.name,
@@ -1210,6 +1248,40 @@ export async function addAgentPinnedMaterial(input: {
   };
 
   await updateAgent(input.agentId, {
+    ...agent,
+    pinnedMaterials: [...agent.pinnedMaterials, material],
+  });
+
+  return material;
+}
+
+export async function pinAgentFile(
+  agentId: string,
+  fileId: string,
+): Promise<DiscussionPinnedMaterial | null> {
+  const agent = await getAgent(agentId);
+  if (!agent) return null;
+
+  const existing = agent.pinnedMaterials.find((item) => item.fileId === fileId);
+  if (existing) return existing;
+
+  const file = (await listAgentFiles(agentId)).find((item) => item.id === fileId);
+  if (!file) return null;
+
+  const material: DiscussionPinnedMaterial = {
+    id: file.id,
+    name: file.name,
+    fileId: file.id,
+    sourceType: file.sourceType,
+    sourceBookId: file.sourceBookId,
+    edition: file.edition,
+    chapterSelection: file.chapterSelection,
+    chars: file.chars,
+    size: file.size,
+    createdAt: file.createdAt,
+  };
+
+  await updateAgent(agentId, {
     ...agent,
     pinnedMaterials: [...agent.pinnedMaterials, material],
   });
@@ -1277,7 +1349,8 @@ export async function listAgentFiles(agentId: string): Promise<DiscussionAgentFi
 
   const rows = getDb()
     .prepare(
-      `SELECT id, agent_id, name, chars, size, created_at
+      `SELECT id, agent_id, name, chars, size, source_type, source_book_id,
+              edition, chapter_selection, created_at
          FROM discussion_agent_files
         WHERE agent_id = ?
         ORDER BY created_at DESC`,
@@ -1289,6 +1362,16 @@ export async function listAgentFiles(agentId: string): Promise<DiscussionAgentFi
     name: String(row.name),
     chars: Number(row.chars),
     size: Number(row.size),
+    sourceType: String(row.source_type ?? 'upload') === 'book' ? 'book' : 'upload',
+    sourceBookId:
+      row.source_book_id === null || row.source_book_id === undefined
+        ? null
+        : String(row.source_book_id),
+    edition: String(row.edition ?? 'original') === 'compressed' ? 'compressed' : 'original',
+    chapterSelection:
+      row.chapter_selection === null || row.chapter_selection === undefined
+        ? null
+        : String(row.chapter_selection),
     createdAt: String(row.created_at),
   }));
 }
@@ -1306,6 +1389,10 @@ export async function saveAgentFile(input: {
   agentId: string;
   name: string;
   bytes: Uint8Array;
+  sourceType?: 'book' | 'upload';
+  sourceBookId?: string | null;
+  edition?: 'original' | 'compressed';
+  chapterSelection?: string | null;
 }): Promise<DiscussionAgentFile> {
   ensureDiscussionTables();
   if (input.bytes.byteLength > 30 * 1024 * 1024) {
@@ -1337,10 +1424,24 @@ export async function saveAgentFile(input: {
 
   getDb()
     .prepare(
-      `INSERT INTO discussion_agent_files (id, agent_id, name, chars, size, content, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO discussion_agent_files
+         (id, agent_id, name, chars, size, content, source_type,
+          source_book_id, edition, chapter_selection, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, input.agentId, input.name, content.length, input.bytes.byteLength, '', now);
+    .run(
+      id,
+      input.agentId,
+      input.name,
+      content.length,
+      input.bytes.byteLength,
+      '',
+      input.sourceType ?? 'upload',
+      input.sourceBookId ?? null,
+      input.edition ?? 'original',
+      input.chapterSelection ?? null,
+      now,
+    );
 
   return {
     id,
@@ -1348,6 +1449,10 @@ export async function saveAgentFile(input: {
     name: input.name,
     chars: content.length,
     size: input.bytes.byteLength,
+    sourceType: input.sourceType ?? 'upload',
+    sourceBookId: input.sourceBookId ?? null,
+    edition: input.edition ?? 'original',
+    chapterSelection: input.chapterSelection ?? null,
     createdAt: now,
   };
 }

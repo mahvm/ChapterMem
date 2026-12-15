@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { connection } from 'next/server';
 import { listBooks } from '@/server/books';
-import { listAgents } from '@/server/discussions';
+import { listAgentFiles, listAgents } from '@/server/discussions';
 import { AgentManager } from './AgentManager';
 
 export const instant = false;
@@ -10,6 +10,11 @@ export const metadata = { title: '智能体配置' };
 export default async function AgentsPage() {
   await connection();
   const [agents, books] = await Promise.all([listAgents(), listBooks()]);
+
+  const filesByAgent: Record<string, Awaited<ReturnType<typeof listAgentFiles>>> = {};
+  for (const agent of agents) {
+    filesByAgent[agent.id] = await listAgentFiles(agent.id);
+  }
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6">
@@ -31,7 +36,7 @@ export default async function AgentsPage() {
         </p>
       </header>
 
-      <AgentManager agents={agents} books={books} />
+      <AgentManager agents={agents} books={books} filesByAgent={filesByAgent} />
     </main>
   );
 }

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { removeAgentAction } from '@/server/discussion-actions';
 import type { BookSummary } from '@/server/books';
-import type { DiscussionAgent } from '@/server/discussions';
+import type { DiscussionAgent, DiscussionAgentFile } from '@/server/discussions';
 import { AgentForm } from './AgentForm';
 
 const AVATAR_COLORS = [
@@ -49,9 +49,11 @@ function summary(agent: DiscussionAgent): string {
 export function AgentManager({
   agents,
   books,
+  filesByAgent,
 }: {
   agents: DiscussionAgent[];
   books: BookSummary[];
+  filesByAgent: Record<string, DiscussionAgentFile[]>;
 }) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -86,6 +88,7 @@ export function AgentManager({
             </h3>
             <AgentForm
               books={books}
+              files={[]}
               onCreated={() => {
                 setShowCreate(false);
                 router.refresh();
@@ -178,7 +181,12 @@ export function AgentManager({
             </div>
           </div>
 
-          <AgentForm key={selected.id} agent={selected} books={books} />
+          <AgentForm
+            key={selected.id}
+            agent={selected}
+            books={books}
+            files={filesByAgent[selected.id] ?? []}
+          />
         </section>
       )}
     </div>

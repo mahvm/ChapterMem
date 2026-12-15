@@ -8,7 +8,7 @@ import {
   updateAgentAction,
   type AgentState,
 } from '@/server/discussion-actions';
-import type { DiscussionAgent } from '@/server/discussions';
+import type { DiscussionAgent, DiscussionAgentFile } from '@/server/discussions';
 import type { BookSummary } from '@/server/books';
 import { ModelContextBudget } from '@/components/ModelContextBudget';
 
@@ -31,10 +31,12 @@ function SubmitButton({ label }: { label: string }) {
 export function AgentForm({
   agent,
   books,
+  files = [],
   onCreated,
 }: {
   agent?: DiscussionAgent;
   books: BookSummary[];
+  files?: DiscussionAgentFile[];
   onCreated?: () => void;
 }) {
   const action = agent ? updateAgentAction : createAgentAction;
@@ -47,6 +49,7 @@ export function AgentForm({
   const [pinFile, setPinFile] = useState<File | null>(null);
   const [pinError, setPinError] = useState('');
   const [pinning, startPinning] = useTransition();
+  const [pinningFileId, setPinningFileId] = useState<string | null>(null);
   const onCreatedRef = useRef(onCreated);
 
   useEffect(() => {
@@ -92,9 +95,34 @@ export function AgentForm({
     });
   }
 
+  async function pinExistingFile(fileId: string) {
+    if (!agent) return;
+    setPinError('');
+    setPinningFileId(fileId);
+
+    try {
+      const body = new FormData();
+      body.set('source', 'file');
+      body.set('fileId', fileId);
+
+      const res = await fetch(`/api/agents/${agent.id}/materials`, {
+        method: 'POST',
+        body,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '设为正本失败');
+      router.refresh();
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPinningFileId(null);
+    }
+  }
+
   async function unpinMaterial(materialId: string) {
     if (!agent) return;
     setPinError('');
+    setPinningFileId(materialId);
     try {
       const res = await fetch(
         `/api/agents/${agent.id}/materials?materialId=${encodeURIComponent(materialId)}`,
@@ -105,7 +133,21 @@ export function AgentForm({
       router.refresh();
     } catch (err) {
       setPinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPinningFileId(null);
     }
+  }
+
+  function isPinned(fileId: string): boolean {
+    return agent?.pinnedMaterials.some((item) => item.fileId === fileId) ?? false;
+  }
+
+  function fileMeta(file: DiscussionAgentFile): string {
+    if (file.sourceType === 'book') {
+      const edition = file.edition === 'compressed' ? '浓缩版' : '原文版';
+      return `${edition}${file.chapterSelection ? ` · 章节 ${file.chapterSelection}` : ''}`;
+    }
+    return '上传';
   }
 
   return (
@@ -373,117 +415,163 @@ export function AgentForm({
       </div>
 
       {agent && (
-        <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-          <div className="mb-2 text-sm font-medium text-zinc-800 dark:text-zinc-100">
-            正本资料
+        <div className="flex flex-col gap-3">
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
+                私有资料（{files.length}）
+              </div>
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                正本 {agent.pinnedMaterials.length} 份
+              </span>
+            </div>
+            <p className="mb-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+              正本是私有资料里的特殊位置。设为正本后，该资料会优先进入讨论的 50% 资料区；取消正本不会删除资料。
+            </p>
+
+            {files.length === 0 ? (
+              <p className="rounded-md border border-dashed border-zinc-200 px-3 py-5 text-center text-xs text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+                还没有私有资料。可以从下方书库导入或上传。
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {files.map((file) => {
+                  const pinned = isPinned(file.id);
+                  const mat = agent.pinnedMaterials.find((item) => item.fileId === file.id);
+                  const busy = pinningFileId === file.id;
+
+                  return (
+                    <div
+                      key={file.id}
+                      className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs ${
+                        pinned
+                          ? 'bg-sky-50 dark:bg-sky-950/30'
+                          : 'bg-zinc-50 dark:bg-zinc-950'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-zinc-800 dark:text-zinc-100" title={file.name}>
+                            {file.name}
+                          </span>
+                          {pinned && (
+                            <span className="shrink-0 rounded bg-sky-600 px-1 py-0.5 text-[10px] text-white">
+                              正本
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-400 dark:text-zinc-500">
+                          {mat ? fileMeta({ ...file, ...mat }) : fileMeta(file)} · {file.chars}字
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          pinned
+                            ? void unpinMaterial(mat!.id)
+                            : void pinExistingFile(file.id)
+                        }
+                        className={`shrink-0 rounded border px-2 py-1 text-[11px] disabled:opacity-50 ${
+                          pinned
+                            ? 'border-sky-200 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950'
+                            : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900'
+                        }`}
+                      >
+                        {busy ? '处理中…' : pinned ? '取消正本' : '成为正本'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-          <p className="mb-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
-            这里指定的书籍或文件会作为该智能体的私有资料，并在讨论中优先进入 50% 资料区。
-            取消正本只取消这个特殊位置，不会删除资料本身。
-          </p>
 
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <button
-              type="button"
-              onClick={() => setPinSource('book')}
-              className={`rounded border px-2 py-1 text-xs ${
-                pinSource === 'book'
-                  ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
-                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
-              }`}
-            >
-              书库
-            </button>
-            <button
-              type="button"
-              onClick={() => setPinSource('upload')}
-              className={`rounded border px-2 py-1 text-xs ${
-                pinSource === 'upload'
-                  ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
-                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
-              }`}
-            >
-              上传
-            </button>
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <div className="mb-2 text-sm font-medium text-zinc-800 dark:text-zinc-100">
+              导入新资料
+            </div>
+            <p className="mb-3 text-xs leading-6 text-zinc-400 dark:text-zinc-500">
+              从书库按版本和章节导入，或上传文本文件。导入后会成为该智能体的私有资料。
+            </p>
 
-            {pinSource === 'book' ? (
-              <>
-                <select
-                  value={pinBookId}
-                  onChange={(event) => setPinBookId(event.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">选择书籍…</option>
-                  {books.map((book) => (
-                    <option key={book.id} value={book.id}>
-                      {book.name}（{book.totalChapters}章 / {book.totalChars}字）
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={pinEdition}
-                  onChange={(event) =>
-                    setPinEdition(event.target.value === 'compressed' ? 'compressed' : 'original')
-                  }
-                  className={inputClass}
-                >
-                  <option value="original">原文版</option>
-                  <option value="compressed">浓缩版</option>
-                </select>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => setPinSource('book')}
+                className={`rounded border px-2 py-1 text-xs ${
+                  pinSource === 'book'
+                    ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
+                    : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                书库
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinSource('upload')}
+                className={`rounded border px-2 py-1 text-xs ${
+                  pinSource === 'upload'
+                    ? 'border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300'
+                    : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                上传
+              </button>
+
+              {pinSource === 'book' ? (
+                <>
+                  <select
+                    value={pinBookId}
+                    onChange={(event) => setPinBookId(event.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">选择书籍…</option>
+                    {books.map((book) => (
+                      <option key={book.id} value={book.id}>
+                        {book.name}（{book.totalChapters}章 / {book.totalChars}字）
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={pinEdition}
+                    onChange={(event) =>
+                      setPinEdition(event.target.value === 'compressed' ? 'compressed' : 'original')
+                    }
+                    className={inputClass}
+                  >
+                    <option value="original">原文版</option>
+                    <option value="compressed">浓缩版</option>
+                  </select>
+                  <input
+                    value={pinChapters}
+                    onChange={(event) => setPinChapters(event.target.value)}
+                    placeholder="章节如 1,3,5-8；留空全部"
+                    className={inputClass}
+                  />
+                </>
+              ) : (
                 <input
-                  value={pinChapters}
-                  onChange={(event) => setPinChapters(event.target.value)}
-                  placeholder="章节如 1,3,5-8；留空全部"
+                  type="file"
+                  accept=".txt,.md,.markdown,text/plain"
+                  onChange={(event) => setPinFile(event.target.files?.[0] ?? null)}
                   className={inputClass}
                 />
-              </>
-            ) : (
-              <input
-                type="file"
-                accept=".txt,.md,.markdown,text/plain"
-                onChange={(event) => setPinFile(event.target.files?.[0] ?? null)}
-                className={inputClass}
-              />
-            )}
+              )}
 
-            <button
-              type="button"
-              onClick={() => void addPinned()}
-              disabled={pinning || (pinSource === 'book' ? !pinBookId : !pinFile)}
-              className="shrink-0 rounded bg-zinc-900 px-3 py-1 text-xs text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
-            >
-              {pinning ? '处理中…' : '指定正本'}
-            </button>
-          </div>
-
-          {agent.pinnedMaterials.length > 0 && (
-            <div className="mt-3 flex flex-col gap-1">
-              {agent.pinnedMaterials.map((material) => (
-                <div
-                  key={material.id}
-                  className="flex items-center justify-between gap-2 rounded bg-zinc-50 px-2 py-1 text-xs dark:bg-zinc-950"
-                >
-                  <span className="min-w-0 truncate" title={material.name}>
-                    {material.name}
-                    <span className="ml-2 text-zinc-400">
-                      {material.sourceType}
-                      {material.edition ? ` · ${material.edition === 'compressed' ? '浓缩版' : '原文版'}` : ''}
-                      {material.chapterSelection ? ` · 章节 ${material.chapterSelection}` : ''} · {material.chars}字
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void unpinMaterial(material.id)}
-                    className="shrink-0 text-zinc-400 hover:text-red-600"
-                  >
-                    取消正本
-                  </button>
-                </div>
-              ))}
+              <button
+                type="button"
+                onClick={() => void addPinned()}
+                disabled={pinning || (pinSource === 'book' ? !pinBookId : !pinFile)}
+                className="shrink-0 rounded bg-zinc-900 px-3 py-1 text-xs text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                {pinning ? '处理中…' : '导入资料'}
+              </button>
             </div>
-          )}
 
-          {pinError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{pinError}</p>}
+            {pinError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{pinError}</p>}
+          </div>
         </div>
       )}
 
