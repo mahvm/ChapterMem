@@ -12,7 +12,11 @@ import {
 export async function startBookCompression(formData: FormData): Promise<void> {
   const bookId = String(formData.get('bookId') ?? '').trim();
   const recompress = formData.get('recompress') === 'on';
-  if (!bookId) return;
+  const agentIds = formData
+    .getAll('agentIds')
+    .map((value) => String(value).trim())
+    .filter(Boolean);
+  if (!bookId || agentIds.length === 0) return;
 
   const active = await getActiveJob(bookId);
   if (active) {
@@ -23,7 +27,7 @@ export async function startBookCompression(formData: FormData): Promise<void> {
 
   const concurrency = Number(formData.get('concurrency') ?? 3);
 
-  const job = await createJob(bookId, { recompress, concurrency });
+  const job = await createJob(bookId, { recompress, concurrency, agentIds });
   runJob(job.id, recompress);
 
   revalidatePath(`/books/${bookId}`);

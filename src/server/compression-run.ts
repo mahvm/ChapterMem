@@ -3,7 +3,8 @@ import { resolveChapterCompressErrors } from './job-errors.ts';
 import { saveCompression } from './compression.ts';
 import { completeChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
-import { getAiSettings } from './ai/settings.ts';
+import { agentSettings, getAgent } from './discussions.ts';
+import type { AiSettings } from './ai/settings.ts';
 
 export type CompressionState = {
   error?: string;
@@ -17,6 +18,8 @@ export type CompressionState = {
   /** 本次使用的模型与思考设置 */
   model?: string;
   thinking?: boolean;
+  agentId?: string;
+  agentName?: string;
 } | null;
 
 export const RATIO_MAX = 0.4;
@@ -31,13 +34,16 @@ const countChars = (text: string) => text.replace(/\s/g, '').length;
 export async function runCompression(
   bookId: string,
   idx: number,
-  options: { maxCorrections?: number } = {},
+  options: { agentId: string; maxCorrections?: number },
 ): Promise<CompressionState> {
   const chapter = await getChapter(bookId, idx);
   if (!chapter) return { error: '章节不存在' };
   if (!chapter.body.trim()) return { error: '本章没有正文，无法压缩' };
 
-  const settings = await getAiSettings();
+  const agent = await getAgent(options.agentId);
+  if (!agent) return { error: '压缩智能体不存在' };
+
+  const settings: AiSettings = agentSettings(agent);
 
   // 每章的上限在解析时已按对话占比算好（对话多则上限更高），直接用它
   const ratioMax = chapter.ratioMax ?? RATIO_MAX;
@@ -133,6 +139,8 @@ export async function runCompression(
       ratioMin,
       model: settings.model,
       thinking: settings.taskThinking,
+      agentId: agent.id,
+      agentName: agent.name,
     });
 
     resolveChapterCompressErrors(bookId, idx);
@@ -150,6 +158,8 @@ export async function runCompression(
       overLimit: chars > maxChars,
       model: settings.model,
       thinking: settings.taskThinking,
+      agentId: agent.id,
+      agentName: agent.name,
     };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
+import { listAgents } from '@/server/discussions';
 
 import { chapterLabel } from '@/server/parse/novel';
 import { countPending, getActiveJob, getLatestJob, listErrors } from '@/server/compression-jobs';
@@ -24,11 +25,12 @@ export default async function BookPage({ params }: Props) {
   const book = await getBookMeta(id);
   if (!book) notFound();
 
-  const [chapters, activeJob, latestJob, pendingCount] = await Promise.all([
+  const [chapters, activeJob, latestJob, pendingCount, agents] = await Promise.all([
     listChapters(id),
     getActiveJob(id),
     getLatestJob(id),
     countPending(id),
+    listAgents(),
   ]);
 
   const job = activeJob ?? latestJob;
@@ -43,6 +45,7 @@ export default async function BookPage({ params }: Props) {
         failed: job.failed,
         currentIdx: job.currentIdx,
         concurrency: job.concurrency,
+        agentIds: job.agentIds,
         activeIdxs: job.activeIdxs,
       }
     : null;
@@ -107,7 +110,12 @@ export default async function BookPage({ params }: Props) {
           initialJob={jobView}
           pendingCount={pendingCount}
           errors={jobErrors}
-        />
+          agents={agents.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            model: agent.model,
+          }))}
+          />
       </section>
 
       <ol className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">

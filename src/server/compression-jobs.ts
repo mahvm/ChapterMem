@@ -16,6 +16,7 @@ export interface CompressionJob {
   failed: number;
   currentIdx: number | null;
   concurrency: number;
+  agentIds: string[];
   /** 正在处理的章节序号 */
   activeIdxs: number[];
   createdAt: string;
@@ -36,6 +37,7 @@ function ensureTable(): void {
       failed      INTEGER NOT NULL DEFAULT 0,
       current_idx INTEGER,
       concurrency INTEGER NOT NULL DEFAULT 3,
+      agent_ids_json TEXT NOT NULL DEFAULT '[]',
       active_idxs TEXT,
       created_at  TEXT NOT NULL,
       updated_at  TEXT NOT NULL
@@ -55,6 +57,11 @@ function ensureTable(): void {
   }
   if (!columns.some((column) => column.name === 'active_idxs')) {
     getDb().exec('ALTER TABLE compression_jobs ADD COLUMN active_idxs TEXT');
+  }
+  if (!columns.some((column) => column.name === 'agent_ids_json')) {
+    getDb().exec(
+      "ALTER TABLE compression_jobs ADD COLUMN agent_ids_json TEXT NOT NULL DEFAULT '[]'",
+    );
   }
 
   ensured = true;
@@ -122,6 +129,16 @@ function parseActiveIdxs(raw: unknown): number[] {
   }
 }
 
+function parseAgentIds(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 function toJob(r: Record<string, unknown>): CompressionJob {
   return {
     id: String(r.id),
@@ -132,6 +149,7 @@ function toJob(r: Record<string, unknown>): CompressionJob {
     failed: Number(r.failed),
     currentIdx: r.current_idx === null ? null : Number(r.current_idx),
     concurrency: Math.max(1, Number(r.concurrency ?? 3)),
+    agentIds: parseAgentIds(r.agent_ids_json),
     activeIdxs: parseActiveIdxs(r.active_idxs),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
@@ -230,7 +248,7 @@ export async function countPending(bookId: string): Promise<number> {
 /** 创建任务：只处理有正文、且（默认）尚未压缩的章节 */
 export async function createJob(
   bookId: string,
-  options: { recompress?: boolean; concurrency?: number } = {},
+  options: { recompress?: boolean; concurrency?: number; agentIds?: string[] } = {},
 ): Promise<CompressionJob> {
   ensureTable();
   const db = getDb();
@@ -252,10 +270,18 @@ export async function createJob(
   withTransaction(db, () => {
     db.prepare(
       `INSERT INTO compression_jobs
-         (id, book_id, status, total, done, failed, current_idx,
-          concurrency, active_idxs, created_at, updated_at)
-       VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, '[]', ?, ?)`,
-    ).run(id, bookId, Number(total), concurrency, now, now);
+        (id, book_id, status, total, done, failed, current_idx,
+         concurrency, agent_ids_json, active_idxs, created_at, updated_at)
+      VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, ?, '[]', ?, ?)`,
+      ).run(
+      id,
+      bookId,
+      Number(total),
+      concurrency,
+      JSON.stringify(options.agentIds ?? []),
+      now,
+      now,
+      );
   });
 
   return (await getJob(id))!;
@@ -310,30 +336,40 @@ export function runJob(jobId: string, recompress: boolean): void {
       if (!job || job.status !== 'running') return;
 
       const idxs = listChapterIdxs(job.bookId, recompress);
-      const tasks = idxs.map((idx) => ({ id: String(idx), context: idx }));
+      const agentIds = job.agentIds.length > 0 ? job.agentIds : [];
+      if (agentIds.length === 0) throw new Error('任务未指定压缩智能体');
 
-      await runWorkerPool<number, void>({
+      const tasks = idxs.map((idx, order) => ({
+        id: String(idx),
+        context: { idx, agentId: agentIds[order % agentIds.length] },
+      }));
+
+      type CompressionTask = { idx: number; agentId: string };
+
+      await runWorkerPool<CompressionTask, void>({
         tasks,
         concurrency: job.concurrency,
         shouldStop: () => stopRequests.has(jobId),
 
         run: async (task) => {
-          const result = await runCompression(job.bookId, task.context);
+          const result = await runCompression(job.bookId, task.context.idx, {
+            agentId: task.context.agentId,
+          });
           if (!result?.ok) {
             throw new Error(result?.error ?? '未知错误');
           }
         },
 
         onTaskStart: (task) => {
-          active.add(task.context);
+          active.add(task.context.idx);
           updateJob(jobId, {
             activeIdxs: [...active].sort((a, b) => a - b),
-            currentIdx: task.context,
+            currentIdx: task.context.idx,
           });
         },
 
         onTaskSuccess: (task) => {
-          active.delete(task.context);
+          active.delete(task.context.idx);
           done += 1;
           updateJob(jobId, {
             done,
@@ -343,10 +379,10 @@ export function runJob(jobId: string, recompress: boolean): void {
         },
 
         onTaskError: (task, error) => {
-          active.delete(task.context);
+          active.delete(task.context.idx);
           failed += 1;
           const message = error instanceof Error ? error.message : String(error);
-          recordError(job.bookId, jobId, task.context, message);
+          recordError(job.bookId, jobId, task.context.idx, message);
           updateJob(jobId, {
             done,
             failed,

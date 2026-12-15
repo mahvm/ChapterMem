@@ -18,6 +18,7 @@ export type JobView = {
   failed: number;
   currentIdx: number | null;
   concurrency: number;
+  agentIds: string[];
   activeIdxs: number[];
 } | null;
 
@@ -26,10 +27,12 @@ export function BatchCompress({
   initialJob,
   pendingCount,
   errors,
+  agents,
 }: {
   bookId: string;
   initialJob: JobView;
   pendingCount: number;
+  agents: { id: string; name: string; model: string }[];
   errors: {
     id: number;
     idx: number;
@@ -41,6 +44,9 @@ export function BatchCompress({
   }[];
 }) {
   const [job, setJob] = useState<JobView>(initialJob);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>(
+    agents[0] ? [agents[0].id] : [],
+  );
   const router = useRouter();
 
   const active = job?.status === 'running' || job?.status === 'stopping';
@@ -115,9 +121,46 @@ export function BatchCompress({
       <div className="flex flex-wrap items-center gap-3">
         <form action={startBookCompression} className="flex flex-wrap items-center gap-3">
           <input type="hidden" name="bookId" value={bookId} />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">执行智能体</span>
+            {agents.length === 0 && (
+              <span className="text-xs text-red-600 dark:text-red-400">请先配置智能体</span>
+            )}
+            {agents.map((agent) => {
+              const checked = selectedAgentIds.includes(agent.id);
+              return (
+                <label
+                  key={agent.id}
+                  className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs ${
+                    checked
+                      ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                      : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    name="agentIds"
+                    value={agent.id}
+                    checked={checked}
+                    onChange={() =>
+                      setSelectedAgentIds((list) =>
+                        list.includes(agent.id)
+                          ? list.filter((id) => id !== agent.id)
+                          : [...list, agent.id],
+                      )
+                    }
+                    className="size-3"
+                  />
+                  {agent.name}
+                  <span className="text-[10px] opacity-70">{agent.model}</span>
+                </label>
+              );
+            })}
+          </div>
           <button
             type="submit"
-            className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+            disabled={selectedAgentIds.length === 0}
+            className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
           >
             并发压缩整本
           </button>
@@ -144,6 +187,15 @@ export function BatchCompress({
           </label>
         </form>
       </div>
+
+      {job && job.agentIds.length > 0 && (
+        <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
+          本次压缩智能体：
+          {job.agentIds
+            .map((id) => agents.find((agent) => agent.id === id)?.name ?? id)
+            .join('、')}
+        </p>
+      )}
 
       <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
         待压缩 {pendingCount} 章，多个 worker 同时领取章节，可随时停止。

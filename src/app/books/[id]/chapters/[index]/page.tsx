@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/books';
 import { getCompression } from '@/server/compression';
-import { getAiSettings } from '@/server/ai/settings';
+import { listAgents } from '@/server/discussions';
 import { CompressPanel } from './CompressPanel';
 import { chapterLabel } from '@/server/parse/novel';
 import { ChapterTocScroller } from './ChapterTocScroller';
@@ -27,12 +27,12 @@ export default async function ChapterPage({ params }: Props) {
   const current = Number(index);
   if (!Number.isInteger(current) || current < 1) notFound();
 
-  const [book, chapters, chapter, compression, aiSettings] = await Promise.all([
+  const [book, chapters, chapter, compression, agents] = await Promise.all([
     getBookMeta(id),
     listChapters(id),
     getChapter(id, current),
     getCompression(id, current),
-    getAiSettings(),
+    listAgents(),
   ]);
   if (!book || !chapter) notFound();
 
@@ -145,7 +145,12 @@ export default async function ChapterPage({ params }: Props) {
           ratioMax={compression?.ratioMax ?? chapter.ratioMax}
           ratioMin={compression?.ratioMin ?? chapter.ratioMin}
           originalChars={chapter.chars}
-          model={aiSettings.model}
+          agents={agents.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            model: agent.model,
+          }))}
+          initialAgentId={compression?.agentId ?? null}
         />
 
         <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">

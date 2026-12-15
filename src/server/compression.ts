@@ -15,6 +15,8 @@ export interface ChapterCompression {
   model: string | null;
   /** 生成时是否开启了思考模式 */
   thinking: boolean;
+  agentId: string | null;
+  agentName: string | null;
 }
 
 /** 读取某章的浓缩正文（存在 chapters.body_compressed） */
@@ -26,7 +28,8 @@ export async function getCompression(
     .prepare(
       `SELECT idx, body_compressed, compression_ratio,
               compression_ratio_max, compression_ratio_min,
-              compression_model, compression_thinking
+              compression_model, compression_thinking,
+              compression_agent_id, compression_agent_name
          FROM chapters
         WHERE book_id = ? AND idx = ? AND body_compressed IS NOT NULL`,
     )
@@ -44,6 +47,14 @@ export async function getCompression(
     ratioMin: Number(row.compression_ratio_min ?? 0.1),
     model: row.compression_model === null ? null : String(row.compression_model),
     thinking: Number(row.compression_thinking ?? 0) === 1,
+    agentId:
+      row.compression_agent_id === null || row.compression_agent_id === undefined
+        ? null
+        : String(row.compression_agent_id),
+    agentName:
+      row.compression_agent_name === null || row.compression_agent_name === undefined
+        ? null
+        : String(row.compression_agent_name),
   };
 }
 
@@ -69,6 +80,8 @@ export async function saveCompression(input: {
   ratioMin?: number;
   model?: string | null;
   thinking?: boolean;
+  agentId?: string | null;
+  agentName?: string | null;
 }): Promise<number> {
   const compressedChars = input.content.replace(/\s/g, '').length;
   const ratio =
@@ -84,7 +97,9 @@ export async function saveCompression(input: {
               compression_ratio_max = ?,
               compression_ratio_min = ?,
               compression_model = ?,
-              compression_thinking = ?
+              compression_thinking = ?,
+              compression_agent_id = ?,
+              compression_agent_name = ?
         WHERE book_id = ? AND idx = ?`,
     )
     .run(
@@ -94,6 +109,8 @@ export async function saveCompression(input: {
       input.ratioMin ?? 0.1,
       input.model ?? null,
       input.thinking ? 1 : 0,
+      input.agentId ?? null,
+      input.agentName ?? null,
       input.bookId,
       input.idx,
     );

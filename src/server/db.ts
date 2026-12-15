@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS chapters (
   compression_ratio_min REAL NOT NULL DEFAULT 0.1,
   compression_model     TEXT,
   compression_thinking  INTEGER NOT NULL DEFAULT 0,
+  compression_agent_id   TEXT,
+  compression_agent_name TEXT,
   chars             INTEGER NOT NULL DEFAULT 0,
   gap_expected      INTEGER,
   UNIQUE (book_id, idx),
@@ -132,6 +134,8 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, 'chapters', 'compression_ratio_min', 'REAL NOT NULL DEFAULT 0.1');
   ensureColumn(db, 'chapters', 'compression_model', 'TEXT');
   ensureColumn(db, 'chapters', 'compression_thinking', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'chapters', 'compression_agent_id', 'TEXT');
+  ensureColumn(db, 'chapters', 'compression_agent_name', 'TEXT');
 
   db.exec(INDEXES);
 

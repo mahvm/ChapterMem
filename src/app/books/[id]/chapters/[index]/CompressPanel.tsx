@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useState } from 'react';
+import { useActionState, useEffect, useMemo, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import {
   compressChapter,
@@ -10,12 +10,12 @@ import {
   type ManualCompressionState,
 } from '@/server/compression-actions';
 
-function RunButton({ hasContent }: { hasContent: boolean }) {
+function RunButton({ hasContent, disabled }: { hasContent: boolean; disabled?: boolean }) {
   const { pending } = useFormStatus();
   return (
     <button
       type="submit"
-      disabled={pending}
+      disabled={pending || disabled}
       className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
     >
       {pending ? '浓缩中…' : hasContent ? '重新压缩' : 'AI 浓缩本章'}
@@ -83,7 +83,8 @@ export function CompressPanel({
   ratioMax,
   ratioMin,
   originalChars,
-  model,
+  agents,
+  initialAgentId,
 }: {
   bookId: string;
   idx: number;
@@ -95,7 +96,8 @@ export function CompressPanel({
   ratioMax: number;
   ratioMin: number;
   originalChars: number;
-  model: string;
+  agents: { id: string; name: string; model: string }[];
+  initialAgentId: string | null;
 }) {
   const [state, action] = useActionState<CompressionState, FormData>(compressChapter, null);
   const [manualState, manualAction] = useActionState<ManualCompressionState, FormData>(
@@ -105,6 +107,16 @@ export function CompressPanel({
   const [open, setOpen] = useState(true);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(initialContent ?? '');
+  const [compressAgentId, setCompressAgentId] = useState(
+    initialAgentId && agents.some((agent) => agent.id === initialAgentId)
+      ? initialAgentId
+      : agents[0]?.id ?? '',
+  );
+
+  const chosenAgent = useMemo(
+    () => agents.find((agent) => agent.id === compressAgentId) ?? null,
+    [agents, compressAgentId],
+  );
 
   useEffect(() => {
     if (manualState?.ok) setEditing(false);
@@ -137,7 +149,7 @@ export function CompressPanel({
   const shownModel = manualState?.ok
     ? '手工填写'
     : state?.ok
-      ? (state.model ?? model)
+      ? (state.agentName ? `${state.agentName} · ${state.model ?? ''}` : (state.model ?? '未记录'))
       : (initialModel ?? '未记录');
   const shownThinking = manualState?.ok ? false : state?.ok ? (state.thinking ?? false) : initialThinking;
 
@@ -146,10 +158,23 @@ export function CompressPanel({
       <div className="mb-6 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
         {!editing ? (
           <div className="flex flex-wrap items-center gap-3">
-            <form action={action}>
+            <form action={action} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="bookId" value={bookId} />
               <input type="hidden" name="idx" value={idx} />
-              <RunButton hasContent={false} />
+              <select
+                name="agentId"
+                value={compressAgentId}
+                onChange={(event) => setCompressAgentId(event.target.value)}
+                className="rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
+              >
+                {agents.length === 0 && <option value="">未配置智能体</option>}
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name} · {agent.model}
+                  </option>
+                ))}
+              </select>
+              <RunButton hasContent={false} disabled={!compressAgentId} />
             </form>
             <button
               type="button"
@@ -162,7 +187,9 @@ export function CompressPanel({
               手工填写
             </button>
             <span className="text-xs text-zinc-400 dark:text-zinc-500">
-              用 {model} 压成原文 {Math.round(ratioMax * 100)}% 以内的「缩微版」
+              {chosenAgent
+                ? `用 ${chosenAgent.name}（${chosenAgent.model}）压成原文 ${Math.round(ratioMax * 100)}% 以内的「缩微版」`
+                : `请先配置一个智能体，再压缩成原文 ${Math.round(ratioMax * 100)}% 以内的「缩微版」`}
             </span>
           </div>
         ) : (
@@ -224,10 +251,23 @@ export function CompressPanel({
           >
             编辑
           </button>
-          <form action={action}>
+          <form action={action} className="flex items-center gap-2">
             <input type="hidden" name="bookId" value={bookId} />
             <input type="hidden" name="idx" value={idx} />
-            <RunButton hasContent />
+            <select
+              name="agentId"
+              value={compressAgentId}
+              onChange={(event) => setCompressAgentId(event.target.value)}
+              className="rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
+            >
+              {agents.length === 0 && <option value="">未配置智能体</option>}
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name} · {agent.model}
+                </option>
+              ))}
+            </select>
+            <RunButton hasContent disabled={!compressAgentId} />
           </form>
           <form action={removeCompression}>
             <input type="hidden" name="bookId" value={bookId} />
