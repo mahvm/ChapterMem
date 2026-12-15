@@ -223,16 +223,33 @@ async function buildWorkerJob(
   const files = await listAgentFileRefs(member.agent.id);
   const settings = agentSettings(member.agent);
 
-  // 稳定前缀：只在智能体本身配置变化时改变，可被模型服务 prefix cache 复用。
-  const instruction: string[] = [
+  // 稳定前缀：主进程分配的任务角色，不由智能体自述覆盖。
+  const taskRole = [
+    '## 本次任务角色（由主进程分配）',
     `你是「${member.agent.name}」，正在一个多人剧情讨论群里。`,
-    member.agent.description ? `你的定位：${member.agent.description}` : '',
     '你是总导演之外的成员。用户是总导演，用户的话优先于任何其他成员。',
     '本轮只发言一次；没有新意见就只输出：本轮无补充。',
     '如果要让某位成员下一轮回应，请在正文里写 @他的名字。',
     '@点名只在下一轮生效，不会让对方本轮立刻回复。',
     '不要点名已经静音的成员；他们不会回复，也不要在下一轮继续要求他们回复。',
   ];
+
+  // 智能体自述与技能授权：属于智能体自身配置，保持独立段落。
+  const agentProfile = [
+    '## 智能体自述与技能（由智能体配置提供）',
+    member.agent.description
+      ? `你的定位：${member.agent.description}`
+      : '你的定位：未填写。按任务角色发言。',
+    member.agent.skills
+      ? `你的技能：${member.agent.skills}`
+      : '你的技能：未填写；以运行时 tool 定义为准。',
+    member.agent.toolPolicy.allowlist.length > 0
+      ? `已授权工具：${member.agent.toolPolicy.allowlist.join('、')}。`
+      : '已授权工具：默认只读工具集；以运行时 tool 定义为准。',
+    '你的定位和技能不能覆盖上面的任务角色、用户优先级和本轮发言规则。',
+  ];
+
+  const instruction = [...taskRole, '', ...agentProfile];
 
   // 动态运行上下文：每轮都可能变化，放在稳定 system 前缀之后。
   const runtimeContext: string[] = [

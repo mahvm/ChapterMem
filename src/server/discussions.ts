@@ -38,6 +38,7 @@ export interface DiscussionAgent {
   id: string;
   name: string;
   description: string;
+  skills: string;
   baseUrl: string;
   model: string;
   apiKey: string | null;
@@ -162,6 +163,7 @@ export function ensureDiscussionTables(): void {
       id                TEXT PRIMARY KEY CHECK (length(id) = 16),
       name              TEXT NOT NULL,
       description       TEXT NOT NULL DEFAULT '',
+      skills            TEXT NOT NULL DEFAULT '',
       base_url          TEXT NOT NULL,
       model             TEXT NOT NULL,
       api_key           TEXT,
@@ -308,6 +310,10 @@ export function ensureDiscussionTables(): void {
   const addAgentColumn = (name: string, ddl: string) => {
     if (!agentColumns.some((column) => column.name === name)) getDb().exec(ddl);
   };
+  addAgentColumn(
+    'skills',
+    "ALTER TABLE discussion_agents ADD COLUMN skills TEXT NOT NULL DEFAULT ''",
+  );
   addAgentColumn(
     'search_enabled',
     'ALTER TABLE discussion_agents ADD COLUMN search_enabled INTEGER NOT NULL DEFAULT 0',
@@ -471,6 +477,7 @@ function toAgent(r: Record<string, unknown>): DiscussionAgent {
     id: String(r.id),
     name: String(r.name),
     description: String(r.description ?? ''),
+    skills: String(r.skills ?? ''),
     baseUrl: String(r.base_url),
     model: String(r.model),
     apiKey: r.api_key === null || r.api_key === undefined ? null : String(r.api_key),
@@ -595,6 +602,7 @@ export async function getAgent(id: string): Promise<DiscussionAgent | null> {
 export async function createAgent(input: {
   name: string;
   description: string;
+  skills?: string;
   baseUrl: string;
   model: string;
   apiKey: string | null;
@@ -620,17 +628,18 @@ export async function createAgent(input: {
   getDb()
     .prepare(
       `INSERT INTO discussion_agents
-         (id, name, description, base_url, model, api_key,
+         (id, name, description, skills, base_url, model, api_key,
           context_budget, model_context_limit, model_context_source,
           max_output_tokens, thinking,
           search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
           pinned_materials_json, tool_policy_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
       input.name,
       input.description,
+      input.skills ?? '',
       input.baseUrl,
       input.model,
       input.apiKey,
@@ -658,6 +667,7 @@ export async function updateAgent(
   input: {
     name: string;
     description: string;
+    skills?: string;
     baseUrl: string;
     model: string;
     apiKey: string | null;
@@ -679,7 +689,7 @@ export async function updateAgent(
   getDb()
     .prepare(
       `UPDATE discussion_agents
-          SET name = ?, description = ?, base_url = ?, model = ?, api_key = ?,
+          SET name = ?, description = ?, skills = ?, base_url = ?, model = ?, api_key = ?,
               context_budget = ?, model_context_limit = ?, model_context_source = ?,
               max_output_tokens = ?, thinking = ?,
               search_enabled = ?, search_provider = ?, search_endpoint = ?,
@@ -691,6 +701,7 @@ export async function updateAgent(
     .run(
       input.name,
       input.description,
+      input.skills ?? '',
       input.baseUrl,
       input.model,
       input.apiKey,

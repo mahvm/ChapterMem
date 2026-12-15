@@ -21,6 +21,7 @@ export type AgentState = { error?: string; ok?: boolean } | null;
 function parseAgentForm(formData: FormData) {
   const name = String(formData.get('name') ?? '').trim();
   const description = String(formData.get('description') ?? '').trim();
+  const skills = String(formData.get('skills') ?? '').trim();
   const baseUrl = String(formData.get('baseUrl') ?? '').trim();
   const model = String(formData.get('model') ?? '').trim();
   const apiKey = String(formData.get('apiKey') ?? '').trim();
@@ -62,6 +63,7 @@ function parseAgentForm(formData: FormData) {
   return {
     name,
     description,
+    skills,
     baseUrl,
     model,
     apiKey,
@@ -188,6 +190,7 @@ export async function createAgentAction(
   const agent = await createAgent({
     name: parsed.name,
     description: parsed.description,
+    skills: parsed.skills,
     baseUrl: parsed.baseUrl,
     model: parsed.model,
     apiKey: parsed.apiKey || null,
@@ -233,6 +236,7 @@ export async function updateAgentAction(
   await updateAgent(id, {
     name: parsed.name,
     description: parsed.description,
+    skills: parsed.skills,
     baseUrl: parsed.baseUrl,
     model: parsed.model,
     apiKey: finalKey,

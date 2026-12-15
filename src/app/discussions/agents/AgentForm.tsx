@@ -208,6 +208,20 @@ export function AgentForm({
       </label>
 
       <label className="flex flex-col gap-1.5">
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">技能 / Skill</span>
+        <textarea
+          name="skills"
+          defaultValue={agent?.skills}
+          rows={3}
+          placeholder="擅长人物动机分析、叙事结构诊断；不替用户做最终决定。"
+          className={`${inputClass} resize-y leading-6`}
+        />
+        <span className="text-[11px] leading-5 text-zinc-400 dark:text-zinc-500">
+          这是智能体自己的能力和工作习惯。主进程分配的讨论角色、本轮任务和输出规则不写在这里。
+        </span>
+      </label>
+
+      <label className="flex flex-col gap-1.5">
         <span className="text-xs text-zinc-500 dark:text-zinc-400">接口地址</span>
         <input
           name="baseUrl"
