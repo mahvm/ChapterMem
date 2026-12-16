@@ -57,9 +57,6 @@ export function WorkspaceShell({
           <Link href="/discussions/agents" className="home-nav">
             智能体管理
           </Link>
-          <Link href="/books/new" className="home-nav">
-            新建作品
-          </Link>
         </nav>
 
         <div className="mt-auto px-2 text-[11px] leading-5 text-zinc-400 dark:text-zinc-600">
