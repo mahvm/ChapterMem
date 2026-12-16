@@ -18,18 +18,18 @@ function percent(part: number, total: number): number {
   return Math.round((part / total) * 100);
 }
 
-function FeatherIcon() {
+function FeatherIcon({ className = 'size-8' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className="size-8" fill="currentColor" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
       <path d="M20.2 3.8c-1.7-1.7-5.3-1.5-8.4 1.6l-1.4 1.4-1.7-.2a6 6 0 0 0-4.4 1.6L2.5 10l2.1.4-1.7 1.7 1.4 1.4 1.7-1.7.4 2.1 1.8-1.8c1.1-1.1 1.6-2.7 1.6-4.4l-.2-1.7 1.4-1.4c3.1-3.1 5.3-4.9 6.4-5.8Z" />
       <path d="M4 20h16v1H4z" />
     </svg>
   );
 }
 
-function RobotIcon() {
+function RobotIcon({ className = 'size-8' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className="size-8" fill="currentColor" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
       <path d="M12 2a1 1 0 0 1 1 1v1h4a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h4V3a1 1 0 0 1 1-1ZM7 10a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM9 16h6v1H9z" />
     </svg>
   );
@@ -92,7 +92,7 @@ function TrendChart({ days }: { days: WritingDayStat[] }) {
 function monthCells(todayDay: string): string[] {
   const [year, month] = todayDay.split('-').map(Number);
   const daysInMonth = new Date(year, month, 0).getDate();
-  const leading = new Date(year, month - 1, 1).getDay();
+  const leading = (new Date(year, month - 1, 1).getDay() + 6) % 7;
   return [
     ...Array.from({ length: leading }, () => ''),
     ...Array.from({ length: daysInMonth }, (_, index) =>
@@ -270,26 +270,61 @@ export default async function StatsPage({
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-7 gap-1.5 text-center text-[10px] text-zinc-400">
-            {['日', '一', '二', '三', '四', '五', '六'].map((label) => (
-              <span key={label}>{label}</span>
-            ))}
-            {cells.map((day, index) => {
-              const stat = day ? monthMap.get(day) : null;
-              const isToday = day === stats.todayStat.day;
-              return (
-                <div
-                  key={day || `empty-${index}`}
-                  className={`flex min-h-16 flex-col items-center justify-center rounded-lg border p-1 text-[10px] tabular-nums ${
-                    day ? 'border-zinc-200 dark:border-zinc-800' : 'border-transparent'
-                  } ${isToday ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : ''}`}
-                >
-                  {day && <span>{Number(day.slice(8))}</span>}
-                  {stat?.manual ? <span className="text-sky-600 dark:text-sky-400">古 {stat.manual}</span> : null}
-                  {stat?.ai ? <span className="text-violet-600 dark:text-violet-400">AI {stat.ai}</span> : null}
-                </div>
-              );
-            })}
+          <div className="mt-4 overflow-hidden rounded-xl border border-[#d9c9bd] bg-white/50 dark:border-zinc-800 dark:bg-zinc-950/40">
+            <div className="grid grid-cols-7 border-b border-[#d9c9bd] bg-[#faf7f4] text-center text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+              {['一', '二', '三', '四', '五', '六', '日'].map((label) => (
+                <span key={label} className="py-2">{label}</span>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7">
+              {cells.map((day, index) => {
+                const stat = day ? monthMap.get(day) : null;
+                const isToday = day === stats.todayStat.day;
+                const borderClass = index % 7 !== 6
+                  ? 'border-r border-[#d9c9bd] dark:border-zinc-800'
+                  : '';
+                return (
+                  <div
+                    key={day || `empty-${index}`}
+                    className={`flex min-h-20 flex-col justify-center p-2 text-xs tabular-nums sm:min-h-24 ${borderClass} ${
+                      index < cells.length - 7
+                        ? 'border-b border-[#d9c9bd] dark:border-zinc-800'
+                        : ''
+                    } ${isToday ? 'bg-rose-50 dark:bg-rose-950/30' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      {day ? (
+                        <span className={`font-medium ${isToday ? 'text-rose-700 dark:text-rose-300' : 'text-zinc-700 dark:text-zinc-300'}`}>
+                          {Number(day.slice(8))}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {stat?.manual ? (
+                        <span className="text-rose-400 dark:text-rose-600">
+                          <FeatherIcon className="size-3.5" />
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="mt-2 flex flex-col items-end gap-1">
+                      {stat?.manual ? (
+                        <span className="text-sm font-semibold text-rose-700 dark:text-rose-400">
+                          {stat.manual}
+                        </span>
+                      ) : null}
+                      {stat?.ai ? (
+                        <span className="flex items-center gap-1 text-sm font-semibold text-zinc-600 dark:text-zinc-300">
+                          <RobotIcon className="size-3.5" />
+                          {stat.ai}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </section>
 
