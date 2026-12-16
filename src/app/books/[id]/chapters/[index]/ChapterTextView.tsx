@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useMemo, useState } from 'react';
+import { useActionState, useEffect, useMemo, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import {
   compressChapter,
@@ -9,6 +9,10 @@ import {
   type CompressionState,
   type ManualCompressionState,
 } from '@/server/compression-actions';
+import {
+  saveChapterBody,
+  type ChapterBodySaveState,
+} from '@/server/chapter-actions';
 
 type View = 'compressed' | 'original' | 'compare';
 
@@ -119,12 +123,28 @@ function QualityBadge({ ratio, ratioMin, ratioMax, isManual }: {
   );
 }
 
-function OriginalText({ body }: { body: string }) {
+function OriginalText({
+  body,
+  indent = true,
+  paragraphSpacing = true,
+  fontSize = 17,
+}: {
+  body: string;
+  indent?: boolean;
+  paragraphSpacing?: boolean;
+  fontSize?: number;
+}) {
   const paragraphs = body.split('\n').filter((line) => line.trim() !== '');
   return (
-    <article className="text-[15px] leading-8 text-zinc-800 dark:text-zinc-200 sm:text-[17px]">
+    <article
+      className="leading-8 text-zinc-800 dark:text-zinc-200"
+      style={{ fontSize: `${fontSize}px` }}
+    >
       {paragraphs.map((paragraph, index) => (
-        <p key={index} className="mb-4 indent-8">
+        <p
+          key={index}
+          className={`${indent ? 'indent-8' : ''} ${paragraphSpacing ? 'mb-4' : 'mb-0'}`}
+        >
           {paragraph}
         </p>
       ))}
@@ -170,10 +190,21 @@ export function ChapterTextView({
     saveManualCompression,
     null,
   );
+  const [bodySaveState, saveBodyAction, bodySaving] = useActionState<
+    ChapterBodySaveState,
+    FormData
+  >(saveChapterBody, null);
   const [view, setView] = useState<View>(initialView);
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(initialContent ?? '');
+  const [bodyDraft, setBodyDraft] = useState(originalBody);
+  const [bodyDirty, setBodyDirty] = useState(false);
+  const [indent, setIndent] = useState(true);
+  const [paragraphSpacing, setParagraphSpacing] = useState(true);
+  const [fontSize, setFontSize] = useState(17);
+  const lastSavedBody = useRef(originalBody);
+  const pendingBody = useRef(originalBody);
   const [compressAgentId, setCompressAgentId] = useState(
     initialAgentId && agents.some((agent) => agent.id === initialAgentId)
       ? initialAgentId
@@ -188,6 +219,28 @@ export function ChapterTextView({
   useEffect(() => {
     if (manualState?.ok) setEditing(false);
   }, [manualState]);
+
+  useEffect(() => {
+    if (!bodyDirty || bodySaving) return;
+
+    const timer = setTimeout(() => {
+      pendingBody.current = bodyDraft;
+      const formData = new FormData();
+      formData.set('bookId', bookId);
+      formData.set('idx', String(idx));
+      formData.set('body', bodyDraft);
+      saveBodyAction(formData);
+    }, 900);
+
+    return () => clearTimeout(timer);
+  }, [bodyDirty, bodyDraft, bodySaving, bookId, idx, saveBodyAction]);
+
+  useEffect(() => {
+    if (bodySaveState?.ok) {
+      lastSavedBody.current = pendingBody.current;
+      setBodyDirty(bodyDraft !== pendingBody.current);
+    }
+  }, [bodySaveState, bodyDraft]);
 
   const saved = manualState?.ok
     ? {
@@ -226,8 +279,40 @@ export function ChapterTextView({
       ? (state.thinking ?? false)
       : initialThinking;
 
+  const bodyChars = bodyDraft.replace(/\s/g, '').length;
+  const saveLabel = bodySaveState?.error
+    ? '保存失败'
+    : bodySaving
+      ? '保存中…'
+      : bodyDirty
+        ? '有未保存修改'
+        : '已保存';
+
+  const originalEditor = (
+    <textarea
+      value={bodyDraft}
+      onChange={(event) => {
+        setBodyDraft(event.target.value);
+        setBodyDirty(event.target.value !== lastSavedBody.current);
+      }}
+      spellCheck={false}
+      aria-label="章节正文"
+      className="min-h-[60vh] w-full resize-none border-0 bg-transparent leading-8 text-zinc-800 outline-none dark:text-zinc-200"
+      style={{
+        fontSize: `${fontSize}px`,
+        textIndent: indent ? '2em' : undefined,
+        lineHeight: paragraphSpacing ? 2 : 1.75,
+      }}
+    />
+  );
+
   const compressedView = content ? (
-    <OriginalText body={content} />
+    <OriginalText
+      body={content}
+      indent={indent}
+      paragraphSpacing={paragraphSpacing}
+      fontSize={fontSize}
+    />
   ) : (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-200 px-4 py-12 text-center dark:border-zinc-800">
       <p className="text-sm text-zinc-500 dark:text-zinc-400">这一章还没有浓缩正文。</p>
@@ -274,7 +359,7 @@ export function ChapterTextView({
 
         {view === 'original' && (
           <div className="p-5 sm:p-6">
-            <OriginalText body={originalBody} />
+            {originalEditor}
           </div>
         )}
 
@@ -290,10 +375,22 @@ export function ChapterTextView({
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 原文
               </div>
-              <OriginalText body={originalBody} />
+              <OriginalText
+                body={bodyDraft}
+                indent={indent}
+                paragraphSpacing={paragraphSpacing}
+                fontSize={fontSize}
+              />
             </div>
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 px-5 py-2 text-[11px] text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+          <span>{bodyChars} 字</span>
+          <span className={bodySaveState?.error ? 'text-red-600 dark:text-red-400' : ''}>
+            {saveLabel}
+          </span>
+        </div>
       </section>
 
       <aside
@@ -305,9 +402,9 @@ export function ChapterTextView({
           <div className="p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-medium text-zinc-800 dark:text-zinc-100">压缩设置</h2>
+                <h2 className="text-sm font-medium text-zinc-800 dark:text-zinc-100">写作设置</h2>
                 <p className="mt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-                  本章的智能体与操作
+                  排版、保存与压缩工具
                 </p>
               </div>
               <button
@@ -317,6 +414,60 @@ export function ChapterTextView({
               >
                 收起
               </button>
+            </div>
+
+            <div className="mb-5">
+              <h3 className="mb-2 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                排版
+              </h3>
+              <div className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <label className="flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                  首行缩进
+                  <input
+                    type="checkbox"
+                    checked={indent}
+                    onChange={(event) => setIndent(event.target.checked)}
+                    className="size-3.5"
+                  />
+                </label>
+                <label className="flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                  段间空行
+                  <input
+                    type="checkbox"
+                    checked={paragraphSpacing}
+                    onChange={(event) => setParagraphSpacing(event.target.checked)}
+                    className="size-3.5"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                  正文字号
+                  <select
+                    value={fontSize}
+                    onChange={(event) => setFontSize(Number(event.target.value))}
+                    className="rounded border border-zinc-200 bg-transparent px-2 py-1 text-xs dark:border-zinc-800"
+                  >
+                    {[15, 16, 17, 18, 19, 20].map((size) => (
+                      <option key={size} value={size}>
+                        {size}px
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="mt-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                正文修改后自动保存：{saveLabel}
+              </p>
+            </div>
+
+            <div className="mb-2 mt-5 flex items-center justify-between">
+              <h3 className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                压缩工具
+              </h3>
+              {bodySaveState?.error && (
+                <span className="text-[11px] text-red-600 dark:text-red-400">
+                  {bodySaveState.error}
+                </span>
+              )}
             </div>
 
             {content && (
@@ -415,7 +566,7 @@ export function ChapterTextView({
             onClick={() => setSettingsOpen(true)}
             className="flex h-full min-h-40 w-full flex-col items-center justify-center gap-2 px-2 py-4 text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            <span className="[writing-mode:vertical-rl]">压缩设置</span>
+            <span className="[writing-mode:vertical-rl]">写作设置</span>
           </button>
         )}
       </aside>

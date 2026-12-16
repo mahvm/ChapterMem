@@ -16,6 +16,43 @@ const KINDS: ChapterKind[] = ['chapter', '番外', '序章', '楔子', '尾声']
 
 export type ChapterEditState = { error?: string; ok?: boolean } | null;
 
+export type ChapterBodySaveState = {
+  error?: string;
+  ok?: boolean;
+  chars?: number;
+  savedAt?: string;
+} | null;
+
+/** 只保存章节正文，供写作界面自动保存使用。 */
+export async function saveChapterBody(
+  _prev: ChapterBodySaveState,
+  formData: FormData,
+): Promise<ChapterBodySaveState> {
+  const bookId = String(formData.get('bookId') ?? '').trim();
+  const idx = Number(formData.get('idx'));
+  const body = String(formData.get('body') ?? '');
+
+  if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
+  if (body.length > 200_000) return { error: '正文超过 20 万字符' };
+
+  const existing = await getChapter(bookId, idx);
+  if (!existing) return { error: '章节不存在' };
+
+  await updateChapter(bookId, idx, {
+    kind: existing.kind,
+    number: existing.number,
+    title: existing.title,
+    body,
+  });
+  await recomputeWarnings(bookId);
+
+  return {
+    ok: true,
+    chars: body.replace(/\s/g, '').length,
+    savedAt: new Date().toISOString(),
+  };
+}
+
 /** 章节改动后：重算告警 + 刷新相关页面 */
 async function afterChapterChange(bookId: string): Promise<void> {
   await recomputeWarnings(bookId);
