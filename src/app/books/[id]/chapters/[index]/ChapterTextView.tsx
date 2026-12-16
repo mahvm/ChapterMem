@@ -13,6 +13,12 @@ import {
   saveChapterBody,
   type ChapterBodySaveState,
 } from '@/server/chapter-actions';
+import {
+  FONT_PRESETS,
+  fontFamilyCss,
+  formatChapterBody,
+  type FontPreset,
+} from './formatBody';
 
 type View = 'compressed' | 'original' | 'compare';
 
@@ -128,17 +134,28 @@ function OriginalText({
   indent = true,
   paragraphSpacing = true,
   fontSize = 17,
+  lineHeight = 2,
+  contentWidth = 100,
+  font = 'default',
 }: {
   body: string;
   indent?: boolean;
   paragraphSpacing?: boolean;
   fontSize?: number;
+  lineHeight?: number;
+  contentWidth?: number;
+  font?: FontPreset;
 }) {
   const paragraphs = body.split('\n').filter((line) => line.trim() !== '');
   return (
     <article
-      className="leading-8 text-zinc-800 dark:text-zinc-200"
-      style={{ fontSize: `${fontSize}px` }}
+      className="mx-auto text-zinc-800 dark:text-zinc-200"
+      style={{
+        maxWidth: `${contentWidth}%`,
+        fontSize: `${fontSize}px`,
+        lineHeight,
+        fontFamily: fontFamilyCss(font),
+      }}
     >
       {paragraphs.map((paragraph, index) => (
         <p
@@ -205,6 +222,10 @@ export function ChapterTextView({
   const [indent, setIndent] = useState(true);
   const [paragraphSpacing, setParagraphSpacing] = useState(true);
   const [fontSize, setFontSize] = useState(17);
+  const [lineHeight, setLineHeight] = useState(2);
+  const [contentWidth, setContentWidth] = useState(100);
+  const [font, setFont] = useState<FontPreset>('default');
+  const [typographyLoaded, setTypographyLoaded] = useState(false);
   const lastSavedBody = useRef(originalBody);
   const pendingBody = useRef(originalBody);
   const [compressAgentId, setCompressAgentId] = useState(
@@ -221,6 +242,39 @@ export function ChapterTextView({
   useEffect(() => {
     if (manualState?.ok) setEditing(false);
   }, [manualState]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('chaptermem:writing-typography:v1');
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        indent?: boolean;
+        paragraphSpacing?: boolean;
+        fontSize?: number;
+        lineHeight?: number;
+        contentWidth?: number;
+        font?: FontPreset;
+      };
+      if (typeof saved.indent === 'boolean') setIndent(saved.indent);
+      if (typeof saved.paragraphSpacing === 'boolean') setParagraphSpacing(saved.paragraphSpacing);
+      if (typeof saved.fontSize === 'number') setFontSize(saved.fontSize);
+      if (typeof saved.lineHeight === 'number') setLineHeight(saved.lineHeight);
+      if (typeof saved.contentWidth === 'number') setContentWidth(saved.contentWidth);
+      if (saved.font && saved.font in FONT_PRESETS) setFont(saved.font);
+    } catch {
+      // ignore invalid local preference
+    } finally {
+      setTypographyLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!typographyLoaded) return;
+    localStorage.setItem(
+      'chaptermem:writing-typography:v1',
+      JSON.stringify({ indent, paragraphSpacing, fontSize, lineHeight, contentWidth, font }),
+    );
+  }, [typographyLoaded, indent, paragraphSpacing, fontSize, lineHeight, contentWidth, font]);
 
   useEffect(() => {
     if (!bodyDirty || bodySaving) return;
@@ -299,11 +353,13 @@ export function ChapterTextView({
       }}
       spellCheck={false}
       aria-label="章节正文"
-      className="min-h-[60vh] w-full resize-none border-0 bg-transparent leading-8 text-zinc-800 outline-none dark:text-zinc-200"
+      className="mx-auto block min-h-[60vh] w-full resize-none border-0 bg-transparent text-zinc-800 outline-none dark:text-zinc-200"
       style={{
+        maxWidth: `${contentWidth}%`,
         fontSize: `${fontSize}px`,
+        lineHeight,
+        fontFamily: fontFamilyCss(font),
         textIndent: indent ? '2em' : undefined,
-        lineHeight: paragraphSpacing ? 2 : 1.75,
       }}
     />
   );
@@ -314,6 +370,9 @@ export function ChapterTextView({
       indent={indent}
       paragraphSpacing={paragraphSpacing}
       fontSize={fontSize}
+      lineHeight={lineHeight}
+      contentWidth={contentWidth}
+      font={font}
     />
   ) : (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-200 px-4 py-12 text-center dark:border-zinc-800">
@@ -361,29 +420,24 @@ export function ChapterTextView({
           <div className="ml-auto flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
             <button
               type="button"
-              onClick={() => setFontSize((size) => Math.max(14, size - 1))}
-              className="rounded px-1.5 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              title="缩小字号"
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              onClick={() => setFontSize((size) => Math.min(24, size + 1))}
-              className="rounded px-1.5 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              title="放大字号"
-            >
-              A+
-            </button>
-            <span className="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-800" />
-            <button
-              type="button"
               onClick={() => setActiveTool((tool) => (tool === 'typography' ? null : 'typography'))}
               className={`rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
                 activeTool === 'typography' ? 'bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : ''
               }`}
             >
-              排版
+              字体
+            </button>
+            <button
+              type="button"
+              title="清除空行和段首空格，整理换行"
+              onClick={() => {
+                const formatted = formatChapterBody(bodyDraft);
+                setBodyDraft(formatted);
+                setBodyDirty(formatted !== lastSavedBody.current);
+              }}
+              className="rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              整理排版
             </button>
             <button
               type="button"
@@ -433,6 +487,9 @@ export function ChapterTextView({
                 indent={indent}
                 paragraphSpacing={paragraphSpacing}
                 fontSize={fontSize}
+                lineHeight={lineHeight}
+                contentWidth={contentWidth}
+                font={font}
               />
             </div>
           </div>
@@ -456,7 +513,7 @@ export function ChapterTextView({
       <aside className="flex shrink-0 border-l border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex w-12 flex-col items-center gap-1 border-r border-zinc-200 py-3 dark:border-zinc-800">
           {([
-            ['typography', '排版'],
+            ['typography', '字体'],
             ['compress', '压缩'],
             ['preview', '预览'],
           ] as const).map(([tool, label]) => (
@@ -479,7 +536,7 @@ export function ChapterTextView({
           <div className="h-full w-80 overflow-y-auto p-4">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
-                {activeTool === 'typography' ? '排版设置' : activeTool === 'compress' ? '压缩工具' : '阅读预览'}
+                {activeTool === 'typography' ? '字体与排版' : activeTool === 'compress' ? '压缩工具' : '阅读预览'}
               </h2>
               <button
                 type="button"
@@ -491,7 +548,62 @@ export function ChapterTextView({
             </div>
 
             {activeTool === 'typography' && (
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-4">
+                <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                  字体
+                  <select
+                    value={font}
+                    onChange={(event) => setFont(event.target.value as FontPreset)}
+                    className="rounded border border-zinc-200 bg-transparent px-2 py-1.5 text-xs dark:border-zinc-800"
+                  >
+                    <option value="default">默认</option>
+                    <option value="serif">宋体 / 衬线</option>
+                    <option value="kai">楷体</option>
+                    <option value="sans">黑体</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                  <span className="flex items-center justify-between">
+                    字号 <span>{fontSize}px</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={12}
+                    max={28}
+                    value={fontSize}
+                    onChange={(event) => setFontSize(Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                  <span className="flex items-center justify-between">
+                    行高 <span>{lineHeight.toFixed(1)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={1.4}
+                    max={3}
+                    step={0.1}
+                    value={lineHeight}
+                    onChange={(event) => setLineHeight(Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                  <span className="flex items-center justify-between">
+                    正文宽度 <span>{contentWidth}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={50}
+                    max={100}
+                    step={5}
+                    value={contentWidth}
+                    onChange={(event) => setContentWidth(Number(event.target.value))}
+                  />
+                </label>
+
                 <label className="flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-300">
                   首行缩进
                   <input
@@ -510,20 +622,10 @@ export function ChapterTextView({
                     className="size-3.5"
                   />
                 </label>
-                <label className="flex items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-                  正文字号
-                  <select
-                    value={fontSize}
-                    onChange={(event) => setFontSize(Number(event.target.value))}
-                    className="rounded border border-zinc-200 bg-transparent px-2 py-1 text-xs dark:border-zinc-800"
-                  >
-                    {[15, 16, 17, 18, 19, 20, 21, 22].map((size) => (
-                      <option key={size} value={size}>
-                        {size}px
-                      </option>
-                    ))}
-                  </select>
-                </label>
+
+                <div className="rounded-md border border-zinc-200 p-2 text-[11px] leading-5 text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+                  设置只影响显示，不写入正文。顶部"整理排版"才会清理正文格式。
+                </div>
                 <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
                   自动保存：{saveLabel}
                 </p>
@@ -539,6 +641,9 @@ export function ChapterTextView({
                     indent={indent}
                     paragraphSpacing={paragraphSpacing}
                     fontSize={Math.min(fontSize, 18)}
+                    lineHeight={lineHeight}
+                    contentWidth={100}
+                    font={font}
                   />
                 </div>
               </div>
