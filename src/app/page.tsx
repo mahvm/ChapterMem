@@ -140,7 +140,7 @@ export default async function Home() {
 
   const recentChapters = (
     await Promise.all(
-      allBooks.slice(0, 4).map(async (book) => {
+      works.slice(0, 4).map(async (book) => {
         const chapters = await listChapters(book.id);
         const chapter = chapters[chapters.length - 1];
         if (!chapter) return null;
@@ -159,9 +159,9 @@ export default async function Home() {
   const primaryIdx = primaryChapters[0]?.idx ?? 1;
   const primaryMeta = primaryBook ? await getBookMeta(primaryBook.id) : null;
 
-  const totalChapters = allBooks.reduce((sum, book) => sum + book.totalChapters, 0);
-  const totalChars = allBooks.reduce((sum, book) => sum + book.totalChars, 0);
-  const warnings = allBooks.reduce((sum, book) => sum + book.warningsCount, 0);
+  const totalChapters = works.reduce((sum, book) => sum + book.totalChapters, 0);
+  const totalChars = works.reduce((sum, book) => sum + book.totalChars, 0);
+  const warnings = works.reduce((sum, book) => sum + book.warningsCount, 0);
 
   return (
     <WorkspaceShell active="home">
