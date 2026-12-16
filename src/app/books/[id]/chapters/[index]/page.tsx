@@ -131,6 +131,8 @@ export default async function ChapterPage({ params }: Props) {
         <ChapterTextView
           bookId={id}
           idx={current}
+          chapterTitle={chapter.title}
+          chapterLabelText={chapterLabel(chapter.kind, chapter.number)}
           originalBody={chapter.body}
           initialContent={compression?.content ?? null}
           initialChars={compression?.chars ?? null}

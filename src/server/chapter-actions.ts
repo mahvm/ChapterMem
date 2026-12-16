@@ -9,6 +9,7 @@ import {
   moveChapter,
   recomputeWarnings,
   updateChapter,
+  updateChapterTitle,
 } from './books.ts';
 import type { ChapterKind } from './parse/novel.ts';
 
@@ -22,6 +23,33 @@ export type ChapterBodySaveState = {
   chars?: number;
   savedAt?: string;
 } | null;
+
+export type ChapterTitleSaveState = {
+  error?: string;
+  ok?: boolean;
+  savedAt?: string;
+} | null;
+
+/** 只保存章节标题，供写作界面自动保存使用。 */
+export async function saveChapterTitle(
+  _prev: ChapterTitleSaveState,
+  formData: FormData,
+): Promise<ChapterTitleSaveState> {
+  const bookId = String(formData.get('bookId') ?? '').trim();
+  const idx = Number(formData.get('idx'));
+  const title = String(formData.get('title') ?? '').trim();
+
+  if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
+  if (title.length > 120) return { error: '章名超过 120 字' };
+
+  const existing = await getChapter(bookId, idx);
+  if (!existing) return { error: '章节不存在' };
+
+  await updateChapterTitle(bookId, idx, title);
+  await recomputeWarnings(bookId);
+
+  return { ok: true, savedAt: new Date().toISOString() };
+}
 
 /** 只保存章节正文，供写作界面自动保存使用。 */
 export async function saveChapterBody(

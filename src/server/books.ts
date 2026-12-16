@@ -178,6 +178,23 @@ export async function updateChapter(
   });
 }
 
+/** 只更新章节标题，避免触碰正在保存的正文。 */
+export async function updateChapterTitle(
+  bookId: string,
+  idx: number,
+  title: string,
+): Promise<void> {
+  const db = getDb();
+  withTransaction(db, () => {
+    db.prepare('UPDATE chapters SET title = ? WHERE book_id = ? AND idx = ?').run(
+      title,
+      bookId,
+      idx,
+    );
+    db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(nowIso(), bookId);
+  });
+}
+
 /**
  * 新建一章，返回新的 idx。
  * 指定 targetIdx 时插入到该位置：>= targetIdx 的章节整体后移一位；
