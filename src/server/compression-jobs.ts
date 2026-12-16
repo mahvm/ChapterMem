@@ -1,9 +1,11 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { getDb, nowIso, withTransaction } from './db.ts';
-import { runCompression } from './compression-run.ts';
-import { listJobErrorsByJob, recordJobError } from './job-errors.ts';
+import { saveCompression } from './compression.ts';
+import { resolveChapterCompressErrors, listJobErrorsByJob, recordJobError } from './job-errors.ts';
 import { classifyCompressionError } from './error-code.ts';
-import { runWorkerPool } from './worker-pool.ts';
 
 export type JobStatus = 'running' | 'stopping' | 'stopped' | 'done';
 
@@ -21,6 +23,160 @@ export interface CompressionJob {
   activeIdxs: number[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type CompressionLiveStatus =
+  | 'starting'
+  | 'streaming'
+  | 'done'
+  | 'stopped'
+  | 'error';
+
+export interface CompressionLiveState {
+  jobId: string;
+  agentId: string;
+  idx: number;
+  attempt: number;
+  status: CompressionLiveStatus;
+  reasoning: string;
+  content: string;
+  message?: string;
+  updatedAt: number;
+}
+
+export type CompressionEvent =
+  | { type: 'snapshot'; jobId: string; states: CompressionLiveState[] }
+  | { type: 'chapter_start'; jobId: string; state: CompressionLiveState }
+  | {
+      type: 'attempt_start';
+      jobId: string;
+      agentId: string;
+      idx: number;
+      attempt: number;
+    }
+  | { type: 'reasoning_delta'; jobId: string; agentId: string; idx: number; text: string }
+  | { type: 'text_delta'; jobId: string; agentId: string; idx: number; text: string }
+  | { type: 'chapter_done'; jobId: string; state: CompressionLiveState }
+  | { type: 'chapter_stopped'; jobId: string; state: CompressionLiveState }
+  | { type: 'chapter_error'; jobId: string; state: CompressionLiveState }
+  | { type: 'job_status'; jobId: string; status: JobStatus };
+
+type CompressionWorkerMessage =
+  | { type: 'attempt_start'; jobId: string; generation: string; attempt: number }
+  | { type: 'reasoning_delta'; jobId: string; generation: string; text: string }
+  | { type: 'text_delta'; jobId: string; generation: string; text: string }
+  | {
+      type: 'done';
+      jobId: string;
+      generation: string;
+      result: {
+        content: string;
+        chars: number;
+        limit: number;
+        overLimit: boolean;
+        model: string;
+        thinking: boolean;
+        agentId: string;
+        agentName: string;
+        originalChars: number;
+        ratioMax: number;
+        ratioMin: number;
+      };
+    }
+  | { type: 'stopped'; jobId: string; generation: string; content: string }
+  | { type: 'error'; jobId: string; generation: string; message: string };
+
+interface CompressionTask {
+  idx: number;
+  generation: string;
+  resolve: (result: CompressionWorkerMessage) => void;
+  reject: (error: Error) => void;
+  state: CompressionLiveState;
+  timer: NodeJS.Timeout;
+}
+
+interface CompressionLane {
+  agentId: string;
+  child: ChildProcess;
+  current: CompressionTask | null;
+  generation: number;
+}
+
+interface ActiveCompressionJob {
+  id: string;
+  bookId: string;
+  recompress: boolean;
+  queue: number[];
+  activeIdxs: Set<number>;
+  done: number;
+  failed: number;
+  total: number;
+  lanes: Map<string, CompressionLane>;
+  lastStates: Map<string, CompressionLiveState>;
+  stopping: boolean;
+  finished: boolean;
+}
+
+interface CompressionRuntime {
+  emitter: EventEmitter;
+  jobs: Map<string, ActiveCompressionJob>;
+}
+
+const RUNTIME_KEY = '__chaptermemCompressionRuntime';
+const runtimeGlobal = globalThis as typeof globalThis & {
+  [RUNTIME_KEY]?: CompressionRuntime;
+};
+
+const runtime: CompressionRuntime =
+  runtimeGlobal[RUNTIME_KEY] ??
+  (runtimeGlobal[RUNTIME_KEY] = {
+    emitter: new EventEmitter(),
+    jobs: new Map(),
+  });
+runtime.emitter.setMaxListeners(0);
+
+const COMPRESSION_WORKER_PATH =
+  process.env.COMPRESSION_WORKER_PATH ?? path.join(process.cwd(), 'src/server/compression-worker.ts');
+
+function compressionTimeoutMs(): number {
+  const value = Number(process.env.DISCUSSION_WORKER_TIMEOUT_MS ?? 600000);
+  return Number.isFinite(value) ? Math.max(1000, Math.floor(value)) : 600000;
+}
+
+function emitCompressionEvent(event: CompressionEvent): void {
+  runtime.emitter.emit(`compression:${event.jobId}`, event);
+}
+
+export function subscribeCompressionEvents(
+  jobId: string,
+  listener: (event: CompressionEvent) => void,
+): () => void {
+  const eventName = `compression:${jobId}`;
+  runtime.emitter.on(eventName, listener);
+  return () => runtime.emitter.off(eventName, listener);
+}
+
+export function getCompressionSnapshot(jobId: string): CompressionLiveState[] {
+  const active = runtime.jobs.get(jobId);
+  if (!active) return [];
+  return [...active.lastStates.values()].sort((a, b) => a.idx - b.idx);
+}
+
+function liveState(
+  jobId: string,
+  agentId: string,
+  idx: number,
+): CompressionLiveState {
+  return {
+    jobId,
+    agentId,
+    idx,
+    attempt: 0,
+    status: 'starting',
+    reasoning: '',
+    content: '',
+    updatedAt: Date.now(),
+  };
 }
 
 let ensured = false;
@@ -290,16 +446,38 @@ export async function createJob(
 export async function requestStop(id: string): Promise<void> {
   ensureTable();
 
-  // 进程里没有执行循环（例如服务重启过），直接标成已停止，避免卡在「停止中」
-  const running = runningJobs.has(id);
-  if (running) stopRequests.add(id);
+  const active = runtime.jobs.get(id);
+  if (active) active.stopping = true;
 
   getDb()
     .prepare(
       `UPDATE compression_jobs SET status = ?, updated_at = ?
         WHERE id = ? AND status IN ('running', 'stopping')`,
     )
-    .run(running ? 'stopping' : 'stopped', nowIso(), id);
+    .run(active ? 'stopping' : 'stopped', nowIso(), id);
+
+  emitCompressionEvent({ type: 'job_status', jobId: id, status: active ? 'stopping' : 'stopped' });
+}
+
+/** 终止某个智能体当前章节；它完成后会继续领取下一章。 */
+export function abortCompressionAgent(jobId: string, agentId: string): boolean {
+  const active = runtime.jobs.get(jobId);
+  if (!active) return false;
+
+  const lane = active.lanes.get(agentId);
+  const current = lane?.current;
+  if (!lane || !current) return false;
+
+  try {
+    lane.child.send({
+      type: 'abort',
+      jobId,
+      generation: current.generation,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 取本次任务要处理的章节序号，按 idx 升序 */
@@ -315,102 +493,259 @@ function listChapterIdxs(bookId: string, recompress: boolean): number[] {
   return rows.map((row) => Number(row.idx));
 }
 
-const runningJobs = new Set<string>();
-const stopRequests = new Set<string>();
+function updateActiveProgress(active: ActiveCompressionJob): void {
+  updateJob(active.id, {
+    done: active.done,
+    failed: active.failed,
+    currentIdx: [...active.activeIdxs].sort((a, b) => a - b)[0] ?? null,
+    activeIdxs: [...active.activeIdxs].sort((a, b) => a - b),
+  });
+}
 
-/**
- * 在进程内并发跑章节压缩。
- * 每个 worker 独立处理一章（章内修正仍然串行），完成一章更新一次进度。
- */
+function startCompressionTask(
+  active: ActiveCompressionJob,
+  lane: CompressionLane,
+  idx: number,
+): Promise<CompressionWorkerMessage> {
+  const generation = `${active.id}:${lane.generation++}`;
+  const state = liveState(active.id, lane.agentId, idx);
+
+  active.lastStates.set(lane.agentId, state);
+  active.activeIdxs.add(idx);
+  emitCompressionEvent({ type: 'chapter_start', jobId: active.id, state });
+  updateActiveProgress(active);
+
+  return new Promise<CompressionWorkerMessage>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      lane.child.kill('SIGKILL');
+      reject(new Error('压缩任务超时'));
+    }, compressionTimeoutMs());
+
+    lane.current = { idx, generation, resolve, reject, state, timer };
+
+    try {
+      lane.child.send({
+        type: 'run',
+        jobId: active.id,
+        generation,
+        bookId: active.bookId,
+        idx,
+        agentId: lane.agentId,
+        maxCorrections: 3,
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      lane.current = null;
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+function handleCompressionWorkerMessage(
+  active: ActiveCompressionJob,
+  lane: CompressionLane,
+  raw: unknown,
+): void {
+  const message = raw as CompressionWorkerMessage;
+  const task = lane.current;
+  if (!task || message?.jobId !== active.id || message.generation !== task.generation) return;
+
+  if (message.type === 'attempt_start') {
+    task.state.attempt = message.attempt;
+    task.state.status = 'streaming';
+    task.state.reasoning = '';
+    task.state.content = '';
+    task.state.updatedAt = Date.now();
+    emitCompressionEvent({
+      type: 'attempt_start',
+      jobId: active.id,
+      agentId: lane.agentId,
+      idx: task.idx,
+      attempt: message.attempt,
+    });
+    return;
+  }
+
+  if (message.type === 'reasoning_delta') {
+    task.state.status = 'streaming';
+    task.state.reasoning = `${task.state.reasoning}${message.text}`.slice(0, 50000);
+    task.state.updatedAt = Date.now();
+    emitCompressionEvent({
+      type: 'reasoning_delta',
+      jobId: active.id,
+      agentId: lane.agentId,
+      idx: task.idx,
+      text: message.text,
+    });
+    return;
+  }
+
+  if (message.type === 'text_delta') {
+    task.state.status = 'streaming';
+    task.state.content = `${task.state.content}${message.text}`.slice(0, 50000);
+    task.state.updatedAt = Date.now();
+    emitCompressionEvent({
+      type: 'text_delta',
+      jobId: active.id,
+      agentId: lane.agentId,
+      idx: task.idx,
+      text: message.text,
+    });
+    return;
+  }
+
+  clearTimeout(task.timer);
+  lane.current = null;
+
+  if (message.type === 'done') {
+    task.state.status = 'done';
+    task.state.content = message.result.content;
+    task.state.message = undefined;
+    active.done += 1;
+
+    void saveCompression({
+      bookId: active.bookId,
+      idx: task.idx,
+      content: message.result.content,
+      originalChars: message.result.originalChars,
+      ratioMax: message.result.ratioMax,
+      ratioMin: message.result.ratioMin,
+      model: message.result.model,
+      thinking: message.result.thinking,
+      agentId: message.result.agentId,
+      agentName: message.result.agentName,
+    });
+    resolveChapterCompressErrors(active.bookId, task.idx);
+
+    emitCompressionEvent({ type: 'chapter_done', jobId: active.id, state: task.state });
+  } else if (message.type === 'stopped') {
+    task.state.status = 'stopped';
+    task.state.content = message.content || task.state.content;
+    task.state.message = '已停止';
+    active.failed += 1;
+    emitCompressionEvent({ type: 'chapter_stopped', jobId: active.id, state: task.state });
+  } else {
+    task.state.status = 'error';
+    task.state.message = message.message;
+    active.failed += 1;
+    recordError(active.bookId, active.id, task.idx, message.message);
+    emitCompressionEvent({ type: 'chapter_error', jobId: active.id, state: task.state });
+  }
+
+  task.state.updatedAt = Date.now();
+  active.lastStates.set(lane.agentId, task.state);
+  active.activeIdxs.delete(task.idx);
+  updateActiveProgress(active);
+  task.resolve(message);
+}
+
+function spawnCompressionLane(active: ActiveCompressionJob, agentId: string): CompressionLane {
+  const child = spawn(process.execPath, [COMPRESSION_WORKER_PATH], {
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  });
+
+  const lane: CompressionLane = { agentId, child, current: null, generation: 0 };
+
+  child.on('message', (message: unknown) => {
+    handleCompressionWorkerMessage(active, lane, message);
+  });
+
+  child.on('exit', () => {
+    const current = lane.current;
+    if (!current) return;
+    clearTimeout(current.timer);
+    lane.current = null;
+    current.reject(new Error('压缩子进程退出'));
+  });
+
+  return lane;
+}
+
+async function runCompressionLane(active: ActiveCompressionJob, lane: CompressionLane): Promise<void> {
+  while (!active.stopping && active.queue.length > 0) {
+    const idx = active.queue.shift();
+    if (idx === undefined) break;
+
+    try {
+      await startCompressionTask(active, lane, idx);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const state = liveState(active.id, lane.agentId, idx);
+      state.status = 'error';
+      state.message = message;
+      active.failed += 1;
+      active.lastStates.set(lane.agentId, state);
+      recordError(active.bookId, active.id, idx, message);
+      emitCompressionEvent({ type: 'chapter_error', jobId: active.id, state });
+      updateActiveProgress(active);
+    }
+  }
+}
+
+function finishActiveJob(active: ActiveCompressionJob): void {
+  if (active.finished) return;
+  active.finished = true;
+
+  const status: JobStatus = active.stopping ? 'stopped' : 'done';
+  updateJob(active.id, {
+    status,
+    done: active.done,
+    failed: active.failed,
+    currentIdx: null,
+    activeIdxs: [],
+  });
+
+  for (const lane of active.lanes.values()) {
+    lane.child.kill();
+  }
+  runtime.jobs.delete(active.id);
+  emitCompressionEvent({ type: 'job_status', jobId: active.id, status });
+}
+
+/** 启动压缩运行时：主进程持有章节池，按 agent 派发并续派。 */
 export function runJob(jobId: string, recompress: boolean): void {
-  if (runningJobs.has(jobId)) return;
-  runningJobs.add(jobId);
+  if (runtime.jobs.has(jobId)) return;
 
   void (async () => {
-    let done = 0;
-    let failed = 0;
-    const active = new Set<number>();
-
     try {
       const job = await getJob(jobId);
       if (!job || job.status !== 'running') return;
 
-      const idxs = listChapterIdxs(job.bookId, recompress);
-      const allAgentIds = job.agentIds.length > 0 ? job.agentIds : [];
-      if (allAgentIds.length === 0) throw new Error('任务未指定压缩智能体');
+      const queue = listChapterIdxs(job.bookId, recompress);
+      const agentIds = job.agentIds.slice(0, Math.max(1, job.concurrency));
+      if (agentIds.length === 0) throw new Error('任务未指定压缩智能体');
 
-      const activeAgentIds = allAgentIds.slice(0, Math.max(1, job.concurrency));
-      const tasksByAgent = new Map<string, { id: string; context: number }[]>();
-      for (const agentId of activeAgentIds) tasksByAgent.set(agentId, []);
-      idxs.forEach((idx, order) => {
-        const agentId = activeAgentIds[order % activeAgentIds.length];
-        tasksByAgent.get(agentId)!.push({ id: String(idx), context: idx });
-      });
-
-      const runAgentTasks = async (
-        agentId: string,
-        tasks: { id: string; context: number }[],
-      ) => {
-        await runWorkerPool<number, void>({
-          tasks,
-          concurrency: 1,
-          shouldStop: () => stopRequests.has(jobId),
-
-          run: async (task) => {
-            const result = await runCompression(job.bookId, task.context, { agentId });
-            if (!result?.ok) throw new Error(result?.error ?? '未知错误');
-          },
-
-          onTaskStart: (task) => {
-            active.add(task.context);
-            updateJob(jobId, {
-              activeIdxs: [...active].sort((a, b) => a - b),
-              currentIdx: task.context,
-            });
-          },
-
-          onTaskSuccess: (task) => {
-            active.delete(task.context);
-            done += 1;
-            updateJob(jobId, {
-              done,
-              failed,
-              activeIdxs: [...active].sort((a, b) => a - b),
-            });
-          },
-
-          onTaskError: (task, error) => {
-            active.delete(task.context);
-            failed += 1;
-            const message = error instanceof Error ? error.message : String(error);
-            recordError(job.bookId, jobId, task.context, message);
-            updateJob(jobId, {
-              done,
-              failed,
-              activeIdxs: [...active].sort((a, b) => a - b),
-            });
-          },
-        });
+      const active: ActiveCompressionJob = {
+        id: job.id,
+        bookId: job.bookId,
+        recompress,
+        queue,
+        activeIdxs: new Set(),
+        done: job.done,
+        failed: job.failed,
+        total: job.total,
+        lanes: new Map(),
+        lastStates: new Map(),
+        stopping: false,
+        finished: false,
       };
 
+      runtime.jobs.set(job.id, active);
+
+      for (const agentId of agentIds) {
+        active.lanes.set(agentId, spawnCompressionLane(active, agentId));
+      }
+
       await Promise.all(
-        activeAgentIds.map((agentId) => runAgentTasks(agentId, tasksByAgent.get(agentId)!)),
+        [...active.lanes.values()].map((lane) => runCompressionLane(active, lane)),
       );
 
-      const finishedAll = done + failed >= idxs.length;
-      updateJob(jobId, {
-        status: finishedAll ? 'done' : 'stopped',
-        done,
-        failed,
-        currentIdx: null,
-        activeIdxs: [],
-      });
-    } catch (err) {
-      console.error('[compression-job] 任务异常', jobId, err);
+      finishActiveJob(active);
+    } catch (error) {
+      console.error('[compression-job] 任务异常', jobId, error);
       updateJob(jobId, { status: 'stopped', currentIdx: null, activeIdxs: [] });
-    } finally {
-      runningJobs.delete(jobId);
-      stopRequests.delete(jobId);
+      emitCompressionEvent({ type: 'job_status', jobId, status: 'stopped' });
+      runtime.jobs.delete(jobId);
     }
   })();
 }

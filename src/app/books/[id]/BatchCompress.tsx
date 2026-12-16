@@ -10,6 +10,48 @@ import {
 import { removeJobError } from '@/server/job-error-actions';
 import { ERROR_CODE_LABEL } from '@/server/error-code';
 
+type LiveStatus = 'starting' | 'streaming' | 'done' | 'stopped' | 'error';
+
+type LiveState = {
+  jobId: string;
+  agentId: string;
+  idx: number;
+  attempt: number;
+  status: LiveStatus;
+  reasoning: string;
+  content: string;
+  message?: string;
+  updatedAt: number;
+};
+
+type CompressionEventPayload =
+  | { type: 'snapshot'; states: LiveState[] }
+  | { type: 'chapter_start'; state: LiveState }
+  | { type: 'attempt_start'; agentId: string; idx: number; attempt: number }
+  | { type: 'reasoning_delta'; agentId: string; idx: number; text: string }
+  | { type: 'text_delta'; agentId: string; idx: number; text: string }
+  | { type: 'chapter_done' | 'chapter_stopped' | 'chapter_error'; state: LiveState }
+  | { type: 'job_status'; status: 'running' | 'stopping' | 'stopped' | 'done' };
+
+function LiveDetails({ title, text, open }: { title: string; text: string; open: boolean }) {
+  const [expanded, setExpanded] = useState(open);
+
+  return (
+    <details
+      open={expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      className="rounded-md border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950"
+    >
+      <summary className="cursor-pointer px-2.5 py-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+        {title}（{text.length} 字）
+      </summary>
+      <div className="max-h-48 overflow-y-auto whitespace-pre-wrap border-t border-zinc-200 px-2.5 py-2 text-xs leading-6 text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
+        {text || '（暂无内容）'}
+      </div>
+    </details>
+  );
+}
+
 export type JobView = {
   id: string;
   status: 'running' | 'stopping' | 'stopped' | 'done';
@@ -54,6 +96,7 @@ export function BatchCompress({
     agents[0] ? [agents[0].id] : [],
   );
   const [concurrency, setConcurrency] = useState(1);
+  const [liveStates, setLiveStates] = useState<Record<string, LiveState>>({});
   const router = useRouter();
 
   const maxConcurrency = Math.max(1, selectedAgentIds.length);
@@ -81,6 +124,112 @@ export function BatchCompress({
 
     return () => clearInterval(timer);
   }, [active, jobId, router]);
+
+  useEffect(() => {
+    if (!active || !jobId) return;
+
+    const source = new EventSource(`/api/compression-jobs/${jobId}/events`);
+
+    const putState = (state: LiveState) => {
+      setLiveStates((current) => ({ ...current, [state.agentId]: state }));
+    };
+
+    const append = (agentId: string, idx: number, field: 'reasoning' | 'content', text: string) => {
+      setLiveStates((current) => {
+        const previous = current[agentId];
+        const base: LiveState = previous && previous.idx === idx
+          ? previous
+          : {
+              jobId,
+              agentId,
+              idx,
+              attempt: 0,
+              status: 'streaming',
+              reasoning: '',
+              content: '',
+              updatedAt: Date.now(),
+            };
+
+        return {
+          ...current,
+          [agentId]: {
+            ...base,
+            status: 'streaming',
+            [field]: `${base[field]}${text}`.slice(0, 50000),
+            updatedAt: Date.now(),
+          },
+        };
+      });
+    };
+
+    source.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as CompressionEventPayload;
+
+        if (payload.type === 'snapshot') {
+          setLiveStates(Object.fromEntries(payload.states.map((state) => [state.agentId, state])));
+          return;
+        }
+
+        if (payload.type === 'chapter_start' || payload.type.endsWith('_done') || payload.type.endsWith('_stopped') || payload.type.endsWith('_error')) {
+          if ('state' in payload) putState(payload.state);
+          return;
+        }
+
+        if (payload.type === 'attempt_start') {
+          setLiveStates((current) => {
+            const previous = current[payload.agentId];
+            if (!previous || previous.idx !== payload.idx) return current;
+            return {
+              ...current,
+              [payload.agentId]: {
+                ...previous,
+                attempt: payload.attempt,
+                status: 'streaming',
+                reasoning: '',
+                content: '',
+                updatedAt: Date.now(),
+              },
+            };
+          });
+          return;
+        }
+
+        if (payload.type === 'reasoning_delta') {
+          append(payload.agentId, payload.idx, 'reasoning', payload.text);
+          return;
+        }
+
+        if (payload.type === 'text_delta') {
+          append(payload.agentId, payload.idx, 'content', payload.text);
+          return;
+        }
+
+        if (payload.type === 'job_status') {
+          setJob((current) => (current ? { ...current, status: payload.status } : current));
+          if (payload.status === 'done' || payload.status === 'stopped') {
+            source.close();
+            router.refresh();
+          }
+        }
+      } catch {
+        // ignore malformed event
+      }
+    };
+
+    return () => source.close();
+  }, [active, jobId, router]);
+
+  async function abortAgent(agentId: string) {
+    if (!jobId) return;
+    try {
+      await fetch(`/api/compression-jobs/${jobId}/abort?agentId=${encodeURIComponent(agentId)}`, {
+        method: 'POST',
+      });
+    } catch {
+      // 网络抖动忽略；下次仍可重试
+    }
+  }
 
   if (active && job) {
     const percent = job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0;
@@ -122,6 +271,63 @@ export function BatchCompress({
         <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
           {percent}% · 完成后自动刷新
         </p>
+
+        <div className="mt-4 grid gap-3 lg:grid-cols-2">
+          {job.agentIds.map((agentId) => {
+            const agent = agents.find((item) => item.id === agentId);
+            const state = liveStates[agentId];
+            const streaming = state?.status === 'starting' || state?.status === 'streaming';
+
+            return (
+              <div
+                key={agentId}
+                className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800"
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">
+                      {agent?.name ?? agentId}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+                      {state
+                        ? `第 ${state.idx} 章 · 第 ${state.attempt + 1} 次生成 · ${state.status}`
+                        : '等待领取章节'}
+                    </div>
+                  </div>
+
+                  {streaming && (
+                    <button
+                      type="button"
+                      onClick={() => void abortAgent(agentId)}
+                      className="rounded border border-red-200 px-2 py-1 text-[11px] text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                    >
+                      停止当前章，继续下一章
+                    </button>
+                  )}
+                </div>
+
+                {state?.message && (
+                  <p className="mb-2 text-[11px] text-red-600 dark:text-red-400">
+                    {state.message}
+                  </p>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <LiveDetails
+                    title="思考过程"
+                    text={state?.reasoning ?? ''}
+                    open={streaming}
+                  />
+                  <LiveDetails
+                    title="正文草稿"
+                    text={state?.content ?? ''}
+                    open={streaming}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   }
