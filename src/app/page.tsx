@@ -50,14 +50,97 @@ function ToolCard({
   );
 }
 
+function QuickShelf({
+  title,
+  description,
+  books,
+  moreHref,
+  moreLabel,
+  emptyText,
+}: {
+  title: string;
+  description: string;
+  books: Awaited<ReturnType<typeof listBooks>>;
+  moreHref: string;
+  moreLabel: string;
+  emptyText: string;
+}) {
+  return (
+    <section className="home-card p-4 sm:p-5">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <div>
+          <h2 className="home-serif text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            {title}
+          </h2>
+          <p className="mt-1 text-[11px] text-zinc-400">{description}</p>
+        </div>
+        <Link href={moreHref} className="home-small-button">
+          {moreLabel}
+        </Link>
+      </div>
+
+      {books.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-zinc-300 px-4 py-10 text-center text-sm text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+          {emptyText}
+        </div>
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2">
+          {books.map((book) => (
+            <li
+              key={book.id}
+              className="flex gap-3 rounded-xl border border-zinc-200 p-3 transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
+            >
+              <BookCover title={book.name} />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <Link
+                  href={`/books/${book.id}`}
+                  className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100"
+                >
+                  {book.name}
+                </Link>
+                <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {book.author || '未署名作者'}
+                </p>
+                <p className="mt-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                  {book.totalChapters} 章 · {formatCount(book.totalChars)}
+                </p>
+                <div className="mt-auto flex items-center justify-between pt-2 text-[11px]">
+                  <span
+                    className={
+                      book.warningsCount > 0
+                        ? 'text-amber-600 dark:text-amber-500'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {book.warningsCount > 0 ? `${book.warningsCount} 条告警` : '解析正常'}
+                  </span>
+                  <Link
+                    href={`/books/${book.id}/chapters/1`}
+                    className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  >
+                    打开
+                  </Link>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export default async function Home() {
   await connection();
-  const books = await listBooks();
-  const shelfBooks = books.slice(0, 2);
+  const allBooks = await listBooks();
+  const works = allBooks.filter((book) => book.bookType === 'work');
+  const shelfBooks = allBooks.filter((book) => book.bookType === 'shelf');
+  const workCards = works.slice(0, 2);
+  const shelfCards = shelfBooks.slice(0, 2);
 
   const recentChapters = (
     await Promise.all(
-      shelfBooks.map(async (book) => {
+      allBooks.slice(0, 4).map(async (book) => {
         const chapters = await listChapters(book.id);
         const chapter = chapters[chapters.length - 1];
         if (!chapter) return null;
@@ -71,14 +154,14 @@ export default async function Home() {
     )
   ).filter((item): item is NonNullable<typeof item> => item !== null);
 
-  const primaryBook = books[0] ?? null;
+  const primaryBook = works[0] ?? shelfBooks[0] ?? null;
   const primaryChapters = primaryBook ? await listChapters(primaryBook.id) : [];
   const primaryIdx = primaryChapters[0]?.idx ?? 1;
   const primaryMeta = primaryBook ? await getBookMeta(primaryBook.id) : null;
 
-  const totalChapters = books.reduce((sum, book) => sum + book.totalChapters, 0);
-  const totalChars = books.reduce((sum, book) => sum + book.totalChars, 0);
-  const warnings = books.reduce((sum, book) => sum + book.warningsCount, 0);
+  const totalChapters = allBooks.reduce((sum, book) => sum + book.totalChapters, 0);
+  const totalChars = allBooks.reduce((sum, book) => sum + book.totalChars, 0);
+  const warnings = allBooks.reduce((sum, book) => sum + book.warningsCount, 0);
 
   return (
     <WorkspaceShell active="home">
@@ -95,6 +178,9 @@ export default async function Home() {
           <Link href="/books" className="home-top-link">
             我的作品
           </Link>
+          <Link href="/shelf" className="home-top-link">
+            我的书架
+          </Link>
           <Link href="/books/new" className="home-top-link">
             新建作品
           </Link>
@@ -103,67 +189,23 @@ export default async function Home() {
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-4">
-          <section className="home-card p-4 sm:p-5">
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="home-serif text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                  我的书架
-                </h2>
-                <p className="mt-1 text-[11px] text-zinc-400">最近打开的作品快捷入口</p>
-              </div>
-              <Link href="/books" className="home-small-button">
-                全部作品
-              </Link>
-            </div>
+          <QuickShelf
+            title="我的作品"
+            description="从零新建的小说"
+            books={workCards}
+            moreHref="/books"
+            moreLabel="全部作品"
+            emptyText="还没有新建小说。去「我的作品」创建一部。"
+          />
 
-            {shelfBooks.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-300 px-4 py-10 text-center text-sm text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
-                还没有作品。去「我的作品」新建一部，或导入 TXT。
-              </div>
-            ) : (
-              <ul className="grid gap-3 sm:grid-cols-2">
-                {shelfBooks.map((book) => (
-                  <li
-                    key={book.id}
-                    className="flex gap-3 rounded-xl border border-zinc-200 p-3 transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
-                  >
-                    <BookCover title={book.name} />
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <Link
-                        href={`/books/${book.id}`}
-                        className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                      >
-                        {book.name}
-                      </Link>
-                      <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {book.author || '未署名作者'}
-                      </p>
-                      <p className="mt-2 text-[11px] text-zinc-400 dark:text-zinc-500">
-                        {book.totalChapters} 章 · {formatCount(book.totalChars)}
-                      </p>
-                      <div className="mt-auto flex items-center justify-between pt-2 text-[11px]">
-                        <span
-                          className={
-                            book.warningsCount > 0
-                              ? 'text-amber-600 dark:text-amber-500'
-                              : 'text-zinc-400'
-                          }
-                        >
-                          {book.warningsCount > 0 ? `${book.warningsCount} 条告警` : '解析正常'}
-                        </span>
-                        <Link
-                          href={`/books/${book.id}/chapters/1`}
-                          className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                        >
-                          继续写作
-                        </Link>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <QuickShelf
+            title="我的书架"
+            description="上传的书籍资料"
+            books={shelfCards}
+            moreHref="/shelf"
+            moreLabel="全部书架"
+            emptyText="书架里还没有上传的书籍资料。"
+          />
 
           <section className="home-card p-4 sm:p-5">
             <h2 className="home-serif mb-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -205,15 +247,15 @@ export default async function Home() {
                 </p>
               </div>
               <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950">
-                <p className="text-[11px] text-zinc-400">作品数</p>
+                <p className="text-[11px] text-zinc-400">我的作品</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {books.length}
+                  {works.length}
                 </p>
               </div>
               <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950">
-                <p className="text-[11px] text-zinc-400">解析告警</p>
+                <p className="text-[11px] text-zinc-400">书架资料</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {warnings}
+                  {shelfBooks.length}
                 </p>
               </div>
             </div>

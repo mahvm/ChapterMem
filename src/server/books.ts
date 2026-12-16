@@ -25,8 +25,11 @@ export function chapterRatioMax(
   return Math.min(1, Math.max(bookRatioMax, Number(ratio.toFixed(4))));
 }
 
+export type BookType = 'work' | 'shelf';
+
 export interface BookSummary {
   id: string;
+  bookType: BookType;
   name: string;
   author: string | null;
   totalChapters: number;
@@ -109,14 +112,15 @@ function parseVolumes(raw: unknown): string[] {
 export const listBooks = cache(async (): Promise<BookSummary[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT id, name, author, total_chapters, total_chars, total_volumes, warnings_count, created_at
+      `SELECT id, book_type, name, author, total_chapters, total_chars, total_volumes, warnings_count, created_at
          FROM books
-        ORDER BY created_at DESC`,
+        ORDER BY updated_at DESC`,
     )
     .all() as Record<string, unknown>[];
 
   return rows.map((r) => ({
     id: String(r.id),
+    bookType: (r.book_type === 'work' ? 'work' : 'shelf') as BookType,
     name: String(r.name),
     author: r.author === null ? null : String(r.author),
     totalChapters: Number(r.total_chapters),
@@ -135,6 +139,7 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
 
   return {
     id: String(r.id),
+    bookType: (r.book_type === 'work' ? 'work' : 'shelf') as BookType,
     name: String(r.name),
     author: r.author === null ? null : String(r.author),
     nameSource: String(r.name_source) as 'text' | 'filename',
@@ -898,10 +903,10 @@ export async function createWork(input: {
   withTransaction(db, () => {
     db.prepare(
       `INSERT INTO books
-         (id, name, author, name_source, name_from_file, source_file,
+         (id, book_type, name, author, name_source, name_from_file, source_file,
           total_chapters, total_chars, total_volumes, volumes_json,
           front_matter, created_at, updated_at)
-       VALUES (?, ?, ?, 'text', ?, 'manual', 1, 0, 1, ?, ?, ?, ?)`,
+       VALUES (?, 'work', ?, ?, 'text', ?, 'manual', 1, 0, 1, ?, ?, ?, ?)`,
     ).run(
       id,
       name,
@@ -932,10 +937,10 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertBook = db.prepare(
     `INSERT INTO books
-       (id, name, author, name_source, name_from_file, source_file,
+       (id, book_type, name, author, name_source, name_from_file, source_file,
         total_chapters, total_chars, total_volumes, volumes_json,
         warnings_count, warnings_json, front_matter, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, 'shelf', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   const insertChapter = db.prepare(

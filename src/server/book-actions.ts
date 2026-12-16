@@ -31,6 +31,7 @@ export async function createWorkAction(
 
   revalidatePath('/');
   revalidatePath('/books');
+  revalidatePath('/shelf');
   redirect(`/books/${id}/chapters/1`);
 }
 

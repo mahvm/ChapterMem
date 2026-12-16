@@ -10,6 +10,8 @@ const DB_FILE = process.env.CHAPTERMEM_DB ?? path.join(DATA_DIR, 'chaptermem.db'
 const BOOKS_TABLE = `
 CREATE TABLE IF NOT EXISTS books (
   id             TEXT PRIMARY KEY CHECK (length(id) = 16),
+  book_type      TEXT NOT NULL DEFAULT 'shelf'
+                 CHECK (book_type IN ('work','shelf')),
   name           TEXT NOT NULL,
   author         TEXT,
   name_source    TEXT NOT NULL CHECK (name_source IN ('text', 'filename')),
@@ -287,6 +289,14 @@ export function getDb(): DatabaseSync {
 
   db.exec(CHAPTERS_TABLE);
   migrateChaptersTable(db);
+
+  ensureColumn(
+    db,
+    'books',
+    'book_type',
+    "TEXT NOT NULL DEFAULT 'shelf' CHECK (book_type IN ('work','shelf'))",
+  );
+  db.prepare("UPDATE books SET book_type = 'work' WHERE source_file = 'manual'").run();
 
   // 老库补列：草稿版本、工作流状态与压缩元信息
   ensureColumn(db, 'chapters', 'revision', 'INTEGER NOT NULL DEFAULT 0');

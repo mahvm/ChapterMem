@@ -1,14 +1,13 @@
 import Link from 'next/link';
 import { connection } from 'next/server';
 import { formatCount, listBooks } from '@/server/books';
-import { UploadForm } from '../upload-form';
 import { BookCover, WorkspaceShell } from '../workspace-shell';
 
 export const instant = false;
 
 export default async function WorksPage() {
   await connection();
-  const books = await listBooks();
+  const books = (await listBooks()).filter((book) => book.bookType === 'work');
   const totalChars = books.reduce((sum, book) => sum + book.totalChars, 0);
 
   return (
@@ -19,7 +18,7 @@ export default async function WorksPage() {
             我的作品
           </h1>
           <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
-            共 {books.length} 部 · {formatCount(totalChars)}
+            从零新建的小说 · 共 {books.length} 部 · {formatCount(totalChars)}
           </p>
         </div>
         <Link href="/books/new" className="home-top-link">
@@ -27,16 +26,10 @@ export default async function WorksPage() {
         </Link>
       </div>
 
-      <section className="home-card mb-4 p-4 sm:p-5">
-        <h2 className="home-serif mb-3 text-base font-semibold text-zinc-900 dark:text-zinc-100">
-          导入 TXT
-        </h2>
-        <UploadForm />
-      </section>
-
       {books.length === 0 ? (
         <section className="home-card px-4 py-16 text-center">
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">还没有作品。</p>
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">还没有新建的小说。</p>
+          <p className="mt-2 text-xs text-zinc-400">新建作品会自动创建第一卷和第一章。</p>
           <Link href="/books/new" className="home-top-link mt-4 inline-block">
             创建第一部作品
           </Link>

@@ -15,7 +15,7 @@ export function WorkspaceShell({
   active,
   children,
 }: {
-  active: 'home' | 'works';
+  active: 'home' | 'works' | 'shelf';
   children: ReactNode;
 }) {
   return (
@@ -39,6 +39,9 @@ export function WorkspaceShell({
           </Link>
           <Link href="/books" className={active === 'works' ? 'home-nav active' : 'home-nav'}>
             我的作品
+          </Link>
+          <Link href="/shelf" className={active === 'shelf' ? 'home-nav active' : 'home-nav'}>
+            我的书架
           </Link>
           <Link href="/chat" className="home-nav">
             AI 对话
@@ -71,7 +74,10 @@ export function WorkspaceShell({
           </Link>
           <div className="flex gap-2">
             <Link href="/books" className="home-top-link">
-              我的作品
+              作品
+            </Link>
+            <Link href="/shelf" className="home-top-link">
+              书架
             </Link>
             <Link href="/books/new" className="home-top-link">
               新建

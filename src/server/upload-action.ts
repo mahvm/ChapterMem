@@ -49,5 +49,7 @@ export async function uploadNovel(
   const id = await saveBook(data);
 
   revalidatePath('/');
+  revalidatePath('/books');
+  revalidatePath('/shelf');
   redirect(`/books/${id}`);
 }
