@@ -447,7 +447,19 @@ export async function requestStop(id: string): Promise<void> {
   ensureTable();
 
   const active = runtime.jobs.get(id);
-  if (active) active.stopping = true;
+  if (active) {
+    active.stopping = true;
+
+    for (const lane of active.lanes.values()) {
+      const current = lane.current;
+      if (!current) continue;
+      try {
+        lane.child.send({ type: 'abort', jobId: id, generation: current.generation });
+      } catch {
+        // 子进程可能已经退出
+      }
+    }
+  }
 
   getDb()
     .prepare(

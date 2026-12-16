@@ -257,7 +257,7 @@ export function BatchCompress({
               disabled={job.status === 'stopping'}
               className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:border-red-200 hover:text-red-600 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:border-red-900 dark:hover:text-red-400"
             >
-              {job.status === 'stopping' ? '停止中…' : '停止'}
+              {job.status === 'stopping' ? '停止中…' : '停止整批压缩'}
             </button>
           </form>
         </div>
