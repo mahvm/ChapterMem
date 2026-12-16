@@ -68,8 +68,6 @@ async function run(message: RunMessage): Promise<void> {
   const minChars = Math.min(Math.floor(originalChars * ratioMin), Math.max(0, maxChars - 1));
 
   const prompt = buildCompressionPrompt({
-    id: chapter.number ?? message.idx,
-    title: chapter.title || '',
     text: chapter.body,
     maxChars,
     minChars,
@@ -138,7 +136,7 @@ async function run(message: RunMessage): Promise<void> {
     let chars = countChars(content);
     for (let round = 1; round <= maxCorrections && chars > maxChars; round += 1) {
       const over = chars - maxChars;
-      const retry = await callModel(
+      const retriedRaw = await callModel(
         [
           agentTurn,
           { role: 'user', content: prompt },
@@ -156,10 +154,11 @@ async function run(message: RunMessage): Promise<void> {
         round,
       );
 
-      if (!retry) break;
-      const next = countChars(retry);
+      const retried = retriedRaw;
+      if (!retried) break;
+      const next = countChars(retried);
       if (next >= chars) break;
-      content = retry;
+      content = retried;
       chars = next;
     }
 

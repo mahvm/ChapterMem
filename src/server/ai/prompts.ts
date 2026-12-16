@@ -57,16 +57,12 @@ const COMPRESS_TEMPLATE = `## 本次任务角色（由主进程分配）
 
 【输出格式】
 
-第{id}章 {title}
-
 （一段连贯的浓缩叙事，不超过{max_chars}字、不少于{min_chars}字，按原文顺序，保留对话与画面；在不低于下限的前提下，能更短就更短）
 
 【原文】
 {chapter_text}`;
 
 export interface CompressionPromptInput {
-  id: number;
-  title: string;
   text: string;
   /** 字数硬上限（本章字数 × 章上限） */
   maxChars: number;
@@ -77,7 +73,5 @@ export interface CompressionPromptInput {
 export function buildCompressionPrompt(input: CompressionPromptInput): string {
   return COMPRESS_TEMPLATE.replaceAll('{max_chars}', String(input.maxChars))
     .replaceAll('{min_chars}', String(input.minChars))
-    .replaceAll('{id}', String(input.id))
-    .replaceAll('{title}', input.title)
     .replaceAll('{chapter_text}', input.text);
 }

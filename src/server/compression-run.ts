@@ -62,8 +62,6 @@ export async function runCompression(
   );
 
   const prompt = buildCompressionPrompt({
-    id: chapter.number ?? idx,
-    title: chapter.title || '',
     text: chapter.body,
     maxChars,
     minChars,
