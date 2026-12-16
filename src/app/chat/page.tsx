@@ -1,7 +1,12 @@
 import Link from 'next/link';
 import { connection } from 'next/server';
 import { getAiSettings } from '@/server/ai/settings';
-import { getMessages, getSession, listSessions } from '@/server/chat';
+import {
+  countVisibleMessages,
+  getRecentMessages,
+  getSession,
+  listSessions,
+} from '@/server/chat';
 import { listChatFiles } from '@/server/chat-files';
 import { newChatSession, removeChatSession } from '@/server/chat-actions';
 import { ChatPanel } from './ChatPanel';
@@ -20,19 +25,24 @@ export default async function ChatPage({ searchParams }: Props) {
 
   const activeId = sid ?? sessions[0]?.id ?? null;
   const active = activeId ? await getSession(activeId) : null;
-  const [history, files] = active
-    ? await Promise.all([getMessages(active.id), listChatFiles(active.id)])
-    : [[], []];
+  const [history, files, visibleCount] = active
+    ? await Promise.all([
+        getRecentMessages(active.id, 30),
+        listChatFiles(active.id),
+        countVisibleMessages(active.id),
+      ])
+    : [[], [], 0];
 
-  const initialMessages = history
-    .filter((m) => m.content.trim() !== '' || (m.thinking ?? '').trim() !== '')
-    .map((m) => ({
-      role: m.role,
-      content: m.content,
-      thinking: m.thinking ?? undefined,
-      thinkingMs: m.thinkingMs ?? undefined,
-      failed: m.status === 'error',
-    }));
+  const initialMessages = history.map((m) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    thinking: m.thinking ?? undefined,
+    thinkingMs: m.thinkingMs ?? undefined,
+    failed: m.status === 'error',
+  }));
+
+  const initialHasMore = visibleCount > history.length;
 
   return (
     <div className="flex h-dvh w-full">
@@ -105,6 +115,7 @@ export default async function ChatPage({ searchParams }: Props) {
             key={active.id}
             sessionId={active.id}
             initialMessages={initialMessages}
+            initialHasMore={initialHasMore}
             initialFiles={files}
             model={settings.model}
           />

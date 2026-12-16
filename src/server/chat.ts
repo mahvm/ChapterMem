@@ -177,6 +177,63 @@ export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
   return rows.map(toMessage);
 }
 
+const VISIBLE_MESSAGE_SQL = `(content <> '' OR COALESCE(thinking, '') <> '')`;
+
+export async function countVisibleMessages(
+  sessionId: string,
+  beforeId?: number,
+): Promise<number> {
+  ensureChatTables();
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS count
+         FROM chat_messages
+        WHERE session_id = ? AND ${VISIBLE_MESSAGE_SQL}
+          ${beforeId ? 'AND id < ?' : ''}`,
+    )
+    .get(...(beforeId ? [sessionId, beforeId] : [sessionId])) as { count: number };
+  return Number(row.count);
+}
+
+/** 首屏只取最近若干条，避免把整个会话塞进 RSC payload。 */
+export async function getRecentMessages(
+  sessionId: string,
+  limit = 30,
+): Promise<ChatMessage[]> {
+  ensureChatTables();
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM (
+         SELECT * FROM chat_messages
+          WHERE session_id = ? AND ${VISIBLE_MESSAGE_SQL}
+          ORDER BY id DESC LIMIT ?
+       ) ORDER BY id ASC`,
+    )
+    .all(sessionId, safeLimit) as Record<string, unknown>[];
+  return rows.map(toMessage);
+}
+
+/** 按 id 游标向前翻页，加载更早消息。 */
+export async function getMessagesBefore(
+  sessionId: string,
+  beforeId: number,
+  limit = 30,
+): Promise<ChatMessage[]> {
+  ensureChatTables();
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM (
+         SELECT * FROM chat_messages
+          WHERE session_id = ? AND id < ? AND ${VISIBLE_MESSAGE_SQL}
+          ORDER BY id DESC LIMIT ?
+       ) ORDER BY id ASC`,
+    )
+    .all(sessionId, beforeId, safeLimit) as Record<string, unknown>[];
+  return rows.map(toMessage);
+}
+
 export async function appendMessage(input: {
   sessionId: string;
   role: MessageRole;

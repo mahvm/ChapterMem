@@ -14,6 +14,7 @@ export type ChatFileView = {
 };
 
 export type PanelMessage = {
+  id?: number;
   role: 'user' | 'assistant';
   content: string;
   /** 模型的思考过程，浅色折叠展示 */
@@ -26,6 +27,24 @@ export type PanelMessage = {
   failed?: boolean;
 };
 
+function LongText({ text, previewChars = 1200 }: { text: string; previewChars?: number }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= 3000) return <>{text}</>;
+
+  return (
+    <>
+      <span>{expanded ? text : `${text.slice(0, previewChars)}…`}</span>
+      <button
+        type="button"
+        onClick={() => setExpanded((value) => !value)}
+        className="ml-2 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:hover:bg-zinc-900"
+      >
+        {expanded ? '收起' : `展开全文（${text.length} 字）`}
+      </button>
+    </>
+  );
+}
+
 /** 思考块：图标 + 标题 + 折叠箭头，展开后是竖线时间线样式 */
 function ThinkingBlock({
   text,
@@ -36,7 +55,7 @@ function ThinkingBlock({
   pending?: boolean;
   durationMs?: number;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(text.length <= 3000);
   const seconds = durationMs && durationMs > 0 ? Math.max(1, Math.round(durationMs / 1000)) : null;
   const title = pending
     ? '正在思考'
@@ -88,7 +107,7 @@ function ThinkingBlock({
             />
           </span>
           <div className="max-h-80 overflow-y-auto py-1 text-[13px] leading-6 whitespace-pre-wrap text-zinc-500 dark:text-zinc-400">
-            {text}
+            <LongText text={text} />
           </div>
         </div>
       )}
@@ -99,15 +118,19 @@ function ThinkingBlock({
 export function ChatPanel({
   sessionId,
   initialMessages,
+  initialHasMore,
   initialFiles,
   model,
 }: {
   sessionId: string;
   initialMessages: PanelMessage[];
+  initialHasMore: boolean;
   initialFiles: ChatFileView[];
   model: string;
 }) {
   const [messages, setMessages] = useState<PanelMessage[]>(initialMessages);
+  const [hasMore, setHasMore] = useState(initialHasMore);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [thinkingOn, setThinkingOn] = useState(true);
@@ -121,11 +144,44 @@ export function ChatPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages]);
+  }, [messages.length]);
+
+  async function loadOlder() {
+    if (loadingMore || !hasMore) return;
+    const firstId = messages.find((message) => message.id !== undefined)?.id;
+    if (!firstId) return;
+
+    setLoadingMore(true);
+    try {
+      const res = await fetch(
+        `/api/chat/messages?sessionId=${encodeURIComponent(sessionId)}&before=${firstId}&limit=30`,
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        messages: PanelMessage[];
+        hasMore: boolean;
+      };
+
+      const box = scrollRef.current;
+      const previousHeight = box?.scrollHeight ?? 0;
+      const previousTop = box?.scrollTop ?? 0;
+
+      setMessages((list) => [...data.messages, ...list]);
+      setHasMore(data.hasMore);
+
+      requestAnimationFrame(() => {
+        if (!box) return;
+        box.scrollTop = box.scrollHeight - previousHeight + previousTop;
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     return () => abortRef.current?.abort();
@@ -329,8 +385,19 @@ export function ChatPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
+          {hasMore && (
+            <button
+              type="button"
+              onClick={() => void loadOlder()}
+              disabled={loadingMore}
+              className="mx-auto rounded-full border border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900"
+            >
+              {loadingMore ? '加载中…' : '加载更早消息'}
+            </button>
+          )}
+
           {messages.length === 0 && (
             <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
               输入问题开始对话。当前模型：{model}
@@ -341,7 +408,7 @@ export function ChatPanel({
             message.role === 'user' ? (
               <div key={index} className="flex justify-end">
                 <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-zinc-900 px-4 py-2.5 text-sm leading-7 text-white dark:bg-zinc-100 dark:text-zinc-900">
-                  {message.content}
+                  <LongText text={message.content} />
                 </div>
               </div>
             ) : (
@@ -363,7 +430,7 @@ export function ChatPanel({
                           : 'text-zinc-800 dark:text-zinc-200'
                       }`}
                     >
-                      {message.content}
+                      <LongText text={message.content} />
                     </div>
                   ) : message.pending ? (
                     <span className="text-sm text-zinc-400 dark:text-zinc-500">…</span>
