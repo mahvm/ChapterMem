@@ -18,6 +18,23 @@ function percent(part: number, total: number): number {
   return Math.round((part / total) * 100);
 }
 
+function FeatherIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-8" fill="currentColor" aria-hidden="true">
+      <path d="M20.2 3.8c-1.7-1.7-5.3-1.5-8.4 1.6l-1.4 1.4-1.7-.2a6 6 0 0 0-4.4 1.6L2.5 10l2.1.4-1.7 1.7 1.4 1.4 1.7-1.7.4 2.1 1.8-1.8c1.1-1.1 1.6-2.7 1.6-4.4l-.2-1.7 1.4-1.4c3.1-3.1 5.3-4.9 6.4-5.8Z" />
+      <path d="M4 20h16v1H4z" />
+    </svg>
+  );
+}
+
+function RobotIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-8" fill="currentColor" aria-hidden="true">
+      <path d="M12 2a1 1 0 0 1 1 1v1h4a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h4V3a1 1 0 0 1 1-1ZM7 10a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM9 16h6v1H9z" />
+    </svg>
+  );
+}
+
 function linePoints(days: WritingDayStat[], field: 'manual' | 'ai', max: number): string {
   if (days.length === 0) return '';
   return days
@@ -146,39 +163,53 @@ export default async function StatsPage({
           <h2 className="home-serif text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             今日概览
           </h2>
-          <p className="mt-4 text-3xl font-semibold tabular-nums text-zinc-300 dark:text-zinc-700">
-            {stats.todayStat.day.slice(5)}
-          </p>
-          <div className="mt-3">
-            <p className="text-xs text-zinc-400">今日总字数</p>
-            <p className="mt-1 text-4xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-              {formatCount(stats.todayStat.total)}
+          <div className="mt-4 flex items-center justify-between gap-3">
+            <p className="text-4xl font-bold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              {stats.todayStat.day.slice(5)}
             </p>
+            <div className="text-right">
+              <p className="text-xs text-zinc-400">今日总字数</p>
+              <p className="mt-1 text-3xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
+                {formatCount(stats.todayStat.total)}
+                <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
+              </p>
+            </div>
           </div>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
-            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-900 dark:bg-sky-950/30">
-              <p className="text-xs text-sky-700 dark:text-sky-400">古法码字</p>
-              <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                {formatCount(stats.todayStat.manual)}
-                <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
-              </p>
-              <p className="mt-2 text-[11px] text-zinc-400">
-                占今日 {percent(stats.todayStat.manual, stats.todayStat.total)}%
-              </p>
+          <div className="mt-6 flex flex-col gap-3">
+            <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50/50 p-4 dark:border-rose-950 dark:bg-rose-950/20">
+              <div>
+                <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">古法码字</p>
+                <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {formatCount(stats.todayStat.manual)}
+                  <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
+                </p>
+                <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                  {percent(stats.todayStat.manual, stats.todayStat.total)}%
+                </p>
+              </div>
+              <span className="text-rose-300 dark:text-rose-800">
+                <FeatherIcon />
+              </span>
             </div>
-            <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-4 dark:border-violet-900 dark:bg-violet-950/30">
-              <p className="text-xs text-violet-700 dark:text-violet-400">AI 码字</p>
-              <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                {formatCount(stats.todayStat.ai)}
-                <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
-              </p>
-              <p className="mt-2 text-[11px] text-zinc-400">
-                占今日 {percent(stats.todayStat.ai, stats.todayStat.total)}%
-              </p>
+
+            <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
+              <div>
+                <p className="text-sm font-semibold text-zinc-600 dark:text-zinc-300">AI 码字</p>
+                <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {formatCount(stats.todayStat.ai)}
+                  <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  {percent(stats.todayStat.ai, stats.todayStat.total)}%
+                </p>
+              </div>
+              <span className="text-zinc-300 dark:text-zinc-600">
+                <RobotIcon />
+              </span>
             </div>
           </div>
-          <p className="mt-4 text-[11px] text-zinc-400">占比基于今日总字数统计</p>
+          <p className="mt-4 text-[11px] text-zinc-400">* 占比基于今日总字数统计</p>
         </section>
 
         <section className="home-card p-5 xl:col-span-8">
