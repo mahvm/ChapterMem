@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS chapter_versions (
   revision    INTEGER NOT NULL,
   title       TEXT NOT NULL,
   body        TEXT NOT NULL,
+  body_compressed TEXT,
   chars       INTEGER NOT NULL,
+  field       TEXT NOT NULL DEFAULT 'body',
   source      TEXT NOT NULL,
   created_at  TEXT NOT NULL
 );`;
@@ -295,6 +297,8 @@ export function getDb(): DatabaseSync {
 
   db.exec(APP_META_TABLE);
   db.exec(CHAPTER_VERSIONS_TABLE);
+  ensureColumn(db, 'chapter_versions', 'body_compressed', 'TEXT');
+  ensureColumn(db, 'chapter_versions', 'field', "TEXT NOT NULL DEFAULT 'body'");
   db.exec(CHAPTER_VERSIONS_INDEX);
   migrateChapterTitlesAndDropNumber(db);
   migrateCompressedParagraphs(db);

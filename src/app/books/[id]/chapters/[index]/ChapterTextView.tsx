@@ -215,20 +215,24 @@ export function ChapterTextView({
   const {
     titleDraft,
     bodyDraft,
+    bodyCompressedDraft,
     dirty: draftDirty,
     saving: draftSaving,
     error: draftError,
     conflict: draftConflict,
     chars: bodyChars,
+    compressedChars,
     updateTitle,
     updateBody,
     setComposing,
     saveNow,
+    applyExternalBodyCompressed,
   } = useChapterDraftSync({
     bookId,
     idx,
     initialTitle: chapterTitle,
     initialBody: originalBody,
+    initialBodyCompressed: initialContent,
     initialRevision,
   });
   const [view, setView] = useState<View>(initialView);
@@ -258,6 +262,18 @@ export function ChapterTextView({
   useEffect(() => {
     if (manualState?.ok) setEditing(false);
   }, [manualState]);
+
+  useEffect(() => {
+    if (state?.ok) {
+      applyExternalBodyCompressed(state.content ?? '');
+    }
+  }, [state, applyExternalBodyCompressed]);
+
+  useEffect(() => {
+    if (manualState?.ok) {
+      applyExternalBodyCompressed(manualState.content ?? '');
+    }
+  }, [manualState, applyExternalBodyCompressed]);
 
   useEffect(() => {
     try {
@@ -343,7 +359,7 @@ export function ChapterTextView({
     <div onBlur={() => void saveNow()}>
       <ChapterBodyEditor
       value={bodyDraft}
-      onChange={updateBody}
+      onChange={(value) => updateBody('body', value)}
       onComposingChange={setComposing}
       font={font}
       fontSize={fontSize}
@@ -364,34 +380,39 @@ export function ChapterTextView({
   const titleClass =
     'w-full border-0 bg-transparent text-center font-semibold text-zinc-900 placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-700';
 
-  const compressedView = content ? (
-    <>
-      <div className="mx-auto mb-10 text-center" style={{ maxWidth: `${contentWidth}%` }}>
-        <div className={titleClass} style={titleStyle}>
-          {titleDraft}
-        </div>
-      </div>
-      <OriginalText
-        body={content}
-        indent={indent}
-        paragraphSpacing={paragraphSpacing}
+  const compressedEditor = (
+    <div onBlur={() => void saveNow()}>
+      <ChapterBodyEditor
+        value={bodyCompressedDraft}
+        onChange={(value) => updateBody('body_compressed', value)}
+        onComposingChange={setComposing}
+        font={font}
         fontSize={fontSize}
         lineHeight={lineHeight}
         contentWidth={contentWidth}
-        font={font}
+        indent={indent}
+        paragraphSpacing={paragraphSpacing}
       />
-    </>
-  ) : (
-    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-200 px-4 py-12 text-center dark:border-zinc-800">
-      <p className="text-sm text-zinc-500 dark:text-zinc-400">这一章还没有浓缩正文。</p>
-      <button
-        type="button"
-        onClick={() => setActiveTool('compress')}
-        className="rounded-md bg-zinc-900 px-4 py-2 text-xs text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
-      >
-        打开压缩工具
-      </button>
     </div>
+  );
+
+  const compressedView = (
+    <>
+      <div className="mx-auto mb-10 text-center" style={{ maxWidth: `${contentWidth}%` }}>
+        <input
+          value={titleDraft}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onChange={(event) => updateTitle(event.target.value)}
+          onBlur={() => void saveNow()}
+          aria-label="章节标题"
+          placeholder="填写章节标题"
+          className={`${titleClass} outline-none`}
+          style={titleStyle}
+        />
+      </div>
+      {compressedEditor}
+    </>
   );
 
   return (
@@ -437,7 +458,9 @@ export function ChapterTextView({
             <button
               type="button"
               title="清除空行和段首空格，整理换行"
-              onClick={() => updateBody(formatChapterBody(bodyDraft))}
+              onClick={() =>
+                updateBody(view === 'compressed' ? 'body_compressed' : 'body', formatChapterBody(view === 'compressed' ? bodyCompressedDraft : bodyDraft))
+              }
               className="rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
             >
               整理排版
@@ -495,7 +518,7 @@ export function ChapterTextView({
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 浓缩版
               </div>
-              {compressedView}
+              {compressedEditor}
             </div>
             <div className="min-w-0">
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
@@ -517,7 +540,10 @@ export function ChapterTextView({
 
         <footer className="flex h-8 shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-50/80 px-4 text-[11px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-500">
           <div className="flex items-center gap-3">
-            <span className="tabular-nums">正文 {bodyChars} 字</span>
+            <span className="tabular-nums">
+              {view === 'compressed' ? '浓缩正文' : '正文'}{' '}
+              {view === 'compressed' ? compressedChars : bodyChars} 字
+            </span>
             <span className="hidden sm:inline">{TABS.find((tab) => tab.value === view)?.label}</span>
           </div>
           <div className="flex items-center gap-3">

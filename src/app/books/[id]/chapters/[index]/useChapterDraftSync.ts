@@ -6,6 +6,7 @@ import { CHAPTER_TITLE_EVENT } from './chapter-title-events';
 type DraftSnapshot = {
   title: string;
   body: string;
+  bodyCompressed: string | null;
   baseRevision: number;
 };
 
@@ -16,14 +17,22 @@ type SaveResult = {
   revision: number;
   title: string;
   body: string;
+  bodyCompressed: string | null;
   chars: number;
   error?: string;
 };
 
+export type DraftBodyField = 'body' | 'body_compressed';
+
 const SAVE_DELAY_MS = 160;
 
 function sameDraft(a: DraftSnapshot, b: DraftSnapshot): boolean {
-  return a.title === b.title && a.body === b.body && a.baseRevision === b.baseRevision;
+  return (
+    a.title === b.title &&
+    a.body === b.body &&
+    a.bodyCompressed === b.bodyCompressed &&
+    a.baseRevision === b.baseRevision
+  );
 }
 
 export function useChapterDraftSync({
@@ -31,16 +40,19 @@ export function useChapterDraftSync({
   idx,
   initialTitle,
   initialBody,
+  initialBodyCompressed,
   initialRevision,
 }: {
   bookId: string;
   idx: number;
   initialTitle: string;
   initialBody: string;
+  initialBodyCompressed: string | null;
   initialRevision: number;
 }) {
   const [titleDraft, setTitleDraft] = useState(initialTitle);
   const [bodyDraft, setBodyDraft] = useState(initialBody);
+  const [bodyCompressedDraft, setBodyCompressedDraft] = useState(initialBodyCompressed ?? '');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,11 +62,13 @@ export function useChapterDraftSync({
   const currentRef = useRef<DraftSnapshot>({
     title: initialTitle,
     body: initialBody,
+    bodyCompressed: initialBodyCompressed,
     baseRevision: initialRevision,
   });
   const savedRef = useRef<DraftSnapshot>({
     title: initialTitle,
     body: initialBody,
+    bodyCompressed: initialBodyCompressed,
     baseRevision: initialRevision,
   });
   const revisionRef = useRef(initialRevision);
@@ -115,6 +129,7 @@ export function useChapterDraftSync({
       savedRef.current = {
         title: result.title,
         body: result.body,
+        bodyCompressed: result.bodyCompressed,
         baseRevision: result.revision,
       };
       currentRef.current = {
@@ -169,9 +184,10 @@ export function useChapterDraftSync({
   );
 
   const updateBody = useCallback(
-    (body: string) => {
-      currentRef.current = { ...currentRef.current, body };
-      setBodyDraft(body);
+    (field: DraftBodyField, value: string) => {
+      currentRef.current = { ...currentRef.current, [field]: value };
+      if (field === 'body') setBodyDraft(value);
+      else setBodyCompressedDraft(value);
       markDirty();
     },
     [markDirty],
@@ -228,16 +244,32 @@ export function useChapterDraftSync({
     };
   }, [flushBeacon]);
 
+  const applyExternalBodyCompressed = useCallback(
+    (value: string | null) => {
+      const next = value ?? '';
+      currentRef.current = { ...currentRef.current, bodyCompressed: next };
+      savedRef.current = { ...savedRef.current, bodyCompressed: next };
+      setBodyCompressedDraft(next);
+      const nextDirty = !sameDraft(currentRef.current, savedRef.current);
+      dirtyRef.current = nextDirty;
+      setDirty(nextDirty);
+    },
+    [],
+  );
+
   return {
     titleDraft,
     bodyDraft,
+    bodyCompressedDraft,
     dirty,
     saving,
     error,
     conflict,
     chars: bodyDraft.replace(/\s/g, '').length,
+    compressedChars: bodyCompressedDraft.replace(/\s/g, '').length,
     updateTitle,
     updateBody,
+    applyExternalBodyCompressed,
     setComposing,
     saveNow,
   };

@@ -14,7 +14,7 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ error: '章节位置无效' }, { status: 400 });
   }
 
-  let payload: { title?: unknown; body?: unknown; baseRevision?: unknown };
+  let payload: { title?: unknown; body?: unknown; bodyCompressed?: unknown; baseRevision?: unknown };
   try {
     payload = (await request.json()) as typeof payload;
   } catch {
@@ -23,6 +23,9 @@ export async function POST(request: Request, { params }: Params) {
 
   const title = String(payload.title ?? '');
   const body = String(payload.body ?? '');
+  const bodyCompressed = payload.bodyCompressed === null || payload.bodyCompressed === undefined
+    ? null
+    : String(payload.bodyCompressed);
   const baseRevision = Number(payload.baseRevision ?? 0);
 
   if (title.length > 120) {
@@ -36,7 +39,14 @@ export async function POST(request: Request, { params }: Params) {
   }
 
   try {
-    const result = await saveChapterDraft({ bookId: id, idx, title, body, baseRevision });
+    const result = await saveChapterDraft({
+      bookId: id,
+      idx,
+      title,
+      body,
+      bodyCompressed,
+      baseRevision,
+    });
 
     revalidatePath(`/books/${id}`);
     revalidatePath(`/books/${id}/chapters/${idx}`);

@@ -74,6 +74,7 @@ export type ChapterDraftSaveResult = {
   revision: number;
   title: string;
   body: string;
+  bodyCompressed: string | null;
   chars: number;
 };
 
@@ -199,21 +200,25 @@ function insertChapterVersion(
     revision: number;
     title: string;
     body: string;
+    bodyCompressed: string | null;
     chars: number;
+    field: 'body' | 'body_compressed' | 'both';
     source: 'auto' | 'conflict';
   },
 ): void {
   db.prepare(
     `INSERT INTO chapter_versions
-       (book_id, idx, revision, title, body, chars, source, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       (book_id, idx, revision, title, body, body_compressed, chars, field, source, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.bookId,
     input.idx,
     input.revision,
     input.title,
     input.body,
+    input.bodyCompressed,
     input.chars,
+    input.field,
     input.source,
     nowIso(),
   );
@@ -224,26 +229,36 @@ export async function saveChapterDraft(input: {
   idx: number;
   title: string;
   body: string;
+  bodyCompressed: string | null;
   baseRevision: number;
 }): Promise<ChapterDraftSaveResult> {
   const db = getDb();
   const chars = input.body.replace(/\s/g, '').length;
+  const compressedChars = input.bodyCompressed?.replace(/\s/g, '').length ?? 0;
 
   const bookRow = db
     .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
     .get(input.bookId) as { compression_ratio_max?: number } | undefined;
   const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
   const ratioMax = chapterRatioMax(input.body, chars, bookMax);
+  const compressionRatio =
+    chars > 0 ? Math.min(1, Math.max(0.01, compressedChars / chars)) : 1;
 
   return withTransaction(db, () => {
     const row = db
       .prepare(
-        `SELECT title, body, revision, chars
+        `SELECT title, body, body_compressed, revision, chars
            FROM chapters
           WHERE book_id = ? AND idx = ?`,
       )
       .get(input.bookId, input.idx) as
-      | { title: string; body: string; revision: number; chars: number }
+      | {
+          title: string;
+          body: string;
+          body_compressed: string | null;
+          revision: number;
+          chars: number;
+        }
       | undefined;
 
     if (!row) {
@@ -253,6 +268,7 @@ export async function saveChapterDraft(input: {
     const current = {
       title: String(row.title),
       body: String(row.body),
+      bodyCompressed: row.body_compressed === null ? null : String(row.body_compressed),
       revision: Number(row.revision),
       chars: Number(row.chars),
     };
@@ -264,7 +280,9 @@ export async function saveChapterDraft(input: {
         revision: input.baseRevision + 1,
         title: input.title,
         body: input.body,
+        bodyCompressed: input.bodyCompressed,
         chars,
+        field: 'both',
         source: 'conflict',
       });
       return {
@@ -274,27 +292,63 @@ export async function saveChapterDraft(input: {
         revision: current.revision,
         title: current.title,
         body: current.body,
+        bodyCompressed: current.bodyCompressed,
         chars: current.chars,
       };
     }
 
-    if (current.title === input.title && current.body === input.body) {
+    const titleChanged = current.title !== input.title;
+    const bodyChanged = current.body !== input.body;
+    const compressedChanged =
+      (current.bodyCompressed ?? '') !== (input.bodyCompressed ?? '');
+
+    if (!titleChanged && !bodyChanged && !compressedChanged) {
       return {
         ok: true,
         saved: false,
         revision: current.revision,
         title: current.title,
         body: current.body,
+        bodyCompressed: current.bodyCompressed,
         chars: current.chars,
       };
     }
 
     const revision = current.revision + 1;
+    const finalChars = bodyChanged ? chars : current.chars;
+
+    let finalCompressionRatio: number | null = null;
+    if (compressedChanged && input.bodyCompressed === null) {
+      finalCompressionRatio = 1;
+    } else if (
+      input.bodyCompressed !== null &&
+      (bodyChanged || compressedChanged)
+    ) {
+      finalCompressionRatio = compressionRatio;
+    }
+
+    const sets = ['title = ?', 'revision = ?'];
+    const values: (string | number | null)[] = [input.title, revision];
+
+    if (bodyChanged) {
+      sets.push('body = ?', 'chars = ?', 'compression_ratio_max = ?');
+      values.push(input.body, chars, ratioMax);
+    }
+    if (compressedChanged) {
+      sets.push('body_compressed = ?');
+      values.push(input.bodyCompressed);
+    }
+    if (finalCompressionRatio !== null) {
+      sets.push('compression_ratio = ?');
+      values.push(finalCompressionRatio);
+    }
+
+    values.push(input.bookId, input.idx);
     db.prepare(
       `UPDATE chapters
-          SET title = ?, body = ?, chars = ?, revision = ?, compression_ratio_max = ?
+          SET ${sets.join(', ')}
         WHERE book_id = ? AND idx = ?`,
-    ).run(input.title, input.body, chars, revision, ratioMax, input.bookId, input.idx);
+    ).run(...values);
 
     const lastVersion = db
       .prepare(
@@ -315,7 +369,9 @@ export async function saveChapterDraft(input: {
         revision,
         title: input.title,
         body: input.body,
+        bodyCompressed: input.bodyCompressed,
         chars,
+        field: bodyChanged && compressedChanged ? 'both' : compressedChanged ? 'body_compressed' : 'body',
         source: 'auto',
       });
     }
@@ -333,7 +389,8 @@ export async function saveChapterDraft(input: {
       revision,
       title: input.title,
       body: input.body,
-      chars,
+      bodyCompressed: input.bodyCompressed,
+      chars: finalChars,
     };
   });
 }
