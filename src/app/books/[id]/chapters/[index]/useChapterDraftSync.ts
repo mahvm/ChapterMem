@@ -26,6 +26,14 @@ type SaveResult = {
 };
 
 export type DraftBodyField = 'body' | 'body_compressed';
+export type DraftSource = 'manual' | 'ai';
+
+export type DraftSourceEvent = {
+  field: DraftBodyField;
+  source: DraftSource;
+  chars: number;
+  note: string;
+};
 
 const SAVE_DELAY_MS = 160;
 
@@ -81,6 +89,7 @@ export function useChapterDraftSync({
   const pendingRef = useRef(false);
   const composingRef = useRef(false);
   const conflictRef = useRef(false);
+  const sourceEventsRef = useRef<DraftSourceEvent[]>([]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -111,7 +120,7 @@ export function useChapterDraftSync({
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(snapshot),
+        body: JSON.stringify({ ...snapshot, sourceEvents: sourceEventsRef.current }),
         keepalive: true,
       });
       const result = (await response.json()) as SaveResult;
@@ -128,6 +137,7 @@ export function useChapterDraftSync({
         return;
       }
 
+      sourceEventsRef.current = [];
       revisionRef.current = result.revision;
       savedRef.current = {
         title: result.title,
@@ -198,8 +208,38 @@ export function useChapterDraftSync({
   );
 
   const updateBody = useCallback(
-    (field: DraftBodyField, value: string) => {
+    (field: DraftBodyField, value: string, source: DraftSource = 'manual') => {
       const snapshotKey: keyof DraftSnapshot = field === 'body' ? 'body' : 'bodyCompressed';
+      const before = String(currentRef.current[snapshotKey] ?? '');
+      const added = value.replace(/\s/g, '').length - before.replace(/\s/g, '').length;
+
+      if (added > 0) {
+        sourceEventsRef.current.push({
+          field,
+          source,
+          chars: added,
+          note: source === 'ai' ? 'AI 写入正文' : '人工输入',
+        });
+      }
+
+      currentRef.current = { ...currentRef.current, [snapshotKey]: value };
+      if (field === 'body') setBodyDraft(value);
+      else setBodyCompressedDraft(value);
+      markDirty();
+    },
+    [markDirty],
+  );
+
+  const applyAiBody = useCallback(
+    (field: DraftBodyField, value: string, note = 'AI 写入正文') => {
+      const snapshotKey: keyof DraftSnapshot = field === 'body' ? 'body' : 'bodyCompressed';
+      const before = String(currentRef.current[snapshotKey] ?? '');
+      const added = value.replace(/\s/g, '').length - before.replace(/\s/g, '').length;
+
+      if (added > 0) {
+        sourceEventsRef.current.push({ field, source: 'ai', chars: added, note });
+      }
+
       currentRef.current = { ...currentRef.current, [snapshotKey]: value };
       if (field === 'body') setBodyDraft(value);
       else setBodyCompressedDraft(value);
@@ -225,7 +265,7 @@ export function useChapterDraftSync({
       ...currentRef.current,
       baseRevision: revisionRef.current,
     };
-    const payload = JSON.stringify(snapshot);
+    const payload = JSON.stringify({ ...snapshot, sourceEvents: sourceEventsRef.current });
 
     if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
       navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
@@ -240,6 +280,7 @@ export function useChapterDraftSync({
 
     savedRef.current = snapshot;
     currentRef.current = snapshot;
+    sourceEventsRef.current = [];
     dirtyRef.current = false;
     setDirty(false);
   }, [clearTimer, url]);
@@ -284,6 +325,7 @@ export function useChapterDraftSync({
     compressedChars: bodyCompressedDraft.replace(/\s/g, '').length,
     updateTitle,
     updateBody,
+    applyAiBody,
     applyExternalBodyCompressed,
     setComposing,
     saveNow,

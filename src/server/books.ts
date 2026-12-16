@@ -240,6 +240,13 @@ export async function saveChapterDraft(input: {
   body: string;
   bodyCompressed: string | null;
   baseRevision: number;
+  /** 每次修改的来源，字段只决定写哪里，source 决定计入人工还是 AI。 */
+  sourceEvents?: {
+    field: 'body' | 'body_compressed';
+    source: 'manual' | 'ai';
+    chars: number;
+    note?: string;
+  }[];
 }): Promise<ChapterDraftSaveResult> {
   const db = getDb();
   const chars = input.body.replace(/\s/g, '').length;
@@ -323,30 +330,6 @@ export async function saveChapterDraft(input: {
       };
     }
 
-    if (bodyChanged) {
-      recordWritingEvent({
-        bookId: input.bookId,
-        idx: input.idx,
-        source: 'manual',
-        chars: Math.max(0, chars - current.chars),
-        note: '正文输入',
-      });
-    }
-
-    if (compressedChanged && input.bodyCompressed !== null) {
-      recordWritingEvent({
-        bookId: input.bookId,
-        idx: input.idx,
-        source: 'manual',
-        chars: Math.max(
-          0,
-          (input.bodyCompressed ?? '').replace(/\s/g, '').length -
-            (current.bodyCompressed ?? '').replace(/\s/g, '').length,
-        ),
-        note: '手工编辑浓缩正文',
-      });
-    }
-
     const revision = current.revision + 1;
     const finalChars = bodyChanged ? chars : current.chars;
 
@@ -415,6 +398,16 @@ export async function saveChapterDraft(input: {
               updated_at = ?
         WHERE id = ?`,
     ).run(input.bookId, nowIso(), input.bookId);
+
+    for (const event of input.sourceEvents ?? []) {
+      recordWritingEvent({
+        bookId: input.bookId,
+        idx: input.idx,
+        source: event.source,
+        chars: event.chars,
+        note: event.note,
+      });
+    }
 
     return {
       ok: true,
