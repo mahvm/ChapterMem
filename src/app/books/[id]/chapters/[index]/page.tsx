@@ -6,10 +6,9 @@ import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/boo
 import { getCompression } from '@/server/compression';
 import { listAgents } from '@/server/discussions';
 import { formatChapterTitle } from '@/server/parse/chapter-title';
-import { ChapterTocScroller } from './ChapterTocScroller';
+import { ChapterSidebar } from './ChapterSidebar';
 import { ChapterTitleText } from './ChapterTitleText';
 import { ChapterTextView } from './ChapterTextView';
-import { TocToggle } from './TocToggle';
 
 export const instant = false;
 
@@ -79,61 +78,15 @@ export default async function ChapterPage({ params }: Props) {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="toc-aside sticky top-12 hidden h-[calc(100vh-3rem)] w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
-          <div className="toc-head border-b border-zinc-200 px-4 py-4 dark:border-zinc-800">
-          <div className="flex items-center justify-between gap-2">
-            <Link
-              href={base}
-              className="toc-collapsible text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            >
-              ← 返回目录
-            </Link>
-            <TocToggle />
-          </div>
-          <p className="toc-collapsible mt-3 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            {book.name}
-          </p>
-          {book.author && (
-            <p className="toc-collapsible mt-1 truncate text-xs text-zinc-400 dark:text-zinc-500">
-              {book.author}
-            </p>
-          )}
-          <p className="toc-collapsible mt-1 text-xs text-zinc-400 dark:text-zinc-500">
-            {total} 章
-          </p>
-        </div>
-
-        <nav
-          data-toc-scroll
-          className="toc-collapsible flex-1 overflow-y-auto px-2 py-3 text-sm"
-        >
-          <ul>
-            {chapters.map((item) => {
-              const active = item.idx === current;
-              return (
-                <li key={item.idx} id={`toc-${item.idx}`}>
-                  <Link
-                    href={`${base}/chapters/${item.idx}`}
-                    aria-current={active ? 'page' : undefined}
-                    className="toc-link"
-                  >
-                    <ChapterTitleText
-                      bookId={id}
-                      idx={item.idx}
-                      kind={item.kind}
-                      initialTitle={item.title}
-                      className="toc-name"
-                    />
-                    <span className="toc-chars">{item.chars}</span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-
-        <ChapterTocScroller activeId={`toc-${current}`} />
-      </aside>
+        <ChapterSidebar
+          bookId={id}
+          base={base}
+          bookName={book.name}
+          author={book.author}
+          volumes={book.volumes}
+          chapters={chapters}
+          current={current}
+        />
 
       <main className="min-w-0 flex-1 overflow-hidden">
         <ChapterTextView

@@ -1,7 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CHAPTER_TITLE_EVENT } from './chapter-title-events';
+import {
+  CHAPTER_CHARS_EVENT,
+  CHAPTER_TITLE_EVENT,
+} from './chapter-title-events';
 
 type DraftSnapshot = {
   title: string;
@@ -166,8 +169,19 @@ export function useChapterDraftSync({
     const next = !sameDraft(currentRef.current, savedRef.current);
     dirtyRef.current = next;
     setDirty(next);
+
+    window.dispatchEvent(
+      new CustomEvent(CHAPTER_CHARS_EVENT, {
+        detail: {
+          bookId,
+          idx,
+          chars: currentRef.current.body.replace(/\s/g, '').length,
+        },
+      }),
+    );
+
     scheduleSave();
-  }, [scheduleSave]);
+  }, [bookId, idx, scheduleSave]);
 
   const updateTitle = useCallback(
     (title: string) => {

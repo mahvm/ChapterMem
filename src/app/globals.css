@@ -117,6 +117,12 @@
   color: var(--toc-num-fg);
 }
 
+/* 章节目录侧栏 */
+.toc-aside {
+  position: relative;
+  width: var(--toc-width, 280px);
+}
+
 /* 章节目录条目 */
 .toc-link {
   display: flex;
@@ -136,10 +142,41 @@
   color: var(--toc-hover-fg);
 }
 
-.toc-link[aria-current='page'] {
-  background: var(--toc-active-bg);
+.toc-link[aria-current='page'],
+.toc-link-active {
+  position: relative;
+  background: linear-gradient(
+    90deg,
+    var(--toc-active-bg) 0%,
+    var(--toc-hover-bg) 100%
+  );
   color: var(--toc-active-fg);
   font-weight: 500;
+}
+
+.toc-link-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  width: 2px;
+  border-radius: 999px;
+  background: #0ea5e9;
+}
+
+.toc-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  z-index: 10;
+  width: 4px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.toc-resize-handle:hover {
+  background: rgb(14 165 233 / 0.35);
 }
 
 .toc-num {
