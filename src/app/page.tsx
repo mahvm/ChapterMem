@@ -161,7 +161,7 @@ export default async function Home() {
 
   const totalChapters = works.reduce((sum, book) => sum + book.totalChapters, 0);
   const totalChars = works.reduce((sum, book) => sum + book.totalChars, 0);
-  const warnings = works.reduce((sum, book) => sum + book.warningsCount, 0);
+  const warnings = shelfBooks.reduce((sum, book) => sum + book.warningsCount, 0);
 
   return (
     <WorkspaceShell active="home">
@@ -253,9 +253,9 @@ export default async function Home() {
                 </p>
               </div>
               <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950">
-                <p className="text-[11px] text-zinc-400">书架资料</p>
+                <p className="text-[11px] text-zinc-400">解析告警</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {shelfBooks.length}
+                  {warnings}
                 </p>
               </div>
             </div>
