@@ -3,11 +3,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { formatCount, getBookMeta, listChapters } from '@/server/books';
-import { listAgents } from '@/server/discussions';
 
 import { chapterLabel } from '@/server/parse/novel';
-import { countPending, getActiveJob, getLatestJob, listErrors } from '@/server/compression-jobs';
-import { BatchCompress } from './BatchCompress';
+import { countPending, getActiveJob } from '@/server/compression-jobs';
 
 export const instant = false;
 
@@ -25,30 +23,11 @@ export default async function BookPage({ params }: Props) {
   const book = await getBookMeta(id);
   if (!book) notFound();
 
-  const [chapters, activeJob, latestJob, pendingCount, agents] = await Promise.all([
+  const [chapters, activeJob, pendingCount] = await Promise.all([
     listChapters(id),
     getActiveJob(id),
-    getLatestJob(id),
     countPending(id),
-    listAgents(),
   ]);
-
-  const job = activeJob ?? latestJob;
-  const jobErrors = job ? await listErrors(job.id) : [];
-
-  const jobView = job
-    ? {
-        id: job.id,
-        status: job.status,
-        total: job.total,
-        done: job.done,
-        failed: job.failed,
-        currentIdx: job.currentIdx,
-        concurrency: job.concurrency,
-        agentIds: job.agentIds,
-        activeIdxs: job.activeIdxs,
-      }
-    : null;
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
@@ -96,6 +75,12 @@ export default async function BookPage({ params }: Props) {
             导出浓缩版
           </a>
           <Link
+            href={`/books/${id}/compress`}
+            className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-500"
+          >
+            压缩工作台
+          </Link>
+          <Link
             href={`/books/${id}/chapters/new`}
             className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
           >
@@ -104,18 +89,23 @@ export default async function BookPage({ params }: Props) {
         </div>
       </header>
 
-      <section className="mb-8">
-        <BatchCompress
-          bookId={id}
-          initialJob={jobView}
-          pendingCount={pendingCount}
-          errors={jobErrors}
-          agents={agents.map((agent) => ({
-            id: agent.id,
-            name: agent.name,
-            model: agent.model,
-          }))}
-          />
+      <section className="mb-8 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-100">章节压缩</p>
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              待压缩 {pendingCount} 章
+              {activeJob &&
+                ` · 正在运行：${activeJob.done}/${activeJob.total}（失败 ${activeJob.failed}）`}
+            </p>
+          </div>
+          <Link
+            href={`/books/${id}/compress`}
+            className="rounded-md border border-zinc-200 px-3 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            打开压缩工作台 →
+          </Link>
+        </div>
       </section>
 
       <ol className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-3 lg:grid-cols-4">

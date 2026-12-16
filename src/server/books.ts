@@ -495,6 +495,23 @@ export async function getBookWarnings(id: string): Promise<WarningView[]> {
   });
 }
 
+export async function listCompressionChapterStatus(
+  bookId: string,
+): Promise<{ idx: number; compressed: boolean }[]> {
+  const rows = getDb()
+    .prepare(
+      `SELECT idx, body_compressed IS NOT NULL AND length(body_compressed) > 0 AS compressed
+         FROM chapters
+        WHERE book_id = ?
+        ORDER BY idx ASC`,
+    )
+    .all(bookId) as { idx: number; compressed: number }[];
+  return rows.map((row) => ({
+    idx: Number(row.idx),
+    compressed: Number(row.compressed) === 1,
+  }));
+}
+
 /** 目录用：只取轻字段，不读正文 */
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()

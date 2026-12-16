@@ -32,7 +32,13 @@ export function BatchCompress({
   bookId: string;
   initialJob: JobView;
   pendingCount: number;
-  agents: { id: string; name: string; model: string }[];
+  agents: {
+    id: string;
+    name: string;
+    model: string;
+    thinking?: boolean;
+    maxOutputTokens?: number;
+  }[];
   errors: {
     id: number;
     idx: number;
@@ -157,8 +163,15 @@ export function BatchCompress({
                     }}
                     className="size-3"
                   />
-                  {agent.name}
-                  <span className="text-[10px] opacity-70">{agent.model}</span>
+                  <span className="flex flex-col leading-4">
+                    <span>{agent.name}</span>
+                    <span className="text-[10px] opacity-70">
+                      {agent.model} · {agent.thinking ? '思考' : '不思考'} ·{' '}
+                      {agent.maxOutputTokens && agent.maxOutputTokens > 0
+                        ? `输出 ${agent.maxOutputTokens}`
+                        : '输出不限'}
+                    </span>
+                  </span>
                 </label>
               );
             })}
