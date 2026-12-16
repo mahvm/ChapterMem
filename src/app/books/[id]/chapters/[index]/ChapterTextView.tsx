@@ -5,9 +5,7 @@ import { useFormStatus } from 'react-dom';
 import {
   compressChapter,
   removeCompression,
-  saveManualCompression,
   type CompressionState,
-  type ManualCompressionState,
 } from '@/server/compression-actions';
 import {
   FONT_PRESETS,
@@ -41,41 +39,36 @@ function RunButton({ hasContent, disabled }: { hasContent: boolean; disabled?: b
 }
 
 function ManualEditor({
-  action,
-  bookId,
-  idx,
-  draft,
-  onDraftChange,
+  value,
+  onChange,
+  onSave,
   onCancel,
+  saving,
 }: {
-  action: (payload: FormData) => void;
-  bookId: string;
-  idx: number;
-  draft: string;
-  onDraftChange: (value: string) => void;
+  value: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
   onCancel: () => void;
+  saving: boolean;
 }) {
-  const { pending } = useFormStatus();
-
   return (
-    <form action={action} className="flex flex-col gap-2">
-      <input type="hidden" name="bookId" value={bookId} />
-      <input type="hidden" name="idx" value={idx} />
+    <div className="flex flex-col gap-2">
       <textarea
-        name="content"
-        value={draft}
-        onChange={(event) => onDraftChange(event.target.value)}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={onSave}
         rows={10}
         placeholder="把手工整理的浓缩正文粘贴到这里"
         className="w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm leading-7 text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600"
       />
       <div className="flex items-center gap-2">
         <button
-          type="submit"
-          disabled={pending || !draft.trim()}
+          type="button"
+          onClick={onSave}
+          disabled={saving || !value.trim()}
           className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
         >
-          {pending ? '保存中…' : '保存浓缩正文'}
+          {saving ? '保存中…' : '保存浓缩正文'}
         </button>
         <button
           type="button"
@@ -85,7 +78,7 @@ function ManualEditor({
           取消
         </button>
       </div>
-    </form>
+    </div>
   );
 }
 
@@ -208,10 +201,6 @@ export function ChapterTextView({
   initialView?: View;
 }) {
   const [state, action] = useActionState<CompressionState, FormData>(compressChapter, null);
-  const [manualState, manualAction] = useActionState<ManualCompressionState, FormData>(
-    saveManualCompression,
-    null,
-  );
   const {
     titleDraft,
     bodyDraft,
@@ -240,7 +229,6 @@ export function ChapterTextView({
     null,
   );
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(initialContent ?? '');
   const [indent, setIndent] = useState(true);
   const [paragraphSpacing, setParagraphSpacing] = useState(true);
   const [fontSize, setFontSize] = useState(17);
@@ -260,20 +248,10 @@ export function ChapterTextView({
   );
 
   useEffect(() => {
-    if (manualState?.ok) setEditing(false);
-  }, [manualState]);
-
-  useEffect(() => {
     if (state?.ok) {
       applyExternalBodyCompressed(state.content ?? '');
     }
   }, [state, applyExternalBodyCompressed]);
-
-  useEffect(() => {
-    if (manualState?.ok) {
-      applyExternalBodyCompressed(manualState.content ?? '');
-    }
-  }, [manualState, applyExternalBodyCompressed]);
 
   useEffect(() => {
     try {
@@ -308,42 +286,18 @@ export function ChapterTextView({
     );
   }, [typographyLoaded, indent, paragraphSpacing, fontSize, lineHeight, contentWidth, font]);
 
-  const saved = manualState?.ok
-    ? {
-        content: manualState.content ?? initialContent,
-        chars: manualState.chars ?? initialChars,
-        ratio: manualState.ratio ?? initialRatio,
-      }
-    : state?.ok
-      ? {
-          content: state.content ?? initialContent,
-          chars: state.chars ?? initialChars,
-          ratio: state.chars && originalChars > 0 ? state.chars / originalChars : initialRatio,
-        }
-      : {
-          content: initialContent,
-          chars: initialChars,
-          ratio: initialRatio,
-        };
-
-  const content = saved.content;
-  const chars = saved.chars;
-  const ratio = saved.ratio !== null ? Math.round(saved.ratio * 100) : null;
-  const shownAgentName = manualState?.ok
-    ? '手工填写'
-    : state?.ok
-      ? (state.agentName ?? '未记录智能体')
-      : (initialAgentName ?? '未记录智能体');
-  const shownModel = manualState?.ok
-    ? '手工填写'
-    : state?.ok
-      ? (state.model ?? '未记录')
-      : (initialModel ?? '未记录');
-  const shownThinking = manualState?.ok
-    ? false
-    : state?.ok
-      ? (state.thinking ?? false)
-      : initialThinking;
+  const content = bodyCompressedDraft || null;
+  const chars = compressedChars;
+  const savedRatio =
+    state?.ok && state.chars && originalChars > 0
+      ? state.chars / originalChars
+      : initialRatio;
+  const ratio = savedRatio !== null ? Math.round(savedRatio * 100) : null;
+  const shownAgentName = state?.ok
+    ? (state.agentName ?? '未记录智能体')
+    : (initialAgentName ?? '未记录智能体');
+  const shownModel = state?.ok ? (state.model ?? '未记录') : (initialModel ?? '未记录');
+  const shownThinking = state?.ok ? (state.thinking ?? false) : initialThinking;
 
   const saveLabel = draftConflict
     ? '版本冲突，草稿已保留'
@@ -361,6 +315,7 @@ export function ChapterTextView({
       value={bodyDraft}
       onChange={(value) => updateBody('body', value)}
       onComposingChange={setComposing}
+      onBlur={() => void saveNow()}
       font={font}
       fontSize={fontSize}
       lineHeight={lineHeight}
@@ -386,6 +341,7 @@ export function ChapterTextView({
         value={bodyCompressedDraft}
         onChange={(value) => updateBody('body_compressed', value)}
         onComposingChange={setComposing}
+        onBlur={() => void saveNow()}
         font={font}
         fontSize={fontSize}
         lineHeight={lineHeight}
@@ -432,7 +388,10 @@ export function ChapterTextView({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setView(tab.value)}
+                onClick={() => {
+                  void saveNow();
+                  setView(tab.value);
+                }}
                 className={`border-r border-zinc-200 px-4 py-2 text-xs transition-colors last:border-r-0 dark:border-zinc-800 ${
                   active
                     ? 'border-b-2 border-b-sky-600 bg-white font-medium text-zinc-900 dark:border-b-sky-500 dark:bg-zinc-900 dark:text-zinc-50'
@@ -703,10 +662,10 @@ export function ChapterTextView({
                   <div className="mb-4 rounded-lg bg-zinc-50 p-3 text-[11px] leading-6 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
                     <div className="flex items-center gap-2">
                       <QualityBadge
-                        ratio={saved.ratio}
+                        ratio={savedRatio}
                         ratioMin={ratioMin}
                         ratioMax={ratioMax}
-                        isManual={Boolean(manualState?.ok)}
+                        isManual={false}
                       />
                       <span>{chars} 字 / 原文 {originalChars} 字</span>
                     </div>
@@ -719,12 +678,11 @@ export function ChapterTextView({
 
                 {editing ? (
                   <ManualEditor
-                    action={manualAction}
-                    bookId={bookId}
-                    idx={idx}
-                    draft={draft}
-                    onDraftChange={setDraft}
+                    value={bodyCompressedDraft}
+                    onChange={(value) => updateBody('body_compressed', value)}
+                    onSave={() => void saveNow()}
                     onCancel={() => setEditing(false)}
+                    saving={draftSaving}
                   />
                 ) : (
                   <div className="flex flex-col gap-3">
@@ -752,10 +710,7 @@ export function ChapterTextView({
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setDraft(content ?? '');
-                        setEditing(true);
-                      }}
+                      onClick={() => setEditing(true)}
                       className="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
                     >
                       手工编辑
@@ -784,9 +739,6 @@ export function ChapterTextView({
 
                 {state?.error && (
                   <p className="mt-3 text-xs text-red-600 dark:text-red-400">{state.error}</p>
-                )}
-                {manualState?.error && (
-                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{manualState.error}</p>
                 )}
               </>
             )}

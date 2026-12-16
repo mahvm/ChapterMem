@@ -36,6 +36,7 @@ export function ChapterBodyEditor({
   indent,
   paragraphSpacing,
   onComposingChange,
+  onBlur,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -46,11 +47,14 @@ export function ChapterBodyEditor({
   indent: boolean;
   paragraphSpacing: boolean;
   onComposingChange?: (composing: boolean) => void;
+  onBlur?: () => void;
 }) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onComposingChangeRef = useRef(onComposingChange);
   onComposingChangeRef.current = onComposingChange;
+  const onBlurRef = useRef(onBlur);
+  onBlurRef.current = onBlur;
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -86,6 +90,10 @@ export function ChapterBodyEditor({
         },
         compositionend: () => {
           onComposingChangeRef.current?.(false);
+          return false;
+        },
+        blur: () => {
+          onBlurRef.current?.();
           return false;
         },
       },
