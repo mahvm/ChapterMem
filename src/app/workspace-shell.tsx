@@ -15,7 +15,7 @@ export function WorkspaceShell({
   active,
   children,
 }: {
-  active: 'home' | 'works' | 'shelf';
+  active: 'home' | 'works' | 'shelf' | 'stats';
   children: ReactNode;
 }) {
   return (
@@ -42,6 +42,9 @@ export function WorkspaceShell({
           </Link>
           <Link href="/shelf" className={active === 'shelf' ? 'home-nav active' : 'home-nav'}>
             我的书架
+          </Link>
+          <Link href="/stats" className={active === 'stats' ? 'home-nav active' : 'home-nav'}>
+            码字统计
           </Link>
           <Link href="/chat" className="home-nav">
             AI 对话
@@ -75,6 +78,9 @@ export function WorkspaceShell({
             </Link>
             <Link href="/shelf" className="home-top-link">
               书架
+            </Link>
+            <Link href="/stats" className="home-top-link">
+              统计
             </Link>
             <Link href="/books/new" className="home-top-link">
               新建

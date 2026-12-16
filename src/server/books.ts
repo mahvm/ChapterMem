@@ -6,6 +6,7 @@ import { buildFullChapterTitle } from './parse/chapter-title.ts';
 import { countDialogueChars } from './text-metrics.ts';
 import { ensureJobErrorsTable, listJobErrors, replaceJobErrors } from './job-errors.ts';
 import { ensureCompressionJobsTable } from './compression-jobs.ts';
+import { recordWritingEvent } from './writing-stats.ts';
 
 export const DEFAULT_RATIO_MAX = 0.4;
 export const DEFAULT_RATIO_MIN = 0.1;
@@ -320,6 +321,30 @@ export async function saveChapterDraft(input: {
         bodyCompressed: current.bodyCompressed,
         chars: current.chars,
       };
+    }
+
+    if (bodyChanged) {
+      recordWritingEvent({
+        bookId: input.bookId,
+        idx: input.idx,
+        source: 'manual',
+        chars: Math.max(0, chars - current.chars),
+        note: '正文输入',
+      });
+    }
+
+    if (compressedChanged && input.bodyCompressed !== null) {
+      recordWritingEvent({
+        bookId: input.bookId,
+        idx: input.idx,
+        source: 'manual',
+        chars: Math.max(
+          0,
+          (input.bodyCompressed ?? '').replace(/\s/g, '').length -
+            (current.bodyCompressed ?? '').replace(/\s/g, '').length,
+        ),
+        note: '手工编辑浓缩正文',
+      });
     }
 
     const revision = current.revision + 1;

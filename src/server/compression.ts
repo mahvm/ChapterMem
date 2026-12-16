@@ -1,5 +1,6 @@
 import { getDb, nowIso } from './db.ts';
 import { formatCompressionText } from './compression-format.ts';
+import { recordWritingEvent } from './writing-stats.ts';
 
 export interface ChapterCompression {
   idx: number;
@@ -91,6 +92,10 @@ export async function saveCompression(input: {
       ? Math.min(1, Math.max(0.01, compressedChars / input.originalChars))
       : 0.4;
 
+  const previous = getDb()
+    .prepare('SELECT body_compressed FROM chapters WHERE book_id = ? AND idx = ?')
+    .get(input.bookId, input.idx) as { body_compressed: string | null } | undefined;
+
   getDb()
     .prepare(
       `UPDATE chapters
@@ -116,6 +121,18 @@ export async function saveCompression(input: {
       input.bookId,
       input.idx,
     );
+
+  const previousChars = previous?.body_compressed
+    ? String(previous.body_compressed).replace(/\s/g, '').length
+    : 0;
+
+  recordWritingEvent({
+    bookId: input.bookId,
+    idx: input.idx,
+    source: 'ai',
+    chars: Math.max(0, compressedChars - previousChars),
+    note: input.agentName ? `AI 浓缩 · ${input.agentName}` : 'AI 浓缩',
+  });
 
   getDb()
     .prepare('UPDATE books SET updated_at = ? WHERE id = ?')
