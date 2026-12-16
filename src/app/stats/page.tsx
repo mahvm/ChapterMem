@@ -1,250 +1,307 @@
+import Link from 'next/link';
 import { connection } from 'next/server';
-import { formatCount } from '@/server/books';
 import {
   getWritingStatsView,
+  getWritingTargets,
   type WritingDayStat,
 } from '@/server/writing-stats';
+import { formatCount } from '@/server/books';
 import { WorkspaceShell } from '../workspace-shell';
+import { StatsTargetsForm } from './StatsTargetsForm';
 
 export const instant = false;
+
+type Period = 7 | 15 | 30;
 
 function percent(part: number, total: number): number {
   if (total <= 0) return 0;
   return Math.round((part / total) * 100);
 }
 
-function MetricCard({
-  label,
-  value,
-  hint,
-  tone = 'default',
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  tone?: 'default' | 'manual' | 'ai';
-}) {
-  const accent =
-    tone === 'manual'
-      ? 'bg-sky-500'
-      : tone === 'ai'
-        ? 'bg-violet-500'
-        : 'bg-zinc-800 dark:bg-zinc-200';
-
-  return (
-    <div className="home-card relative overflow-hidden p-4">
-      <span className={`absolute inset-y-0 left-0 w-1 ${accent}`} />
-      <p className="text-[11px] text-zinc-400">{label}</p>
-      <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-        {value}
-      </p>
-      {hint && <p className="mt-2 text-[11px] text-zinc-400">{hint}</p>}
-    </div>
-  );
+function linePoints(days: WritingDayStat[], field: 'manual' | 'ai', max: number): string {
+  if (days.length === 0) return '';
+  return days
+    .map((day, index) => {
+      const x = days.length === 1 ? 500 : (index / (days.length - 1)) * 1000;
+      const y = 190 - (day[field] / max) * 170;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
 }
 
-function TrendRows({ days }: { days: WritingDayStat[] }) {
+function TrendChart({ days }: { days: WritingDayStat[] }) {
   const max = Math.max(1, ...days.map((day) => day.total));
+  const manualPoints = linePoints(days, 'manual', max);
+  const aiPoints = linePoints(days, 'ai', max);
 
   return (
-    <div className="mt-4 flex flex-col gap-2">
-      {days.map((day) => (
-        <div key={day.day} className="grid grid-cols-[64px_minmax(0,1fr)_90px] items-center gap-3">
-          <span className="text-[10px] text-zinc-400">{day.day.slice(5)}</span>
-          <div className="flex h-4 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
-            <span
-              className="bg-sky-500"
-              style={{ width: `${(day.manual / max) * 100}%` }}
-            />
-            <span
-              className="bg-violet-500"
-              style={{ width: `${(day.ai / max) * 100}%` }}
-            />
-          </div>
-          <span className="text-right text-[10px] tabular-nums text-zinc-400">
-            {formatCount(day.total)}
-          </span>
-        </div>
-      ))}
+    <div className="mt-4 h-52 overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <svg viewBox="0 0 1000 200" preserveAspectRatio="none" className="size-full">
+        {[40, 90, 140, 190].map((y) => (
+          <line
+            key={y}
+            x1="0"
+            x2="1000"
+            y1={y}
+            y2={y}
+            stroke="currentColor"
+            className="text-zinc-200 dark:text-zinc-800"
+            strokeWidth="1"
+          />
+        ))}
+        {manualPoints && (
+          <polyline
+            points={manualPoints}
+            fill="none"
+            stroke="#0ea5e9"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+        {aiPoints && (
+          <polyline
+            points={aiPoints}
+            fill="none"
+            stroke="#8b5cf6"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
     </div>
   );
 }
 
-function monthMatrix(todayDay: string): (string | null)[] {
+function monthCells(todayDay: string): string[] {
   const [year, month] = todayDay.split('-').map(Number);
-  const first = new Date(year, month - 1, 1);
   const daysInMonth = new Date(year, month, 0).getDate();
-  const leading = first.getDay();
-  const cells: (string | null)[] = Array.from({ length: leading }, () => null);
-
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    cells.push(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
-  }
-  return cells;
+  const leading = new Date(year, month - 1, 1).getDay();
+  return [
+    ...Array.from({ length: leading }, () => ''),
+    ...Array.from({ length: daysInMonth }, (_, index) =>
+      `${year}-${String(month).padStart(2, '0')}-${String(index + 1).padStart(2, '0')}`,
+    ),
+  ];
 }
 
-export default async function StatsPage() {
-  await connection();
-  const stats = getWritingStatsView();
-  const totalToday = stats.todayStat.total;
-  const todayMonth = stats.month.reduce(
-    (sum, day) => ({
-      manual: sum.manual + day.manual,
-      ai: sum.ai + day.ai,
-      total: sum.total + day.total,
-    }),
-    { manual: 0, ai: 0, total: 0 },
+function Ring({ value, color }: { value: number; color: string }) {
+  const percentValue = Math.min(100, Math.max(0, value));
+  return (
+    <div
+      className="flex size-16 shrink-0 items-center justify-center rounded-full"
+      style={{
+        background: `conic-gradient(${color} ${percentValue * 3.6}deg, rgb(228 228 231) 0deg)`,
+      }}
+    >
+      <div className="flex size-12 items-center justify-center rounded-full bg-white text-xs font-semibold tabular-nums dark:bg-zinc-950">
+        {percentValue}%
+      </div>
+    </div>
   );
-  const calendarDays = monthMatrix(stats.todayStat.day);
+}
+
+export default async function StatsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ period?: string }>;
+}) {
+  await connection();
+  const { period: periodParam } = await searchParams;
+  const parsedPeriod = Number(periodParam);
+  const period: Period =
+    parsedPeriod === 7 || parsedPeriod === 15 || parsedPeriod === 30 ? parsedPeriod : 30;
+
+  const stats = getWritingStatsView();
+  const targets = getWritingTargets();
+  const trend = period === 7 ? stats.trend7 : period === 15 ? stats.trend15 : stats.trend30;
+  const trendManual = trend.reduce((sum, day) => sum + day.manual, 0);
+  const trendAi = trend.reduce((sum, day) => sum + day.ai, 0);
+  const trendTotal = trendManual + trendAi;
+
+  const monthManual = stats.month.reduce((sum, day) => sum + day.manual, 0);
+  const monthAi = stats.month.reduce((sum, day) => sum + day.ai, 0);
+  const monthTotal = monthManual + monthAi;
   const monthMap = new Map(stats.month.map((day) => [day.day, day]));
-  const hasEvents = stats.works.length > 0;
+  const cells = monthCells(stats.todayStat.day);
+  const calendarMonth = stats.todayStat.day.slice(0, 7);
+  const manualProgress = targets.manualDaily > 0 ? percent(stats.todayStat.manual, targets.manualDaily) : 0;
+  const aiProgress = targets.aiDaily > 0 ? percent(stats.todayStat.ai, targets.aiDaily) : 0;
 
   return (
     <WorkspaceShell active="stats">
-      <div className="mb-8">
-        <h1 className="home-serif text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
-          码字统计
-        </h1>
-        <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
-          只统计新建作品 · 人写与 AI 分开记账 · 书架资料不进入统计
-        </p>
-      </div>
-
-      {!hasEvents && (
-        <div className="home-card mb-4 px-4 py-3 text-xs text-zinc-500 dark:text-zinc-400">
-          统计从现在开始记录。之后在新作品里输入正文或生成浓缩正文，就会分别计入两类账本。
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="home-serif text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-50">
+            码字统计
+          </h1>
+          <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
+            只统计新建作品 · 人工和 AI 分开记账 · 书架资料不进入统计
+          </p>
         </div>
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="今日总字数" value={formatCount(totalToday)} />
-        <MetricCard
-          label="人工码字"
-          value={formatCount(stats.todayStat.manual)}
-          hint={`占今日 ${percent(stats.todayStat.manual, totalToday)}%`}
-          tone="manual"
-        />
-        <MetricCard
-          label="AI 码字"
-          value={formatCount(stats.todayStat.ai)}
-          hint={`占今日 ${percent(stats.todayStat.ai, totalToday)}%`}
-          tone="ai"
-        />
-        <MetricCard
-          label="本月累计"
-          value={formatCount(todayMonth.total)}
-          hint={`人工 ${formatCount(todayMonth.manual)} · AI ${formatCount(todayMonth.ai)}`}
-        />
+        <p className="text-xs text-zinc-400">统计口径：不含空白字符，包含标点</p>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <section className="home-card p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="home-serif text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              码字趋势
-            </h2>
-            <div className="flex items-center gap-3 text-[10px] text-zinc-400">
-              <span className="flex items-center gap-1">
-                <span className="size-2 rounded-full bg-sky-500" />人工
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="size-2 rounded-full bg-violet-500" />AI
-              </span>
+      <div className="grid gap-4 xl:grid-cols-12">
+        <section className="home-card p-5 xl:col-span-4">
+          <h2 className="home-serif text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            今日概览
+          </h2>
+          <p className="mt-4 text-3xl font-semibold tabular-nums text-zinc-300 dark:text-zinc-700">
+            {stats.todayStat.day.slice(5)}
+          </p>
+          <div className="mt-3">
+            <p className="text-xs text-zinc-400">今日总字数</p>
+            <p className="mt-1 text-4xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
+              {formatCount(stats.todayStat.total)}
+            </p>
+          </div>
+
+          <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-900 dark:bg-sky-950/30">
+              <p className="text-xs text-sky-700 dark:text-sky-400">古法码字</p>
+              <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {formatCount(stats.todayStat.manual)}
+                <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
+              </p>
+              <p className="mt-2 text-[11px] text-zinc-400">
+                占今日 {percent(stats.todayStat.manual, stats.todayStat.total)}%
+              </p>
+            </div>
+            <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-4 dark:border-violet-900 dark:bg-violet-950/30">
+              <p className="text-xs text-violet-700 dark:text-violet-400">AI 码字</p>
+              <p className="mt-2 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {formatCount(stats.todayStat.ai)}
+                <span className="ml-1 text-xs font-normal text-zinc-400">字</span>
+              </p>
+              <p className="mt-2 text-[11px] text-zinc-400">
+                占今日 {percent(stats.todayStat.ai, stats.todayStat.total)}%
+              </p>
+            </div>
+          </div>
+          <p className="mt-4 text-[11px] text-zinc-400">占比基于今日总字数统计</p>
+        </section>
+
+        <section className="home-card p-5 xl:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex rounded-lg border border-zinc-200 p-0.5 dark:border-zinc-800">
+              {([7, 15, 30] as Period[]).map((item) => (
+                <Link
+                  key={item}
+                  href={`/stats?period=${item}`}
+                  className={`rounded-md px-3 py-1 text-xs ${
+                    period === item
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                      : 'text-zinc-500'
+                  }`}
+                >
+                  {item}天
+                </Link>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-4 text-[11px] text-zinc-400">
+              <span>古法 <strong className="text-sky-600 dark:text-sky-400">{formatCount(trendManual)}</strong></span>
+              <span>AI <strong className="text-violet-600 dark:text-violet-400">{formatCount(trendAi)}</strong></span>
+              <span>累计 <strong className="text-zinc-600 dark:text-zinc-300">{formatCount(trendTotal)}</strong></span>
             </div>
           </div>
 
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            {[
-              { label: '近 7 天', days: stats.trend7 },
-              { label: '近 15 天', days: stats.trend15 },
-              { label: '近 30 天', days: stats.trend30 },
-            ].map((group) => (
-              <div key={group.label} className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-zinc-500 dark:text-zinc-400">{group.label}</span>
-                  <span className="tabular-nums text-zinc-400">
-                    {formatCount(group.days.reduce((sum, day) => sum + day.total, 0))}
-                  </span>
-                </div>
-                <TrendRows days={group.days.slice(-7)} />
-              </div>
-            ))}
+          <div className="mt-4 flex items-center gap-4 text-[11px] text-zinc-400">
+            <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-sky-500" />古法码字</span>
+            <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-violet-500" />AI码字</span>
           </div>
+
+          <TrendChart days={trend} />
         </section>
 
-        <section className="home-card p-4 sm:p-5">
-          <h2 className="home-serif text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            本月日历
-          </h2>
-          <p className="mt-1 text-[11px] text-zinc-400">
-            人工 {formatCount(todayMonth.manual)} · AI {formatCount(todayMonth.ai)}
-          </p>
-          <div className="mt-4 grid grid-cols-7 gap-1 text-center text-[10px] text-zinc-400">
+        <section className="home-card p-5 xl:col-span-9">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="home-serif text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              码字日历
+            </h2>
+            <p className="text-xs text-zinc-400">{calendarMonth}</p>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-sky-200 p-3 dark:border-sky-900">
+              <p className="text-[11px] text-sky-700 dark:text-sky-400">古法码字</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums">{formatCount(monthManual)}</p>
+              <p className="mt-1 text-[10px] text-zinc-400">日均 {formatCount(Math.round(monthManual / new Date().getDate()))}</p>
+            </div>
+            <div className="rounded-xl border border-violet-200 p-3 dark:border-violet-900">
+              <p className="text-[11px] text-violet-700 dark:text-violet-400">AI 码字</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums">{formatCount(monthAi)}</p>
+              <p className="mt-1 text-[10px] text-zinc-400">日均 {formatCount(Math.round(monthAi / new Date().getDate()))}</p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <p className="text-[11px] text-zinc-400">合计</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums">{formatCount(monthTotal)}</p>
+              <p className="mt-1 text-[10px] text-zinc-400">日均 {formatCount(Math.round(monthTotal / new Date().getDate()))}</p>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-7 gap-1.5 text-center text-[10px] text-zinc-400">
             {['日', '一', '二', '三', '四', '五', '六'].map((label) => (
               <span key={label}>{label}</span>
             ))}
-            {calendarDays.map((day, index) => {
+            {cells.map((day, index) => {
               const stat = day ? monthMap.get(day) : null;
+              const isToday = day === stats.todayStat.day;
               return (
                 <div
-                  key={day ?? `blank-${index}`}
-                  className={`flex h-12 flex-col items-center justify-center rounded-md border text-[9px] ${
-                    day
-                      ? 'border-zinc-200 dark:border-zinc-800'
-                      : 'border-transparent'
-                  }`}
+                  key={day || `empty-${index}`}
+                  className={`flex min-h-16 flex-col items-center justify-center rounded-lg border p-1 text-[10px] tabular-nums ${
+                    day ? 'border-zinc-200 dark:border-zinc-800' : 'border-transparent'
+                  } ${isToday ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : ''}`}
                 >
-                  {day && <span className="text-zinc-400">{Number(day.slice(8))}</span>}
-                  {stat && stat.manual > 0 && (
-                    <span className="text-sky-600 dark:text-sky-400">{stat.manual}</span>
-                  )}
-                  {stat && stat.ai > 0 && (
-                    <span className="text-violet-600 dark:text-violet-400">{stat.ai}</span>
-                  )}
+                  {day && <span>{Number(day.slice(8))}</span>}
+                  {stat?.manual ? <span className="text-sky-600 dark:text-sky-400">古 {stat.manual}</span> : null}
+                  {stat?.ai ? <span className="text-violet-600 dark:text-violet-400">AI {stat.ai}</span> : null}
                 </div>
               );
             })}
           </div>
         </section>
-      </div>
 
-      <section className="home-card mt-4 p-4 sm:p-5">
-        <h2 className="home-serif text-base font-semibold text-zinc-900 dark:text-zinc-100">
-          按作品统计
-        </h2>
-        {stats.works.length === 0 ? (
-          <p className="mt-5 text-center text-xs text-zinc-400">还没有写作记录</p>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="text-[10px] text-zinc-400">
-                <tr className="border-b border-zinc-200 dark:border-zinc-800">
-                  <th className="py-2 font-normal">作品</th>
-                  <th className="py-2 text-right font-normal">人工</th>
-                  <th className="py-2 text-right font-normal">AI</th>
-                  <th className="py-2 text-right font-normal">合计</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.works.map((work) => (
-                  <tr key={work.bookId} className="border-b border-zinc-100 last:border-0 dark:border-zinc-900">
-                    <td className="py-2.5 text-zinc-700 dark:text-zinc-300">{work.name}</td>
-                    <td className="py-2.5 text-right tabular-nums text-sky-600 dark:text-sky-400">
-                      {formatCount(work.manual)}
-                    </td>
-                    <td className="py-2.5 text-right tabular-nums text-violet-600 dark:text-violet-400">
-                      {formatCount(work.ai)}
-                    </td>
-                    <td className="py-2.5 text-right tabular-nums text-zinc-500">
-                      {formatCount(work.total)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <section className="home-card p-5 xl:col-span-3">
+          <div>
+            <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">古法码字进度</p>
+            <div className="mt-4 flex items-center gap-4">
+              <Ring value={manualProgress} color="#0ea5e9" />
+              <div className="flex-1 text-[11px] text-zinc-400">
+                <p className="flex justify-between"><span>今日进度</span><strong>{manualProgress}%</strong></p>
+                <p className="mt-1 flex justify-between"><span>目标</span><strong>{formatCount(targets.manualDaily)}</strong></p>
+                <p className="mt-1 flex justify-between"><span>已完成</span><strong>{formatCount(stats.todayStat.manual)}</strong></p>
+              </div>
+            </div>
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
+              <span className="block h-full bg-sky-500" style={{ width: `${manualProgress}%` }} />
+            </div>
           </div>
-        )}
-      </section>
+
+          <div className="mt-5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+            <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">AI 码字进度</p>
+            <div className="mt-4 flex items-center gap-4">
+              <Ring value={aiProgress} color="#8b5cf6" />
+              <div className="flex-1 text-[11px] text-zinc-400">
+                <p className="flex justify-between"><span>今日进度</span><strong>{aiProgress}%</strong></p>
+                <p className="mt-1 flex justify-between"><span>目标</span><strong>{formatCount(targets.aiDaily)}</strong></p>
+                <p className="mt-1 flex justify-between"><span>已完成</span><strong>{formatCount(stats.todayStat.ai)}</strong></p>
+              </div>
+            </div>
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
+              <span className="block h-full bg-violet-500" style={{ width: `${aiProgress}%` }} />
+            </div>
+          </div>
+
+          <div className="mt-5 rounded-xl bg-zinc-50 p-3 text-[11px] text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+            <p className="flex justify-between"><span>每日总目标</span><strong>{formatCount(targets.manualDaily + targets.aiDaily)}</strong></p>
+            <p className="mt-1 flex justify-between"><span>今日总字数</span><strong>{formatCount(stats.todayStat.total)}</strong></p>
+            <p className="mt-1 flex justify-between"><span>本月累计</span><strong>{formatCount(monthTotal)}</strong></p>
+          </div>
+
+          <StatsTargetsForm manualDaily={targets.manualDaily} aiDaily={targets.aiDaily} />
+        </section>
+      </div>
     </WorkspaceShell>
   );
 }

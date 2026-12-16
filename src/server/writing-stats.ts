@@ -56,6 +56,14 @@ export function ensureWritingStatsTable(): void {
       ON writing_events (day, source);
     CREATE INDEX IF NOT EXISTS idx_writing_events_book
       ON writing_events (book_id, source, day);
+
+    CREATE TABLE IF NOT EXISTS writing_targets (
+      key           TEXT PRIMARY KEY,
+      manual_daily  INTEGER NOT NULL DEFAULT 0,
+      ai_daily      INTEGER NOT NULL DEFAULT 0,
+      created_at    TEXT NOT NULL,
+      updated_at    TEXT NOT NULL
+    );
   `);
   ensured = true;
 }
@@ -165,6 +173,37 @@ export function dayOffset(days: number): string {
 
 export function today(): string {
   return localDay();
+}
+
+export interface WritingTargets {
+  manualDaily: number;
+  aiDaily: number;
+}
+
+export function getWritingTargets(): WritingTargets {
+  ensureWritingStatsTable();
+  const row = getDb()
+    .prepare("SELECT manual_daily, ai_daily FROM writing_targets WHERE key = 'default'")
+    .get() as { manual_daily: number; ai_daily: number } | undefined;
+  return {
+    manualDaily: Number(row?.manual_daily ?? 0),
+    aiDaily: Number(row?.ai_daily ?? 0),
+  };
+}
+
+export function saveWritingTargets(targets: WritingTargets): void {
+  ensureWritingStatsTable();
+  const now = nowIso();
+  getDb()
+    .prepare(
+      `INSERT INTO writing_targets (key, manual_daily, ai_daily, created_at, updated_at)
+       VALUES ('default', ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         manual_daily = excluded.manual_daily,
+         ai_daily = excluded.ai_daily,
+         updated_at = excluded.updated_at`,
+    )
+    .run(targets.manualDaily, targets.aiDaily, now, now);
 }
 
 export interface WritingStatsView {
