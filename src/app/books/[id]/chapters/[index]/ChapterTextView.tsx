@@ -227,9 +227,7 @@ export function ChapterTextView({
       : initialThinking;
 
   const compressedView = content ? (
-    <div className="whitespace-pre-wrap text-[15px] leading-8 text-zinc-700 dark:text-zinc-300 sm:text-[17px]">
-      {content}
-    </div>
+    <OriginalText body={content} />
   ) : (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-200 px-4 py-12 text-center dark:border-zinc-800">
       <p className="text-sm text-zinc-500 dark:text-zinc-400">这一章还没有浓缩正文。</p>
@@ -241,24 +239,6 @@ export function ChapterTextView({
         打开右侧设置开始压缩
       </button>
     </div>
-  );
-
-  const compressedPanel = (
-    <section className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-4 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-        <span className="font-medium text-zinc-700 dark:text-zinc-200">浓缩版</span>
-        {content && <span>{chars} 字 / 原文 {originalChars} 字（{ratio ?? '—'}%）</span>}
-        {content && (
-          <QualityBadge
-            ratio={saved.ratio}
-            ratioMin={ratioMin}
-            ratioMax={ratioMax}
-            isManual={Boolean(manualState?.ok)}
-          />
-        )}
-      </div>
-      <div className="p-5 sm:p-6">{compressedView}</div>
-    </section>
   );
 
   return (
@@ -290,7 +270,7 @@ export function ChapterTextView({
           })}
         </div>
 
-        {view === 'compressed' && <div className="p-4 sm:p-5">{compressedPanel}</div>}
+        {view === 'compressed' && <div className="p-5 sm:p-6">{compressedView}</div>}
 
         {view === 'original' && (
           <div className="p-5 sm:p-6">
@@ -299,14 +279,14 @@ export function ChapterTextView({
         )}
 
         {view === 'compare' && (
-          <div className="grid gap-4 p-4 lg:grid-cols-2">
+          <div className="grid gap-4 p-5 sm:p-6 lg:grid-cols-2">
             <div className="min-w-0">
-              <div className="mb-2 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+              <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 浓缩版
               </div>
-              {compressedPanel}
+              {compressedView}
             </div>
-            <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="min-w-0">
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 原文
               </div>
