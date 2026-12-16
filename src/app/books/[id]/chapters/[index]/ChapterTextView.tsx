@@ -19,6 +19,7 @@ import {
   formatChapterBody,
   type FontPreset,
 } from './formatBody';
+import { ChapterBodyEditor } from './ChapterBodyEditor';
 
 type View = 'compressed' | 'original' | 'compare';
 
@@ -345,22 +346,18 @@ export function ChapterTextView({
         : '已保存';
 
   const originalEditor = (
-    <textarea
+    <ChapterBodyEditor
       value={bodyDraft}
-      onChange={(event) => {
-        setBodyDraft(event.target.value);
-        setBodyDirty(event.target.value !== lastSavedBody.current);
+      onChange={(next) => {
+        setBodyDraft(next);
+        setBodyDirty(next !== lastSavedBody.current);
       }}
-      spellCheck={false}
-      aria-label="章节正文"
-      className="mx-auto block min-h-[60vh] w-full resize-none border-0 bg-transparent text-zinc-800 outline-none dark:text-zinc-200"
-      style={{
-        maxWidth: `${contentWidth}%`,
-        fontSize: `${fontSize}px`,
-        lineHeight,
-        fontFamily: fontFamilyCss(font),
-        textIndent: indent ? '2em' : undefined,
-      }}
+      font={font}
+      fontSize={fontSize}
+      lineHeight={lineHeight}
+      contentWidth={contentWidth}
+      indent={indent}
+      paragraphSpacing={paragraphSpacing}
     />
   );
 

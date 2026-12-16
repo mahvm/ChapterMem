@@ -195,3 +195,30 @@ body {
     "Noto Sans CJK SC",
     sans-serif;
 }
+
+/* 章节写作台：TipTap 正文 */
+.chapter-tiptap .chapter-prosemirror {
+  min-height: 60vh;
+  outline: none;
+  word-break: break-word;
+}
+
+.chapter-tiptap .chapter-prosemirror p {
+  margin: 0;
+}
+
+.chapter-tiptap[data-gap='true'] .chapter-prosemirror p {
+  margin-bottom: 1em;
+}
+
+.chapter-tiptap[data-indent='true'] .chapter-prosemirror p {
+  text-indent: 2em;
+}
+
+.chapter-tiptap .chapter-prosemirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: #a1a1aa;
+}
