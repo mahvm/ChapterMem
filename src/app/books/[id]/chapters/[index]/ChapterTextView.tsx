@@ -355,16 +355,32 @@ export function ChapterTextView({
     </div>
   );
 
+  const titleStyle = {
+    fontFamily: fontFamilyCss(font),
+    fontSize: `${Math.max(24, fontSize + 8)}px`,
+    lineHeight: 1.4,
+  };
+
+  const titleClass =
+    'w-full border-0 bg-transparent text-center font-semibold text-zinc-900 placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-700';
+
   const compressedView = content ? (
-    <OriginalText
-      body={content}
-      indent={indent}
-      paragraphSpacing={paragraphSpacing}
-      fontSize={fontSize}
-      lineHeight={lineHeight}
-      contentWidth={contentWidth}
-      font={font}
-    />
+    <>
+      <div className="mx-auto mb-10 text-center" style={{ maxWidth: `${contentWidth}%` }}>
+        <div className={titleClass} style={titleStyle}>
+          {titleDraft}
+        </div>
+      </div>
+      <OriginalText
+        body={content}
+        indent={indent}
+        paragraphSpacing={paragraphSpacing}
+        fontSize={fontSize}
+        lineHeight={lineHeight}
+        contentWidth={contentWidth}
+        font={font}
+      />
+    </>
   ) : (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-200 px-4 py-12 text-center dark:border-zinc-800">
       <p className="text-sm text-zinc-500 dark:text-zinc-400">这一章还没有浓缩正文。</p>
@@ -465,12 +481,8 @@ export function ChapterTextView({
                   onBlur={() => void saveNow()}
                   aria-label="章节标题"
                   placeholder="填写章节标题"
-                  className="w-full border-0 bg-transparent text-center font-semibold text-zinc-900 outline-none placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-700"
-                  style={{
-                    fontSize: `${Math.max(24, fontSize + 8)}px`,
-                    fontFamily: fontFamilyCss(font),
-                    lineHeight: 1.4,
-                  }}
+                  className={`${titleClass} outline-none`}
+                  style={titleStyle}
                 />
               </div>
               {originalEditor}
@@ -643,6 +655,9 @@ export function ChapterTextView({
               <div className="flex justify-center">
                 <div className="w-[320px] rounded-[28px] border-8 border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
                   <div className="mx-auto mb-4 h-1.5 w-16 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+                  <div className="mb-6 text-center text-base font-semibold text-zinc-900 dark:text-zinc-50">
+                    {titleDraft}
+                  </div>
                   <OriginalText
                     body={view === 'compressed' && content ? content : bodyDraft}
                     indent={indent}
