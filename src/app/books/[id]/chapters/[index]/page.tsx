@@ -141,6 +141,7 @@ export default async function ChapterPage({ params }: Props) {
           idx={current}
           chapterTitle={chapter.title}
           chapterKind={chapter.kind}
+          initialRevision={chapter.revision}
           originalBody={chapter.body}
           initialContent={compression?.content ?? null}
           initialChars={compression?.chars ?? null}

@@ -35,6 +35,7 @@ export function ChapterBodyEditor({
   contentWidth,
   indent,
   paragraphSpacing,
+  onComposingChange,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -44,9 +45,12 @@ export function ChapterBodyEditor({
   contentWidth: number;
   indent: boolean;
   paragraphSpacing: boolean;
+  onComposingChange?: (composing: boolean) => void;
 }) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onComposingChangeRef = useRef(onComposingChange);
+  onComposingChangeRef.current = onComposingChange;
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -74,6 +78,16 @@ export function ChapterBodyEditor({
       attributes: {
         class: 'chapter-prosemirror',
         spellcheck: 'false',
+      },
+      handleDOMEvents: {
+        compositionstart: () => {
+          onComposingChangeRef.current?.(true);
+          return false;
+        },
+        compositionend: () => {
+          onComposingChangeRef.current?.(false);
+          return false;
+        },
       },
     },
     onUpdate: ({ editor: current }) => {

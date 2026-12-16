@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   compression_agent_id   TEXT,
   compression_agent_name TEXT,
   chars             INTEGER NOT NULL DEFAULT 0,
+  revision          INTEGER NOT NULL DEFAULT 0,
   gap_expected      INTEGER,
   UNIQUE (book_id, idx),
   -- 压缩正文为空时，压缩率必须是 100%，防止写入不一致
@@ -60,6 +61,24 @@ CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );`;
+
+const CHAPTER_VERSIONS_TABLE = `
+CREATE TABLE IF NOT EXISTS chapter_versions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  idx         INTEGER NOT NULL,
+  revision    INTEGER NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  chars       INTEGER NOT NULL,
+  source      TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);`;
+
+const CHAPTER_VERSIONS_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_chapter_versions_lookup
+  ON chapter_versions (book_id, idx, revision DESC);
+`;
 
 const INDEXES = '';
 
@@ -265,7 +284,8 @@ export function getDb(): DatabaseSync {
   db.exec(CHAPTERS_TABLE);
   migrateChaptersTable(db);
 
-  // 老库补列：压缩元信息
+  // 老库补列：草稿版本与压缩元信息
+  ensureColumn(db, 'chapters', 'revision', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'chapters', 'compression_ratio_max', 'REAL NOT NULL DEFAULT 0.4');
   ensureColumn(db, 'chapters', 'compression_ratio_min', 'REAL NOT NULL DEFAULT 0.1');
   ensureColumn(db, 'chapters', 'compression_model', 'TEXT');
@@ -274,6 +294,8 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, 'chapters', 'compression_agent_name', 'TEXT');
 
   db.exec(APP_META_TABLE);
+  db.exec(CHAPTER_VERSIONS_TABLE);
+  db.exec(CHAPTER_VERSIONS_INDEX);
   migrateChapterTitlesAndDropNumber(db);
   migrateCompressedParagraphs(db);
   db.exec(INDEXES);

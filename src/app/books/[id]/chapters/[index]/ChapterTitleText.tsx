@@ -5,8 +5,7 @@ import {
   formatChapterTitle,
   type ChapterKind,
 } from '@/server/parse/chapter-title';
-
-export const CHAPTER_TITLE_EVENT = 'chaptermem:chapter-title';
+import { CHAPTER_TITLE_EVENT } from './chapter-title-events';
 
 export function ChapterTitleText({
   bookId,

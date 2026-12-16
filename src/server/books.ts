@@ -64,7 +64,18 @@ export interface ChapterLite {
 
 export interface ChapterDetail extends ChapterLite {
   body: string;
+  revision: number;
 }
+
+export type ChapterDraftSaveResult = {
+  ok: boolean;
+  conflict?: boolean;
+  saved: boolean;
+  revision: number;
+  title: string;
+  body: string;
+  chars: number;
+};
 
 /** 16 位小写十六进制 ID（64 bit） */
 export function randomBookId(): string {
@@ -177,49 +188,153 @@ export async function updateChapter(
   });
 }
 
-/** 只更新章节标题，避免触碰正在保存的正文。 */
-export async function updateChapterTitle(
-  bookId: string,
-  idx: number,
-  title: string,
-): Promise<void> {
-  const db = getDb();
-  withTransaction(db, () => {
-    db.prepare('UPDATE chapters SET title = ? WHERE book_id = ? AND idx = ?').run(
-      title,
-      bookId,
-      idx,
-    );
-    db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(nowIso(), bookId);
-  });
+const VERSION_SNAPSHOT_MIN_MS = 5 * 60 * 1000;
+const VERSION_SNAPSHOT_MIN_CHARS = 200;
+
+function insertChapterVersion(
+  db: ReturnType<typeof getDb>,
+  input: {
+    bookId: string;
+    idx: number;
+    revision: number;
+    title: string;
+    body: string;
+    chars: number;
+    source: 'auto' | 'conflict';
+  },
+): void {
+  db.prepare(
+    `INSERT INTO chapter_versions
+       (book_id, idx, revision, title, body, chars, source, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    input.bookId,
+    input.idx,
+    input.revision,
+    input.title,
+    input.body,
+    input.chars,
+    input.source,
+    nowIso(),
+  );
 }
 
-/** 只更新章节正文，避免回写正在保存的标题。 */
-export async function updateChapterBody(
-  bookId: string,
-  idx: number,
-  body: string,
-): Promise<void> {
+export async function saveChapterDraft(input: {
+  bookId: string;
+  idx: number;
+  title: string;
+  body: string;
+  baseRevision: number;
+}): Promise<ChapterDraftSaveResult> {
   const db = getDb();
-  const chars = body.replace(/\s/g, '').length;
+  const chars = input.body.replace(/\s/g, '').length;
 
   const bookRow = db
     .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
-    .get(bookId) as { compression_ratio_max?: number } | undefined;
+    .get(input.bookId) as { compression_ratio_max?: number } | undefined;
   const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
+  const ratioMax = chapterRatioMax(input.body, chars, bookMax);
 
-  withTransaction(db, () => {
+  return withTransaction(db, () => {
+    const row = db
+      .prepare(
+        `SELECT title, body, revision, chars
+           FROM chapters
+          WHERE book_id = ? AND idx = ?`,
+      )
+      .get(input.bookId, input.idx) as
+      | { title: string; body: string; revision: number; chars: number }
+      | undefined;
+
+    if (!row) {
+      throw new Error('章节不存在');
+    }
+
+    const current = {
+      title: String(row.title),
+      body: String(row.body),
+      revision: Number(row.revision),
+      chars: Number(row.chars),
+    };
+
+    if (current.revision !== input.baseRevision) {
+      insertChapterVersion(db, {
+        bookId: input.bookId,
+        idx: input.idx,
+        revision: input.baseRevision + 1,
+        title: input.title,
+        body: input.body,
+        chars,
+        source: 'conflict',
+      });
+      return {
+        ok: false,
+        conflict: true,
+        saved: false,
+        revision: current.revision,
+        title: current.title,
+        body: current.body,
+        chars: current.chars,
+      };
+    }
+
+    if (current.title === input.title && current.body === input.body) {
+      return {
+        ok: true,
+        saved: false,
+        revision: current.revision,
+        title: current.title,
+        body: current.body,
+        chars: current.chars,
+      };
+    }
+
+    const revision = current.revision + 1;
     db.prepare(
       `UPDATE chapters
-          SET body = ?, chars = ?, compression_ratio_max = ?
+          SET title = ?, body = ?, chars = ?, revision = ?, compression_ratio_max = ?
         WHERE book_id = ? AND idx = ?`,
-    ).run(body, chars, chapterRatioMax(body, chars, bookMax), bookId, idx);
+    ).run(input.title, input.body, chars, revision, ratioMax, input.bookId, input.idx);
+
+    const lastVersion = db
+      .prepare(
+        `SELECT created_at, chars
+           FROM chapter_versions
+          WHERE book_id = ? AND idx = ? AND source = 'auto'
+          ORDER BY revision DESC
+          LIMIT 1`,
+      )
+      .get(input.bookId, input.idx) as { created_at: string; chars: number } | undefined;
+
+    const elapsed = lastVersion ? Date.now() - Date.parse(lastVersion.created_at) : Infinity;
+    const changedChars = lastVersion ? Math.abs(chars - Number(lastVersion.chars)) : Infinity;
+    if (elapsed >= VERSION_SNAPSHOT_MIN_MS || changedChars >= VERSION_SNAPSHOT_MIN_CHARS) {
+      insertChapterVersion(db, {
+        bookId: input.bookId,
+        idx: input.idx,
+        revision,
+        title: input.title,
+        body: input.body,
+        chars,
+        source: 'auto',
+      });
+    }
+
     db.prepare(
       `UPDATE books
           SET total_chars = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
               updated_at = ?
         WHERE id = ?`,
-    ).run(bookId, nowIso(), bookId);
+    ).run(input.bookId, nowIso(), input.bookId);
+
+    return {
+      ok: true,
+      saved: true,
+      revision,
+      title: input.title,
+      body: input.body,
+      chars,
+    };
   });
 }
 
@@ -539,7 +654,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, kind, title, chars, volume_idx, gap_expected, body,
+      `SELECT idx, kind, title, chars, volume_idx, gap_expected, body, revision,
               compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
@@ -554,6 +669,7 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
+    revision: Number(r.revision ?? 0),
     ratioMax: Number(r.compression_ratio_max ?? DEFAULT_RATIO_MAX),
     ratioMin: Number(r.compression_ratio_min ?? DEFAULT_RATIO_MIN),
     body: String(r.body),

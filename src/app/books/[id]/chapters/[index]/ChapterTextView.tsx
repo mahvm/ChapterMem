@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useMemo, useRef, useState } from 'react';
+import { useActionState, useEffect, useMemo, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import {
   compressChapter,
@@ -10,12 +10,6 @@ import {
   type ManualCompressionState,
 } from '@/server/compression-actions';
 import {
-  saveChapterBody,
-  saveChapterTitle,
-  type ChapterBodySaveState,
-  type ChapterTitleSaveState,
-} from '@/server/chapter-actions';
-import {
   FONT_PRESETS,
   fontFamilyCss,
   formatChapterBody,
@@ -23,7 +17,7 @@ import {
 } from './formatBody';
 import type { ChapterKind } from '@/server/parse/chapter-title';
 import { ChapterBodyEditor } from './ChapterBodyEditor';
-import { CHAPTER_TITLE_EVENT } from './ChapterTitleText';
+import { useChapterDraftSync } from './useChapterDraftSync';
 
 type View = 'compressed' | 'original' | 'compare';
 
@@ -179,6 +173,7 @@ export function ChapterTextView({
   idx,
   chapterTitle,
   chapterKind,
+  initialRevision,
   originalBody,
   initialContent,
   initialChars,
@@ -197,6 +192,7 @@ export function ChapterTextView({
   idx: number;
   chapterTitle: string;
   chapterKind: ChapterKind;
+  initialRevision: number;
   originalBody: string;
   initialContent: string | null;
   initialChars: number | null;
@@ -216,25 +212,31 @@ export function ChapterTextView({
     saveManualCompression,
     null,
   );
-  const [bodySaveState, saveBodyAction, bodySaving] = useActionState<
-    ChapterBodySaveState,
-    FormData
-  >(saveChapterBody, null);
-  const [titleSaveState, saveTitleAction, titleSaving] = useActionState<
-    ChapterTitleSaveState,
-    FormData
-  >(saveChapterTitle, null);
+  const {
+    titleDraft,
+    bodyDraft,
+    dirty: draftDirty,
+    saving: draftSaving,
+    error: draftError,
+    conflict: draftConflict,
+    chars: bodyChars,
+    updateTitle,
+    updateBody,
+    setComposing,
+    saveNow,
+  } = useChapterDraftSync({
+    bookId,
+    idx,
+    initialTitle: chapterTitle,
+    initialBody: originalBody,
+    initialRevision,
+  });
   const [view, setView] = useState<View>(initialView);
   const [activeTool, setActiveTool] = useState<'typography' | 'compress' | 'preview' | null>(
     null,
   );
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(initialContent ?? '');
-  const [bodyDraft, setBodyDraft] = useState(originalBody);
-  const [bodyDirty, setBodyDirty] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(chapterTitle);
-  const [titleDirty, setTitleDirty] = useState(false);
-  const [titleComposing, setTitleComposing] = useState(false);
   const [indent, setIndent] = useState(true);
   const [paragraphSpacing, setParagraphSpacing] = useState(true);
   const [fontSize, setFontSize] = useState(17);
@@ -242,10 +244,6 @@ export function ChapterTextView({
   const [contentWidth, setContentWidth] = useState(100);
   const [font, setFont] = useState<FontPreset>('default');
   const [typographyLoaded, setTypographyLoaded] = useState(false);
-  const lastSavedBody = useRef(originalBody);
-  const pendingBody = useRef(originalBody);
-  const lastSavedTitle = useRef(chapterTitle);
-  const pendingTitle = useRef(chapterTitle);
   const [compressAgentId, setCompressAgentId] = useState(
     initialAgentId && agents.some((agent) => agent.id === initialAgentId)
       ? initialAgentId
@@ -294,50 +292,6 @@ export function ChapterTextView({
     );
   }, [typographyLoaded, indent, paragraphSpacing, fontSize, lineHeight, contentWidth, font]);
 
-  useEffect(() => {
-    if (!bodyDirty || bodySaving) return;
-
-    const timer = setTimeout(() => {
-      pendingBody.current = bodyDraft;
-      const formData = new FormData();
-      formData.set('bookId', bookId);
-      formData.set('idx', String(idx));
-      formData.set('body', bodyDraft);
-      saveBodyAction(formData);
-    }, 900);
-
-    return () => clearTimeout(timer);
-  }, [bodyDirty, bodyDraft, bodySaving, bookId, idx, saveBodyAction]);
-
-  useEffect(() => {
-    if (bodySaveState?.ok) {
-      lastSavedBody.current = pendingBody.current;
-      setBodyDirty(bodyDraft !== pendingBody.current);
-    }
-  }, [bodySaveState, bodyDraft]);
-
-  useEffect(() => {
-    if (!titleDirty || titleSaving || titleComposing) return;
-
-    const timer = setTimeout(() => {
-      pendingTitle.current = titleDraft;
-      const formData = new FormData();
-      formData.set('bookId', bookId);
-      formData.set('idx', String(idx));
-      formData.set('title', titleDraft);
-      saveTitleAction(formData);
-    }, 160);
-
-    return () => clearTimeout(timer);
-  }, [titleDirty, titleDraft, titleSaving, titleComposing, bookId, idx, saveTitleAction]);
-
-  useEffect(() => {
-    if (titleSaveState?.ok) {
-      lastSavedTitle.current = pendingTitle.current;
-      setTitleDirty(titleDraft !== pendingTitle.current);
-    }
-  }, [titleSaveState, titleDraft]);
-
   const saved = manualState?.ok
     ? {
         content: manualState.content ?? initialContent,
@@ -375,32 +329,30 @@ export function ChapterTextView({
       ? (state.thinking ?? false)
       : initialThinking;
 
-  const bodyChars = bodyDraft.replace(/\s/g, '').length;
-  const saveError = bodySaveState?.error ?? titleSaveState?.error ?? null;
-  const saveLoading = bodySaving || titleSaving;
-  const saveDirty = bodyDirty || titleDirty;
-  const saveLabel = saveError
-    ? '保存失败'
-    : saveLoading
-      ? '保存中…'
-      : saveDirty
-        ? '有未保存修改'
-        : '已保存';
+  const saveLabel = draftConflict
+    ? '版本冲突，草稿已保留'
+    : draftError
+      ? '保存失败'
+      : draftSaving
+        ? '保存中…'
+        : draftDirty
+          ? '有未保存修改'
+          : '已保存';
 
   const originalEditor = (
-    <ChapterBodyEditor
+    <div onBlur={() => void saveNow()}>
+      <ChapterBodyEditor
       value={bodyDraft}
-      onChange={(next) => {
-        setBodyDraft(next);
-        setBodyDirty(next !== lastSavedBody.current);
-      }}
+      onChange={updateBody}
+      onComposingChange={setComposing}
       font={font}
       fontSize={fontSize}
       lineHeight={lineHeight}
       contentWidth={contentWidth}
       indent={indent}
       paragraphSpacing={paragraphSpacing}
-    />
+      />
+    </div>
   );
 
   const compressedView = content ? (
@@ -469,11 +421,7 @@ export function ChapterTextView({
             <button
               type="button"
               title="清除空行和段首空格，整理换行"
-              onClick={() => {
-                const formatted = formatChapterBody(bodyDraft);
-                setBodyDraft(formatted);
-                setBodyDirty(formatted !== lastSavedBody.current);
-              }}
+              onClick={() => updateBody(formatChapterBody(bodyDraft))}
               className="rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
             >
               整理排版
@@ -511,23 +459,10 @@ export function ChapterTextView({
               >
                 <input
                   value={titleDraft}
-                  onCompositionStart={() => setTitleComposing(true)}
-                  onCompositionEnd={(event) => {
-                    setTitleComposing(false);
-                    const value = event.currentTarget.value;
-                    setTitleDraft(value);
-                    setTitleDirty(value !== lastSavedTitle.current);
-                  }}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setTitleDraft(value);
-                    setTitleDirty(value !== lastSavedTitle.current);
-                    window.dispatchEvent(
-                      new CustomEvent(CHAPTER_TITLE_EVENT, {
-                        detail: { bookId, idx, title: value },
-                      }),
-                    );
-                  }}
+                  onCompositionStart={() => setComposing(true)}
+                  onCompositionEnd={() => setComposing(false)}
+                  onChange={(event) => updateTitle(event.target.value)}
+                  onBlur={() => void saveNow()}
                   aria-label="章节标题"
                   placeholder="填写章节标题"
                   className="w-full border-0 bg-transparent text-center font-semibold text-zinc-900 outline-none placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-700"
@@ -575,8 +510,8 @@ export function ChapterTextView({
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline">自动保存</span>
-            <span className={saveError ? 'text-red-600 dark:text-red-400' : ''}>
-              {saveError ?? saveLabel}
+            <span className={draftError ? 'text-red-600 dark:text-red-400' : ''}>
+              {draftError ?? saveLabel}
             </span>
           </div>
         </footer>
