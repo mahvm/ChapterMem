@@ -199,7 +199,8 @@ export function useChapterDraftSync({
 
   const updateBody = useCallback(
     (field: DraftBodyField, value: string) => {
-      currentRef.current = { ...currentRef.current, [field]: value };
+      const snapshotKey: keyof DraftSnapshot = field === 'body' ? 'body' : 'bodyCompressed';
+      currentRef.current = { ...currentRef.current, [snapshotKey]: value };
       if (field === 'body') setBodyDraft(value);
       else setBodyCompressedDraft(value);
       markDirty();
