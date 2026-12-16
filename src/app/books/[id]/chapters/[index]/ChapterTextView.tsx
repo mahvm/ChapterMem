@@ -2,11 +2,7 @@
 
 import { useActionState, useEffect, useMemo, useState } from 'react';
 import { useFormStatus } from 'react-dom';
-import {
-  compressChapter,
-  removeCompression,
-  type CompressionState,
-} from '@/server/compression-actions';
+import { compressChapter, type CompressionState } from '@/server/compression-actions';
 import {
   FONT_PRESETS,
   fontFamilyCss,
@@ -38,62 +34,15 @@ function RunButton({ hasContent, disabled }: { hasContent: boolean; disabled?: b
   );
 }
 
-function ManualEditor({
-  value,
-  onChange,
-  onSave,
-  onCancel,
-  saving,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  onSave: () => void;
-  onCancel: () => void;
-  saving: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-2">
-      <textarea
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onBlur={onSave}
-        rows={10}
-        placeholder="把手工整理的浓缩正文粘贴到这里"
-        className="w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm leading-7 text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600"
-      />
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={saving || !value.trim()}
-          className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-        >
-          {saving ? '保存中…' : '保存浓缩正文'}
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          className="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-        >
-          取消
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function QualityBadge({ ratio, ratioMin, ratioMax, isManual }: {
+function QualityBadge({ ratio, ratioMin, ratioMax }: {
   ratio: number | null;
   ratioMin: number;
   ratioMax: number;
-  isManual: boolean;
 }) {
   let label = '未记录比例';
   let tone: 'neutral' | 'warn' | 'ok' = 'neutral';
 
-  if (isManual) {
-    label = '手工填写';
-  } else if (ratio !== null) {
+  if (ratio !== null) {
     if (ratio < ratioMin) {
       label = `低于下限 ${Math.round(ratioMin * 100)}%`;
       tone = 'warn';
@@ -228,7 +177,6 @@ export function ChapterTextView({
   const [activeTool, setActiveTool] = useState<'typography' | 'compress' | 'preview' | null>(
     null,
   );
-  const [editing, setEditing] = useState(false);
   const [indent, setIndent] = useState(true);
   const [paragraphSpacing, setParagraphSpacing] = useState(true);
   const [fontSize, setFontSize] = useState(17);
@@ -293,11 +241,6 @@ export function ChapterTextView({
       ? state.chars / originalChars
       : initialRatio;
   const ratio = savedRatio !== null ? Math.round(savedRatio * 100) : null;
-  const shownAgentName = state?.ok
-    ? (state.agentName ?? '未记录智能体')
-    : (initialAgentName ?? '未记录智能体');
-  const shownModel = state?.ok ? (state.model ?? '未记录') : (initialModel ?? '未记录');
-  const shownThinking = state?.ok ? (state.thinking ?? false) : initialThinking;
 
   const saveLabel = draftConflict
     ? '版本冲突，草稿已保留'
@@ -657,90 +600,47 @@ export function ChapterTextView({
             )}
 
             {activeTool === 'compress' && (
-              <>
+              <div className="flex flex-col gap-4">
                 {content && (
-                  <div className="mb-4 rounded-lg bg-zinc-50 p-3 text-[11px] leading-6 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+                  <div className="rounded-lg bg-zinc-50 p-3 text-[11px] leading-6 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
                     <div className="flex items-center gap-2">
                       <QualityBadge
                         ratio={savedRatio}
                         ratioMin={ratioMin}
                         ratioMax={ratioMax}
-                        isManual={false}
                       />
                       <span>{chars} 字 / 原文 {originalChars} 字</span>
                     </div>
-                    <p className="mt-1">
-                      来源 {shownAgentName} · {shownModel} · {shownThinking ? '思考' : '未思考'}
-                    </p>
                     <p>允许 {Math.round(ratioMin * 100)}%–{Math.round(ratioMax * 100)}%</p>
                   </div>
                 )}
 
-                {editing ? (
-                  <ManualEditor
-                    value={bodyCompressedDraft}
-                    onChange={(value) => updateBody('body_compressed', value)}
-                    onSave={() => void saveNow()}
-                    onCancel={() => setEditing(false)}
-                    saving={draftSaving}
-                  />
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <form action={action} className="flex flex-col gap-2">
-                      <input type="hidden" name="bookId" value={bookId} />
-                      <input type="hidden" name="idx" value={idx} />
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500">执行智能体</span>
-                        <select
-                          name="agentId"
-                          value={compressAgentId}
-                          onChange={(event) => setCompressAgentId(event.target.value)}
-                          className="rounded-md border border-zinc-200 bg-transparent px-2 py-1.5 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
-                        >
-                          {agents.length === 0 && <option value="">未配置智能体</option>}
-                          {agents.map((agent) => (
-                            <option key={agent.id} value={agent.id}>
-                              {agent.name} · {agent.model}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <RunButton hasContent={Boolean(content)} disabled={!compressAgentId} />
-                    </form>
-
-                    <button
-                      type="button"
-                      onClick={() => setEditing(true)}
-                      className="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                <form action={action} className="flex flex-col gap-2">
+                  <input type="hidden" name="bookId" value={bookId} />
+                  <input type="hidden" name="idx" value={idx} />
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500">执行智能体</span>
+                    <select
+                      name="agentId"
+                      value={compressAgentId}
+                      onChange={(event) => setCompressAgentId(event.target.value)}
+                      className="rounded-md border border-zinc-200 bg-transparent px-2 py-1.5 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
                     >
-                      手工编辑
-                    </button>
-
-                    {content && (
-                      <form action={removeCompression}>
-                        <input type="hidden" name="bookId" value={bookId} />
-                        <input type="hidden" name="idx" value={idx} />
-                        <button
-                          type="submit"
-                          className="w-full rounded-md border border-red-200 px-3 py-1.5 text-xs text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
-                        >
-                          删除浓缩正文
-                        </button>
-                      </form>
-                    )}
-
-                    {chosenAgent && (
-                      <p className="text-[11px] leading-5 text-zinc-400 dark:text-zinc-500">
-                        当前选择：{chosenAgent.name}（{chosenAgent.model}）
-                      </p>
-                    )}
-                  </div>
-                )}
+                      {agents.length === 0 && <option value="">未配置智能体</option>}
+                      {agents.map((agent) => (
+                        <option key={agent.id} value={agent.id}>
+                          {agent.name} · {agent.model}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <RunButton hasContent={Boolean(content)} disabled={!compressAgentId} />
+                </form>
 
                 {state?.error && (
-                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{state.error}</p>
+                  <p className="text-xs text-red-600 dark:text-red-400">{state.error}</p>
                 )}
-              </>
+              </div>
             )}
           </div>
         )}

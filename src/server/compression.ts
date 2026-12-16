@@ -123,21 +123,3 @@ export async function saveCompression(input: {
 
   return ratio;
 }
-
-/** 删除浓缩：压缩正文置空、压缩率回到 100%（满足表上的 CHECK 约束） */
-export async function deleteCompression(bookId: string, idx: number): Promise<void> {
-  getDb()
-    .prepare(
-      `UPDATE chapters
-          SET body_compressed = NULL,
-              compression_ratio = 1.0,
-              compression_model = NULL,
-              compression_thinking = 0
-        WHERE book_id = ? AND idx = ?`,
-    )
-    .run(bookId, idx);
-
-  getDb()
-    .prepare('UPDATE books SET updated_at = ? WHERE id = ?')
-    .run(nowIso(), bookId);
-}
