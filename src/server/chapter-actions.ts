@@ -2,19 +2,10 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import {
-  createChapter,
-  deleteChapter,
-  getChapter,
-  moveChapter,
-  recomputeWarnings,
-  updateChapter,
-} from './books.ts';
+import { createChapter, recomputeWarnings } from './books.ts';
 import type { ChapterKind } from './parse/novel.ts';
 
 const KINDS: ChapterKind[] = ['chapter', '番外', '序章', '楔子', '尾声'];
-
-export type ChapterEditState = { error?: string; ok?: boolean } | null;
 
 /** 章节改动后：重算告警 + 刷新相关页面 */
 async function afterChapterChange(bookId: string): Promise<void> {
@@ -22,36 +13,6 @@ async function afterChapterChange(bookId: string): Promise<void> {
   revalidatePath('/');
   revalidatePath(`/books/${bookId}`);
   revalidatePath(`/books/${bookId}/info`);
-}
-
-export async function saveChapter(
-  _prev: ChapterEditState,
-  formData: FormData,
-): Promise<ChapterEditState> {
-  const bookId = String(formData.get('bookId') ?? '').trim();
-  const idx = Number(formData.get('idx'));
-  const title = String(formData.get('title') ?? '').trim();
-  const kindRaw = String(formData.get('kind') ?? '').trim();
-  const body = String(formData.get('body') ?? '');
-
-  if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
-  if (title.length > 120) return { error: '章名超过 120 字' };
-  if (!KINDS.includes(kindRaw as ChapterKind)) return { error: '章节类型不合法' };
-  if (body.length > 200_000) return { error: '正文超过 20 万字符' };
-
-  const existing = await getChapter(bookId, idx);
-  if (!existing) return { error: '章节不存在' };
-
-  await updateChapter(bookId, idx, {
-    kind: kindRaw as ChapterKind,
-    title,
-    body,
-  });
-
-  await afterChapterChange(bookId);
-  revalidatePath(`/books/${bookId}/chapters/${idx}`);
-
-  return { ok: true };
 }
 
 export type ChapterCreateState = { error?: string } | null;
@@ -91,30 +52,5 @@ export async function createChapterAction(
   });
 
   await afterChapterChange(bookId);
-  redirect(`/books/${bookId}/chapters/${idx}/edit`);
-}
-
-export async function removeChapter(formData: FormData): Promise<void> {
-  const bookId = String(formData.get('bookId') ?? '').trim();
-  const idx = Number(formData.get('idx'));
-
-  if (!bookId || !Number.isInteger(idx)) return;
-
-  await deleteChapter(bookId, idx);
-
-  await afterChapterChange(bookId);
-  redirect(`/books/${bookId}`);
-}
-
-export async function shiftChapter(formData: FormData): Promise<void> {
-  const bookId = String(formData.get('bookId') ?? '').trim();
-  const idx = Number(formData.get('idx'));
-  const dir = Number(formData.get('dir')) === -1 ? -1 : 1;
-
-  if (!bookId || !Number.isInteger(idx)) return;
-
-  const nextIdx = await moveChapter(bookId, idx, dir);
-
-  await afterChapterChange(bookId);
-  redirect(`/books/${bookId}/chapters/${nextIdx}/edit`);
+  redirect(`/books/${bookId}/chapters/${idx}`);
 }

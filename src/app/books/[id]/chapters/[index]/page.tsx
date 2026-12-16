@@ -68,12 +68,6 @@ export default async function ChapterPage({ params }: Props) {
           <span className="hidden tabular-nums sm:inline">
             全书 {formatCount(book.totalChars)}
           </span>
-          <Link
-            href={`${base}/chapters/${current}/edit`}
-            className="rounded border border-zinc-200 px-2 py-1 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:border-zinc-800 dark:hover:bg-zinc-900"
-          >
-            章节信息
-          </Link>
         </div>
       </header>
 

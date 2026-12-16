@@ -28,7 +28,7 @@ export function WarningRow({
   occurrences: number;
 }) {
   const router = useRouter();
-  const href = `/books/${bookId}/chapters/${line}/edit`;
+  const href = `/books/${bookId}/chapters/${line}`;
   const go = () => router.push(href);
 
   return (
