@@ -8,6 +8,7 @@ import { listAgents } from '@/server/discussions';
 import { CompressPanel } from './CompressPanel';
 import { chapterLabel } from '@/server/parse/novel';
 import { ChapterTocScroller } from './ChapterTocScroller';
+import { ChapterTextView } from './ChapterTextView';
 import { TocToggle } from './TocToggle';
 
 export const instant = false;
@@ -134,32 +135,39 @@ export default async function ChapterPage({ params }: Props) {
           </div>
         </header>
 
-        <CompressPanel
-          bookId={id}
-          idx={current}
-          initialContent={compression?.content ?? null}
-          initialChars={compression?.chars ?? null}
-          initialRatio={compression?.ratio ?? null}
-          initialModel={compression?.model ?? null}
-          initialThinking={compression?.thinking ?? false}
-          ratioMax={compression?.ratioMax ?? chapter.ratioMax}
-          ratioMin={compression?.ratioMin ?? chapter.ratioMin}
-          originalChars={chapter.chars}
-          agents={agents.map((agent) => ({
-            id: agent.id,
-            name: agent.name,
-            model: agent.model,
-          }))}
-          initialAgentId={compression?.agentId ?? null}
+        <ChapterTextView
+          initialView={compression?.content ? 'compressed' : 'original'}
+          compressed={
+            <CompressPanel
+              bookId={id}
+              idx={current}
+              initialContent={compression?.content ?? null}
+              initialChars={compression?.chars ?? null}
+              initialRatio={compression?.ratio ?? null}
+              initialModel={compression?.model ?? null}
+              initialThinking={compression?.thinking ?? false}
+              initialAgentName={compression?.agentName ?? null}
+              ratioMax={compression?.ratioMax ?? chapter.ratioMax}
+              ratioMin={compression?.ratioMin ?? chapter.ratioMin}
+              originalChars={chapter.chars}
+              agents={agents.map((agent) => ({
+                id: agent.id,
+                name: agent.name,
+                model: agent.model,
+              }))}
+              initialAgentId={compression?.agentId ?? null}
+            />
+          }
+          original={
+            <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">
+              {paragraphs.map((paragraph, i) => (
+                <p key={i} className="mb-4 indent-8">
+                  {paragraph}
+                </p>
+              ))}
+            </article>
+          }
         />
-
-        <article className="text-[17px] leading-8 text-zinc-800 dark:text-zinc-200">
-          {paragraphs.map((paragraph, i) => (
-            <p key={i} className="mb-4 indent-8">
-              {paragraph}
-            </p>
-          ))}
-        </article>
 
         <nav className="mt-12 flex items-center justify-between gap-4 border-t border-zinc-200 pt-6 text-sm dark:border-zinc-800">
           {prev !== null ? (

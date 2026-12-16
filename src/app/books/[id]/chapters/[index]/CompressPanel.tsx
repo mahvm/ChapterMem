@@ -80,6 +80,7 @@ export function CompressPanel({
   initialRatio,
   initialModel,
   initialThinking,
+  initialAgentName,
   ratioMax,
   ratioMin,
   originalChars,
@@ -93,6 +94,7 @@ export function CompressPanel({
   initialRatio: number | null;
   initialModel: string | null;
   initialThinking: boolean;
+  initialAgentName: string | null;
   ratioMax: number;
   ratioMin: number;
   originalChars: number;
@@ -145,11 +147,28 @@ export function CompressPanel({
   const chars = saved.chars;
   const ratio = saved.ratio !== null ? Math.round(saved.ratio * 100) : null;
 
-  // 老数据没有记录模型，显示「未记录」而不是拿当前配置冒充
+  const quality = !content
+    ? null
+    : manualState?.ok
+      ? { label: '手工填写', tone: 'neutral' as const }
+      : saved.ratio === null
+        ? { label: '未记录比例', tone: 'neutral' as const }
+        : saved.ratio < ratioMin
+          ? { label: `低于下限 ${Math.round(ratioMin * 100)}%`, tone: 'warn' as const }
+          : saved.ratio > ratioMax
+            ? { label: `超出上限 ${Math.round(ratioMax * 100)}%`, tone: 'warn' as const }
+            : { label: '比例合格', tone: 'ok' as const };
+
+  // 老数据没有记录智能体或模型时显示「未记录」，不拿当前配置冒充
+  const shownAgentName = manualState?.ok
+    ? '手工填写'
+    : state?.ok
+      ? (state.agentName ?? '未记录智能体')
+      : (initialAgentName ?? '未记录智能体');
   const shownModel = manualState?.ok
     ? '手工填写'
     : state?.ok
-      ? (state.agentName ? `${state.agentName} · ${state.model ?? ''}` : (state.model ?? '未记录'))
+      ? (state.model ?? '未记录')
       : (initialModel ?? '未记录');
   const shownThinking = manualState?.ok ? false : state?.ok ? (state.thinking ?? false) : initialThinking;
 
@@ -219,16 +238,24 @@ export function CompressPanel({
         <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <span className="font-medium text-zinc-700 dark:text-zinc-200">浓缩版</span>
           <span>
-            {chars} 字 / 原文 {originalChars} 字{ratio ? `（${ratio}%）` : ''}
+            {chars} 字 / 原文 {originalChars} 字{ratio !== null ? `（${ratio}%）` : ''}
           </span>
-          {ratio !== null && ratio > Math.round(ratioMax * 100) && (
-            <span className="text-amber-600 dark:text-amber-500">
-              超出 {Math.round(ratioMax * 100)}% 上限
+          {quality && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                quality.tone === 'warn'
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400'
+                  : quality.tone === 'ok'
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                    : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              {quality.label}
             </span>
           )}
           <span className="text-zinc-400 dark:text-zinc-500">
-            {shownModel} · {shownThinking ? '思考' : '未思考'} · 上限{' '}
-            {Math.round(ratioMax * 100)}% / 下限 {Math.round(ratioMin * 100)}%
+            来源 {shownAgentName} · {shownModel} · {shownThinking ? '思考' : '未思考'} · 允许{' '}
+            {Math.round(ratioMin * 100)}%–{Math.round(ratioMax * 100)}%
           </span>
           <button
             type="button"
