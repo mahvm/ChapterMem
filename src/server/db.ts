@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { formatCompressionText } from './compression-format.ts';
+import { buildFullChapterTitle, type ChapterKind } from './parse/chapter-title.ts';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = process.env.CHAPTERMEM_DB ?? path.join(DATA_DIR, 'chaptermem.db');
@@ -35,7 +36,6 @@ CREATE TABLE IF NOT EXISTS chapters (
   book_id           TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   idx               INTEGER NOT NULL,
   volume_idx        INTEGER,
-  number            INTEGER,
   kind              TEXT NOT NULL CHECK (kind IN ('chapter', '番外', '序章', '楔子', '尾声')),
   title             TEXT NOT NULL DEFAULT '',
   body              TEXT NOT NULL,
@@ -61,11 +61,10 @@ CREATE TABLE IF NOT EXISTS app_meta (
   value TEXT NOT NULL
 );`;
 
-const INDEXES = `
-CREATE INDEX IF NOT EXISTS idx_chapters_book_number ON chapters (book_id, number);
-`;
+const INDEXES = '';
 
 const COMPRESSION_PARAGRAPHS_MIGRATION = 'compression_sentence_paragraphs_v1';
+const CHAPTER_TITLES_MIGRATION = 'chapter_full_titles_drop_number_v1';
 
 function migrateCompressedParagraphs(db: DatabaseSync): void {
   const done = db
@@ -95,6 +94,64 @@ function migrateCompressedParagraphs(db: DatabaseSync): void {
   }
 }
 
+function migrateChapterTitlesAndDropNumber(db: DatabaseSync): void {
+  const done = db
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get(CHAPTER_TITLES_MIGRATION) as { value: string } | undefined;
+  if (done) return;
+
+  const columns = db.prepare('PRAGMA table_info(chapters)').all() as { name: string }[];
+  const hasNumber = columns.some((column) => column.name === 'number');
+
+  if (hasNumber) {
+    const rows = db
+      .prepare('SELECT id, idx, kind, number, title FROM chapters')
+      .all() as {
+      id: number;
+      idx: number;
+      kind: string;
+      number: number | null;
+      title: string;
+    }[];
+    const update = db.prepare('UPDATE chapters SET title = ? WHERE id = ?');
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        const kind = (row.kind in {
+          chapter: 1,
+          番外: 1,
+          序章: 1,
+          楔子: 1,
+          尾声: 1,
+        }
+          ? row.kind
+          : 'chapter') as ChapterKind;
+        const ordinal = row.number ?? Number(row.idx);
+        const fullTitle = buildFullChapterTitle(String(row.title ?? ''), ordinal, kind);
+        if (fullTitle !== row.title) update.run(fullTitle, row.id);
+      }
+
+      db.exec('DROP INDEX IF EXISTS idx_chapters_book_number');
+      db.exec('ALTER TABLE chapters DROP COLUMN number');
+      db.prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)').run(
+        CHAPTER_TITLES_MIGRATION,
+        new Date().toISOString(),
+      );
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return;
+  }
+
+  db.prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)').run(
+    CHAPTER_TITLES_MIGRATION,
+    new Date().toISOString(),
+  );
+}
+
 /** 幂等补列，用于升级已存在的数据库 */
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -116,24 +173,66 @@ function migrateChaptersTable(db: DatabaseSync): void {
   db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');
   try {
+    const oldRows = db
+      .prepare(
+        'SELECT id, book_id, idx, volume_idx, number, label, title, body, body_compressed, compression_ratio, chars, gap_expected FROM chapters',
+      )
+      .all() as {
+      id: number;
+      book_id: string;
+      idx: number;
+      volume_idx: number | null;
+      number: number | null;
+      label: string;
+      title: string;
+      body: string;
+      body_compressed: string | null;
+      compression_ratio: number;
+      chars: number;
+      gap_expected: number | null;
+    }[];
+
     db.exec('ALTER TABLE chapters RENAME TO chapters_old');
     db.exec(CHAPTERS_TABLE);
-    db.exec(`
+    db.exec('DROP INDEX IF EXISTS idx_chapters_book_number');
+
+    const insert = db.prepare(`
       INSERT INTO chapters
-        (id, book_id, idx, volume_idx, number, kind, title, body,
+        (id, book_id, idx, volume_idx, kind, title, body,
          body_compressed, compression_ratio, chars, gap_expected)
-      SELECT
-        id, book_id, idx, volume_idx, number,
-        CASE
-          WHEN label LIKE '番外%' THEN '番外'
-          WHEN label LIKE '序章%' THEN '序章'
-          WHEN label LIKE '楔子%' THEN '楔子'
-          WHEN label LIKE '尾声%' THEN '尾声'
-          ELSE 'chapter'
-        END,
-        title, body, body_compressed, compression_ratio, chars, gap_expected
-      FROM chapters_old
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+
+    for (const row of oldRows) {
+      const kind = (row.label.startsWith('番外')
+        ? '番外'
+        : row.label.startsWith('序章')
+          ? '序章'
+          : row.label.startsWith('楔子')
+            ? '楔子'
+            : row.label.startsWith('尾声')
+              ? '尾声'
+              : 'chapter') as ChapterKind;
+      const fullTitle = buildFullChapterTitle(
+        String(row.title ?? ''),
+        row.number ?? Number(row.idx),
+        kind,
+      );
+      insert.run(
+        row.id,
+        row.book_id,
+        row.idx,
+        row.volume_idx,
+        kind,
+        fullTitle,
+        row.body,
+        row.body_compressed,
+        row.compression_ratio,
+        row.chars,
+        row.gap_expected,
+      );
+    }
+
     db.exec('DROP TABLE chapters_old');
     db.exec('COMMIT');
   } catch (err) {
@@ -175,6 +274,7 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, 'chapters', 'compression_agent_name', 'TEXT');
 
   db.exec(APP_META_TABLE);
+  migrateChapterTitlesAndDropNumber(db);
   migrateCompressedParagraphs(db);
   db.exec(INDEXES);
 

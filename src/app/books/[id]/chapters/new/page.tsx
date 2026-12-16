@@ -23,10 +23,6 @@ export default async function NewChapterPage({ params }: Props) {
   if (!book) notFound();
 
   const maxIdx = chapters.reduce((max, chapter) => Math.max(max, chapter.idx), 0);
-  const maxNumber = chapters.reduce(
-    (max, chapter) => (chapter.number !== null ? Math.max(max, chapter.number) : max),
-    0,
-  );
 
   return (
     <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-10 sm:px-6">
@@ -44,14 +40,13 @@ export default async function NewChapterPage({ params }: Props) {
           新建章节
         </h1>
         <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
-          填写完成后才会写入数据库；位置和编号都可以手填。
+          填写完成后才会写入数据库；位置可以手填，标题写完整章名。
         </p>
       </header>
 
       <NewChapterForm
         bookId={id}
         defaultIdx={maxIdx + 1}
-        defaultNumber={maxNumber + 1}
       />
     </main>
   );

@@ -5,8 +5,9 @@ import { connection } from 'next/server';
 import { formatCount, getBookMeta, getChapter, listChapters } from '@/server/books';
 import { getCompression } from '@/server/compression';
 import { listAgents } from '@/server/discussions';
-import { chapterLabel } from '@/server/parse/novel';
+import { formatChapterTitle } from '@/server/parse/chapter-title';
 import { ChapterTocScroller } from './ChapterTocScroller';
+import { ChapterTitleText } from './ChapterTitleText';
 import { ChapterTextView } from './ChapterTextView';
 import { TocToggle } from './TocToggle';
 
@@ -18,7 +19,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, index } = await params;
   const chapter = await getChapter(id, Number(index));
   if (!chapter) return { title: '未找到章节' };
-  return { title: `${chapterLabel(chapter.kind, chapter.number)} ${chapter.title}`.trim() };
+  return { title: formatChapterTitle(chapter.title, Number(index), chapter.kind) };
 }
 
 export default async function ChapterPage({ params }: Props) {
@@ -55,9 +56,13 @@ export default async function ChapterPage({ params }: Props) {
           <span className="hidden shrink-0 text-zinc-300 dark:text-zinc-700 sm:inline">
             /
           </span>
-          <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
-            {chapterLabel(chapter.kind, chapter.number)} {chapter.title}
-          </span>
+          <ChapterTitleText
+            bookId={id}
+            idx={current}
+            kind={chapter.kind}
+            initialTitle={chapter.title}
+            className="shrink-0 truncate text-zinc-400 dark:text-zinc-500"
+          />
         </div>
         <div className="flex shrink-0 items-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500">
           <span className="tabular-nums">本章 {formatCount(chapter.chars)}</span>
@@ -112,10 +117,13 @@ export default async function ChapterPage({ params }: Props) {
                     aria-current={active ? 'page' : undefined}
                     className="toc-link"
                   >
-                    <span className="toc-num">
-                      {chapterLabel(item.kind, item.number)}
-                    </span>
-                    <span className="toc-name">{item.title || '（无题）'}</span>
+                    <ChapterTitleText
+                      bookId={id}
+                      idx={item.idx}
+                      kind={item.kind}
+                      initialTitle={item.title}
+                      className="toc-name"
+                    />
                     <span className="toc-chars">{item.chars}</span>
                   </Link>
                 </li>
@@ -132,7 +140,7 @@ export default async function ChapterPage({ params }: Props) {
           bookId={id}
           idx={current}
           chapterTitle={chapter.title}
-          chapterLabelText={chapterLabel(chapter.kind, chapter.number)}
+          chapterKind={chapter.kind}
           originalBody={chapter.body}
           initialContent={compression?.content ?? null}
           initialChars={compression?.chars ?? null}

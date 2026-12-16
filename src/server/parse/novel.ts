@@ -1,5 +1,9 @@
 import { cnToInt } from './cn-number.ts';
 import { countChars } from '../text-metrics.ts';
+import { buildFullChapterTitle, type ChapterKind } from './chapter-title.ts';
+
+export type { ChapterKind } from './chapter-title.ts';
+export { chapterLabel } from './chapter-title.ts';
 
 const NUM = '[0-9一二三四五六七八九十百千零两]';
 
@@ -13,11 +17,8 @@ const EXTRA_RE = /^(番外|序章|楔子|尾声)([0-9]*)\s*(.*)$/;
 const NOISE_LINE_RE = /^(正文|目录|简介|内容简介|作品简介|作品相关|声明|下载|TXT)[:：]?$/;
 
 /** 章节类型：正文用 chapter，其余按原标题词汇存 */
-export type ChapterKind = 'chapter' | '番外' | '序章' | '楔子' | '尾声';
-
 export interface Chapter {
   index: number;
-  number: number | null;
   kind: ChapterKind;
   title: string;
   body: string;
@@ -25,12 +26,6 @@ export interface Chapter {
   /** 所属卷序号，从 1 开始；NULL 表示未分卷 */
   volumeIdx: number | null;
   numberGap?: { expected: number | null; actual: number };
-}
-
-/** 显示用标签：正文「第12章」，番外「番外2」，序章「序章」 */
-export function chapterLabel(kind: ChapterKind, number: number | null): string {
-  if (kind === 'chapter') return number === null ? '未编号' : `第${number}章`;
-  return number === null ? kind : `${kind}${number}`;
 }
 
 export interface Warning {
@@ -206,9 +201,8 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
 
         const chapter: Chapter = {
           index: chapters.length + 1,
-          number,
           kind: 'chapter',
-          title: cleanTitle(chapterMatch[2]),
+          title: buildFullChapterTitle(cleanTitle(chapterMatch[2]), number, 'chapter'),
           body: '',
           chars: 0,
           volumeIdx: volumes.length > 0 ? volumes.length : null,
@@ -241,9 +235,12 @@ export function parseNovelText(text: string, sourceFileName: string): NovelData 
       const raw = extraMatch[2] || '';
       current = {
         index: chapters.length + 1,
-        number: raw ? cnToInt(raw) : null,
         kind,
-        title: cleanTitle(extraMatch[3]),
+        title: buildFullChapterTitle(
+          cleanTitle(extraMatch[3]),
+          raw ? cnToInt(raw) : null,
+          kind,
+        ),
         body: '',
         chars: 0,
         volumeIdx: volumes.length > 0 ? volumes.length : null,

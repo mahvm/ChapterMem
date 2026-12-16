@@ -3,7 +3,7 @@
 import { useActionState, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import { saveChapter, type ChapterEditState } from '@/server/chapter-actions';
-import { chapterLabel, type ChapterKind } from '@/server/parse/novel';
+import type { ChapterKind } from '@/server/parse/novel';
 
 const KINDS: { value: ChapterKind; label: string }[] = [
   { value: 'chapter', label: '正文（显示为「第N章」）' },
@@ -33,25 +33,17 @@ export function ChapterEditForm({
   bookId,
   idx,
   kind,
-  number,
   title,
   body,
 }: {
   bookId: string;
   idx: number;
   kind: ChapterKind;
-  number: number | null;
   title: string;
   body: string;
 }) {
   const [state, action] = useActionState<ChapterEditState, FormData>(saveChapter, null);
   const [kindValue, setKindValue] = useState<ChapterKind>(kind);
-  const [numberValue, setNumberValue] = useState(number === null ? '' : String(number));
-
-  const trimmed = numberValue.trim();
-  const parsed = trimmed === '' ? null : Number(trimmed);
-  const validNumber = parsed !== null && Number.isInteger(parsed) ? parsed : null;
-  const preview = chapterLabel(kindValue, validNumber);
 
   return (
     <form action={action} className="flex flex-col gap-4">
@@ -78,27 +70,8 @@ export function ChapterEditForm({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="chapter-number" className="text-xs text-zinc-500 dark:text-zinc-400">
-          编号（正文为章号，番外等为序号；留空表示无编号）
-        </label>
-        <input
-          id="chapter-number"
-          name="number"
-          value={numberValue}
-          onChange={(event) => setNumberValue(event.target.value)}
-          inputMode="numeric"
-          placeholder="12"
-          className={inputClass}
-        />
-        <p className="text-xs text-zinc-400 dark:text-zinc-500">
-          列表中显示为{' '}
-          <span className="font-medium text-zinc-600 dark:text-zinc-300">{preview}</span>
-        </p>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
         <label htmlFor="chapter-title" className="text-xs text-zinc-500 dark:text-zinc-400">
-          章名
+          完整标题（例如：第12章 夜探旧楼）
         </label>
         <input id="chapter-title" name="title" defaultValue={title} className={inputClass} />
       </div>

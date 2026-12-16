@@ -1,5 +1,4 @@
 import { getDb } from './db.ts';
-import { chapterLabel, type ChapterKind } from './parse/novel.ts';
 import type { BookMeta } from './books.ts';
 
 export type ExportKind = 'original' | 'compressed';
@@ -59,7 +58,7 @@ export function buildBookExport(
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT idx, kind, number, title, body, body_compressed
+      `SELECT idx, kind, title, body, body_compressed
          FROM chapters
         WHERE book_id = ?
           ${kind === 'compressed' ? 'AND body_compressed IS NOT NULL' : ''}
@@ -68,7 +67,6 @@ export function buildBookExport(
     .all(book.id) as {
     idx: number;
     kind: string;
-    number: number | null;
     title: string;
     body: string;
     body_compressed: string | null;
@@ -87,12 +85,7 @@ export function buildBookExport(
   parts.push('');
 
   for (const row of selectedRows) {
-    const label = chapterLabel(
-      row.kind as ChapterKind,
-      row.number === null ? null : Number(row.number),
-    );
-    const chapterTitle = String(row.title ?? '').trim();
-    const heading = chapterTitle ? `${label} ${chapterTitle}` : label;
+    const heading = String(row.title ?? '').trim() || `第${Number(row.idx)}章`;
     const raw = kind === 'compressed' ? String(row.body_compressed ?? '') : String(row.body);
     const body =
       kind === 'compressed' ? stripLeadingHeading(raw.trim()) : raw.trim();

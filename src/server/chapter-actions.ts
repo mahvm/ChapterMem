@@ -9,6 +9,7 @@ import {
   moveChapter,
   recomputeWarnings,
   updateChapter,
+  updateChapterBody,
   updateChapterTitle,
 } from './books.ts';
 import type { ChapterKind } from './parse/novel.ts';
@@ -37,7 +38,7 @@ export async function saveChapterTitle(
 ): Promise<ChapterTitleSaveState> {
   const bookId = String(formData.get('bookId') ?? '').trim();
   const idx = Number(formData.get('idx'));
-  const title = String(formData.get('title') ?? '').trim();
+  const title = String(formData.get('title') ?? '');
 
   if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
   if (title.length > 120) return { error: '章名超过 120 字' };
@@ -66,12 +67,7 @@ export async function saveChapterBody(
   const existing = await getChapter(bookId, idx);
   if (!existing) return { error: '章节不存在' };
 
-  await updateChapter(bookId, idx, {
-    kind: existing.kind,
-    number: existing.number,
-    title: existing.title,
-    body,
-  });
+  await updateChapterBody(bookId, idx, body);
   await recomputeWarnings(bookId);
 
   return {
@@ -96,7 +92,6 @@ export async function saveChapter(
   const bookId = String(formData.get('bookId') ?? '').trim();
   const idx = Number(formData.get('idx'));
   const title = String(formData.get('title') ?? '').trim();
-  const numberRaw = String(formData.get('number') ?? '').trim();
   const kindRaw = String(formData.get('kind') ?? '').trim();
   const body = String(formData.get('body') ?? '');
 
@@ -105,21 +100,11 @@ export async function saveChapter(
   if (!KINDS.includes(kindRaw as ChapterKind)) return { error: '章节类型不合法' };
   if (body.length > 200_000) return { error: '正文超过 20 万字符' };
 
-  let number: number | null = null;
-  if (numberRaw !== '') {
-    const parsed = Number(numberRaw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      return { error: '编号必须是非负整数，留空表示无编号' };
-    }
-    number = parsed;
-  }
-
   const existing = await getChapter(bookId, idx);
   if (!existing) return { error: '章节不存在' };
 
   await updateChapter(bookId, idx, {
     kind: kindRaw as ChapterKind,
-    number,
     title,
     body,
   });
@@ -142,7 +127,6 @@ export async function createChapterAction(
 ): Promise<ChapterCreateState> {
   const bookId = String(formData.get('bookId') ?? '').trim();
   const idxRaw = String(formData.get('idx') ?? '').trim();
-  const numberRaw = String(formData.get('number') ?? '').trim();
   const kindRaw = String(formData.get('kind') ?? '').trim();
   const title = String(formData.get('title') ?? '').trim();
   const body = String(formData.get('body') ?? '');
@@ -161,18 +145,8 @@ export async function createChapterAction(
     target = parsed;
   }
 
-  let number: number | null = null;
-  if (numberRaw !== '') {
-    const parsed = Number(numberRaw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      return { error: '编号必须是非负整数，留空表示无编号' };
-    }
-    number = parsed;
-  }
-
   const idx = await createChapter(bookId, target, {
     kind: kindRaw as ChapterKind,
-    number,
     title,
     body,
   });

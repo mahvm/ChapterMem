@@ -3,7 +3,7 @@
 import { useActionState, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import { createChapterAction, type ChapterCreateState } from '@/server/chapter-actions';
-import { chapterLabel, type ChapterKind } from '@/server/parse/novel';
+import type { ChapterKind } from '@/server/parse/novel';
 
 const KINDS: { value: ChapterKind; label: string }[] = [
   { value: 'chapter', label: '正文（显示为「第N章」）' },
@@ -32,22 +32,15 @@ function SubmitButton() {
 export function NewChapterForm({
   bookId,
   defaultIdx,
-  defaultNumber,
 }: {
   bookId: string;
   defaultIdx: number;
-  defaultNumber: number;
 }) {
   const [state, action] = useActionState<ChapterCreateState, FormData>(
     createChapterAction,
     null,
   );
   const [kind, setKind] = useState<ChapterKind>('chapter');
-  const [numberValue, setNumberValue] = useState(String(defaultNumber));
-
-  const parsed = numberValue.trim() === '' ? null : Number(numberValue);
-  const validNumber = parsed !== null && Number.isInteger(parsed) ? parsed : null;
-  const preview = chapterLabel(kind, validNumber);
 
   return (
     <form action={action} className="flex flex-col gap-4">
@@ -71,24 +64,6 @@ export function NewChapterForm({
           </p>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="new-number" className="text-xs text-zinc-500 dark:text-zinc-400">
-            编号（作者写的章号，可手填）
-          </label>
-          <input
-            id="new-number"
-            name="number"
-            value={numberValue}
-            onChange={(event) => setNumberValue(event.target.value)}
-            inputMode="numeric"
-            placeholder="留空表示无编号"
-            className={inputClass}
-          />
-          <p className="text-xs leading-6 text-zinc-400 dark:text-zinc-500">
-            列表中显示为{' '}
-            <span className="font-medium text-zinc-600 dark:text-zinc-300">{preview}</span>
-          </p>
-        </div>
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -112,9 +87,9 @@ export function NewChapterForm({
 
       <div className="flex flex-col gap-1.5">
         <label htmlFor="new-title" className="text-xs text-zinc-500 dark:text-zinc-400">
-          章名
+          完整标题（例如：第12章 夜探旧楼）
         </label>
-        <input id="new-title" name="title" placeholder="章节标题" className={inputClass} />
+        <input id="new-title" name="title" placeholder="第12章 夜探旧楼" className={inputClass} />
       </div>
 
       <div className="flex flex-col gap-1.5">

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { getDb } from '../src/server/db.ts';
 import { saveBook } from '../src/server/books.ts';
 import type { NovelData } from '../src/server/parse/novel.ts';
+import { buildFullChapterTitle } from '../src/server/parse/chapter-title.ts';
 
 const BOOKS_DIR = path.join(process.cwd(), 'data', 'books');
 
@@ -48,8 +49,17 @@ async function main() {
         const label = String(c.label ?? '');
         c.kind = ['番外', '序章', '楔子', '尾声'].find((w) => label.startsWith(w)) ?? 'chapter';
       }
+
+      if (typeof c.number === 'number') {
+        c.title = buildFullChapterTitle(
+          String(c.title ?? ''),
+          c.number,
+          c.kind as 'chapter' | '番外' | '序章' | '楔子' | '尾声',
+        );
+      }
       delete c.label;
       delete c.numberRaw;
+      delete c.number;
       c.volumeIdx ??= null;
     }
 

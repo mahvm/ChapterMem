@@ -21,7 +21,9 @@ import {
   formatChapterBody,
   type FontPreset,
 } from './formatBody';
+import type { ChapterKind } from '@/server/parse/chapter-title';
 import { ChapterBodyEditor } from './ChapterBodyEditor';
+import { CHAPTER_TITLE_EVENT } from './ChapterTitleText';
 
 type View = 'compressed' | 'original' | 'compare';
 
@@ -176,7 +178,7 @@ export function ChapterTextView({
   bookId,
   idx,
   chapterTitle,
-  chapterLabelText,
+  chapterKind,
   originalBody,
   initialContent,
   initialChars,
@@ -194,7 +196,7 @@ export function ChapterTextView({
   bookId: string;
   idx: number;
   chapterTitle: string;
-  chapterLabelText: string;
+  chapterKind: ChapterKind;
   originalBody: string;
   initialContent: string | null;
   initialChars: number | null;
@@ -232,6 +234,7 @@ export function ChapterTextView({
   const [bodyDirty, setBodyDirty] = useState(false);
   const [titleDraft, setTitleDraft] = useState(chapterTitle);
   const [titleDirty, setTitleDirty] = useState(false);
+  const [titleComposing, setTitleComposing] = useState(false);
   const [indent, setIndent] = useState(true);
   const [paragraphSpacing, setParagraphSpacing] = useState(true);
   const [fontSize, setFontSize] = useState(17);
@@ -314,19 +317,19 @@ export function ChapterTextView({
   }, [bodySaveState, bodyDraft]);
 
   useEffect(() => {
-    if (!titleDirty || titleSaving) return;
+    if (!titleDirty || titleSaving || titleComposing) return;
 
     const timer = setTimeout(() => {
-      pendingTitle.current = titleDraft.trim();
+      pendingTitle.current = titleDraft;
       const formData = new FormData();
       formData.set('bookId', bookId);
       formData.set('idx', String(idx));
       formData.set('title', titleDraft);
       saveTitleAction(formData);
-    }, 900);
+    }, 160);
 
     return () => clearTimeout(timer);
-  }, [titleDirty, titleDraft, titleSaving, bookId, idx, saveTitleAction]);
+  }, [titleDirty, titleDraft, titleSaving, titleComposing, bookId, idx, saveTitleAction]);
 
   useEffect(() => {
     if (titleSaveState?.ok) {
@@ -506,14 +509,24 @@ export function ChapterTextView({
                 className="mx-auto mb-10 text-center"
                 style={{ maxWidth: `${contentWidth}%` }}
               >
-                <div className="mb-2 text-[11px] tracking-wide text-zinc-400 dark:text-zinc-500">
-                  {chapterLabelText}
-                </div>
                 <input
                   value={titleDraft}
+                  onCompositionStart={() => setTitleComposing(true)}
+                  onCompositionEnd={(event) => {
+                    setTitleComposing(false);
+                    const value = event.currentTarget.value;
+                    setTitleDraft(value);
+                    setTitleDirty(value !== lastSavedTitle.current);
+                  }}
                   onChange={(event) => {
-                    setTitleDraft(event.target.value);
-                    setTitleDirty(event.target.value.trim() !== lastSavedTitle.current);
+                    const value = event.target.value;
+                    setTitleDraft(value);
+                    setTitleDirty(value !== lastSavedTitle.current);
+                    window.dispatchEvent(
+                      new CustomEvent(CHAPTER_TITLE_EVENT, {
+                        detail: { bookId, idx, title: value },
+                      }),
+                    );
                   }}
                   aria-label="章节标题"
                   placeholder="填写章节标题"

@@ -15,7 +15,7 @@ import {
   getLatestJob,
   listErrors,
 } from '@/server/compression-jobs';
-import { chapterLabel } from '@/server/parse/novel';
+import { formatChapterTitle } from '@/server/parse/chapter-title';
 import { BatchCompress } from '../BatchCompress';
 
 export const instant = false;
@@ -152,11 +152,8 @@ export default async function CompressionWorkspacePage({ params }: Props) {
                           : 'bg-zinc-300 dark:bg-zinc-700'
                   }`}
                 />
-                <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
-                  {chapterLabel(chapter.kind, chapter.number)}
-                </span>
                 <span className="min-w-0 flex-1 truncate text-zinc-700 dark:text-zinc-200">
-                  {chapter.title || '（无题）'}
+                  {formatChapterTitle(chapter.title, chapter.idx, chapter.kind)}
                 </span>
                 <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
                   {active ? '处理中' : failed ? '失败' : compressed ? '已浓缩' : '待压缩'}

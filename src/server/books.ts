@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
 import { getDb, nowIso, withTransaction } from './db.ts';
 import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
+import { buildFullChapterTitle } from './parse/chapter-title.ts';
 import { countDialogueChars } from './text-metrics.ts';
 import { ensureJobErrorsTable, listJobErrors, replaceJobErrors } from './job-errors.ts';
 import { ensureCompressionJobsTable } from './compression-jobs.ts';
@@ -50,7 +51,6 @@ export interface BookMeta extends BookSummary {
 
 export interface ChapterLite {
   idx: number;
-  number: number | null;
   kind: ChapterKind;
   title: string;
   chars: number;
@@ -138,11 +138,11 @@ export const getBookMeta = cache(async (id: string): Promise<BookMeta | null> =>
   };
 });
 
-/** 更新单章：类型、编号、章名与正文 */
+/** 更新单章：类型、完整标题与正文 */
 export async function updateChapter(
   bookId: string,
   idx: number,
-  fields: { kind: ChapterKind; number: number | null; title: string; body: string },
+  fields: { kind: ChapterKind; title: string; body: string },
 ): Promise<void> {
   const db = getDb();
   const chars = fields.body.replace(/\s/g, '').length;
@@ -155,12 +155,11 @@ export async function updateChapter(
   withTransaction(db, () => {
     db.prepare(
       `UPDATE chapters
-          SET kind = ?, number = ?, title = ?, body = ?, chars = ?,
+          SET kind = ?, title = ?, body = ?, chars = ?,
               compression_ratio_max = ?
         WHERE book_id = ? AND idx = ?`,
     ).run(
       fields.kind,
-      fields.number,
       fields.title,
       fields.body,
       chars,
@@ -195,6 +194,35 @@ export async function updateChapterTitle(
   });
 }
 
+/** 只更新章节正文，避免回写正在保存的标题。 */
+export async function updateChapterBody(
+  bookId: string,
+  idx: number,
+  body: string,
+): Promise<void> {
+  const db = getDb();
+  const chars = body.replace(/\s/g, '').length;
+
+  const bookRow = db
+    .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
+    .get(bookId) as { compression_ratio_max?: number } | undefined;
+  const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
+
+  withTransaction(db, () => {
+    db.prepare(
+      `UPDATE chapters
+          SET body = ?, chars = ?, compression_ratio_max = ?
+        WHERE book_id = ? AND idx = ?`,
+    ).run(body, chars, chapterRatioMax(body, chars, bookMax), bookId, idx);
+    db.prepare(
+      `UPDATE books
+          SET total_chars = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+              updated_at = ?
+        WHERE id = ?`,
+    ).run(bookId, nowIso(), bookId);
+  });
+}
+
 /**
  * 新建一章，返回新的 idx。
  * 指定 targetIdx 时插入到该位置：>= targetIdx 的章节整体后移一位；
@@ -205,7 +233,6 @@ export async function createChapter(
   targetIdx?: number | null,
   fields?: {
     kind?: ChapterKind;
-    number?: number | null;
     title?: string;
     body?: string;
   },
@@ -234,8 +261,7 @@ export async function createChapter(
     }
 
     const kind = fields?.kind ?? 'chapter';
-    const number = fields?.number ?? null;
-    const title = fields?.title ?? '';
+    const title = buildFullChapterTitle(String(fields?.title ?? ''), idx, kind);
     const body = fields?.body ?? '';
     const chars = body.replace(/\s/g, '').length;
 
@@ -246,13 +272,12 @@ export async function createChapter(
 
     db.prepare(
       `INSERT INTO chapters
-         (book_id, idx, volume_idx, number, kind, title, body, chars,
+         (book_id, idx, volume_idx, kind, title, body, chars,
           compression_ratio_max, compression_ratio_min)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
     ).run(
       bookId,
       idx,
-      number,
       kind,
       title,
       body,
@@ -347,63 +372,21 @@ export async function moveChapter(
 }
 
 /**
- * 按当前章节重新计算编号断档告警。
- * 章节被编辑、移动、删除、新建后都应调用，否则告警会停留在解析时的快照。
- * 只重新检测「编号断档」——句号挡下、编号为零两类针对的是未被采纳的行，
- * 章节改动后已无法复现，重新计算时自然清除。
+ * 清理旧的解析告警。
+ *
+ * number 字段已删除，章节顺序完全由 idx 决定，不再有"解析编号断档"。
+ * 章节被编辑、移动、删除、新建后调用，避免历史告警残留。
  */
 export async function recomputeWarnings(bookId: string): Promise<number> {
   const db = getDb();
 
-  const rows = db
-    .prepare(
-      `SELECT id, idx, kind, number
-         FROM chapters
-        WHERE book_id = ?
-        ORDER BY idx ASC`,
-    )
-    .all(bookId) as { id: number; idx: number; kind: string; number: number | null }[];
-
-  const chapterIdByIndex = new Map(rows.map((row) => [Number(row.idx), Number(row.id)]));
-
-  const warnings: Warning[] = [];
-  let expected: number | null = null;
-
-  for (const row of rows) {
-    if (row.kind !== 'chapter' || row.number === null) continue;
-
-    if (expected !== null && row.number !== expected) {
-      warnings.push({
-        kind: 'number-gap',
-        line: Number(row.idx),
-        expected,
-        actual: Number(row.number),
-        text: `第${row.number}章`,
-      });
-    }
-    expected = Number(row.number) + 1;
-  }
-
-  // 全部错误统一写进 job_errors，books 上只留计数
-  replaceJobErrors(
-    bookId,
-    'parse',
-    warnings.map((w) => ({
-      jobType: 'parse' as const,
-      bookId,
-      chapterId: chapterIdByIndex.get(w.line) ?? null,
-      idx: w.line,
-      code: w.kind,
-      message: w.text,
-      detail: w,
-    })),
-  );
+  replaceJobErrors(bookId, 'parse', []);
 
   db.prepare(
-    `UPDATE books SET warnings_count = ?, warnings_json = NULL, updated_at = ? WHERE id = ?`,
-  ).run(warnings.length, nowIso(), bookId);
+    `UPDATE books SET warnings_count = 0, warnings_json = NULL, updated_at = ? WHERE id = ?`,
+  ).run(nowIso(), bookId);
 
-  return warnings.length;
+  return 0;
 }
 
 /** 删除整本书及其全部章节，不可恢复 */
@@ -533,7 +516,7 @@ export async function listCompressionChapterStatus(
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected,
+      `SELECT idx, kind, title, chars, volume_idx, gap_expected,
               compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ?
@@ -543,7 +526,6 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 
   return rows.map((r) => ({
     idx: Number(r.idx),
-    number: r.number === null ? null : Number(r.number),
     kind: String(r.kind) as ChapterKind,
     title: String(r.title),
     chars: Number(r.chars),
@@ -557,7 +539,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, number, kind, title, chars, volume_idx, gap_expected, body,
+      `SELECT idx, kind, title, chars, volume_idx, gap_expected, body,
               compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
@@ -567,7 +549,6 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
 
   return {
     idx: Number(r.idx),
-    number: r.number === null ? null : Number(r.number),
     kind: String(r.kind) as ChapterKind,
     title: String(r.title),
     chars: Number(r.chars),
@@ -595,9 +576,9 @@ export async function saveBook(data: NovelData): Promise<string> {
 
   const insertChapter = db.prepare(
     `INSERT INTO chapters
-       (book_id, idx, volume_idx, number, kind, title, body, chars,
+       (book_id, idx, volume_idx, kind, title, body, chars,
         compression_ratio_max, compression_ratio_min, gap_expected)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   withTransaction(db, () => {
@@ -624,9 +605,8 @@ export async function saveBook(data: NovelData): Promise<string> {
         id,
         c.index,
         c.volumeIdx ?? null,
-        c.number ?? null,
         c.kind,
-        c.title,
+        buildFullChapterTitle(c.title, c.index, c.kind),
         c.body,
         c.chars,
         chapterRatioMax(c.body, c.chars, DEFAULT_RATIO_MAX),
