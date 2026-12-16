@@ -37,15 +37,45 @@ export default async function ChapterPage({ params }: Props) {
   if (!book || !chapter) notFound();
 
   const total = chapters.length;
-  const position = chapters.findIndex((c) => c.idx === current);
-  const prev = position > 0 ? chapters[position - 1].idx : null;
-  const next = position >= 0 && position < total - 1 ? chapters[position + 1].idx : null;
   const base = `/books/${id}`;
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-1">
-      <aside className="toc-aside sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
-        <div className="toc-head border-b border-zinc-200 px-4 py-5 dark:border-zinc-800">
+    <div className="flex w-full flex-1 flex-col">
+      <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-white/95 px-4 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
+        <div className="flex min-w-0 items-center gap-3 text-xs">
+          <Link
+            href={base}
+            className="shrink-0 text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            ← 退出
+          </Link>
+          <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+            {book.name}
+          </span>
+          <span className="hidden shrink-0 text-zinc-300 dark:text-zinc-700 sm:inline">
+            /
+          </span>
+          <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
+            {chapterLabel(chapter.kind, chapter.number)} {chapter.title}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500">
+          <span className="tabular-nums">本章 {formatCount(chapter.chars)}</span>
+          <span className="hidden tabular-nums sm:inline">
+            全书 {formatCount(book.totalChars)}
+          </span>
+          <Link
+            href={`${base}/chapters/${current}/edit`}
+            className="rounded border border-zinc-200 px-2 py-1 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:border-zinc-800 dark:hover:bg-zinc-900"
+          >
+            章节信息
+          </Link>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="toc-aside sticky top-12 hidden h-[calc(100vh-3rem)] w-64 shrink-0 flex-col border-r border-zinc-200 lg:flex dark:border-zinc-800">
+          <div className="toc-head border-b border-zinc-200 px-4 py-4 dark:border-zinc-800">
           <div className="flex items-center justify-between gap-2">
             <Link
               href={base}
@@ -97,42 +127,7 @@ export default async function ChapterPage({ params }: Props) {
         <ChapterTocScroller activeId={`toc-${current}`} />
       </aside>
 
-      <main className="min-w-0 flex-1 px-5 py-8 sm:px-8 sm:py-12">
-        <nav className="mb-8 flex items-center justify-between text-sm lg:hidden">
-          <Link
-            href={base}
-            className="text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
-            ← {book.name}
-          </Link>
-          <span className="tabular-nums text-zinc-400 dark:text-zinc-500">
-            {current} / {total}
-          </span>
-        </nav>
-
-        <header className="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl dark:text-zinc-50">
-            <span className="mr-2 text-zinc-400 dark:text-zinc-500">
-              {chapterLabel(chapter.kind, chapter.number)}
-            </span>
-            {chapter.title}
-          </h1>
-          <div className="mt-3 flex items-center justify-between gap-4 text-xs text-zinc-400 dark:text-zinc-500">
-            <p>
-              {chapter.volumeIdx !== null && book.volumes[chapter.volumeIdx - 1] && (
-                <span className="mr-3">{book.volumes[chapter.volumeIdx - 1]}</span>
-              )}
-              {formatCount(chapter.chars)}
-            </p>
-            <Link
-              href={`${base}/chapters/${current}/edit`}
-              className="shrink-0 text-zinc-400 underline-offset-4 transition-colors hover:text-zinc-700 hover:underline dark:text-zinc-500 dark:hover:text-zinc-300"
-            >
-              章节信息
-            </Link>
-          </div>
-        </header>
-
+      <main className="min-w-0 flex-1 overflow-hidden">
         <ChapterTextView
           bookId={id}
           idx={current}
@@ -155,29 +150,8 @@ export default async function ChapterPage({ params }: Props) {
           initialView="original"
         />
 
-        <nav className="mt-12 flex items-center justify-between gap-4 border-t border-zinc-200 pt-6 text-sm dark:border-zinc-800">
-          {prev !== null ? (
-            <Link
-              href={`${base}/chapters/${prev}`}
-              className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-            >
-              ← 上一章
-            </Link>
-          ) : (
-            <span />
-          )}
-          {next !== null ? (
-            <Link
-              href={`${base}/chapters/${next}`}
-              className="rounded-md border border-zinc-200 px-4 py-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-            >
-              下一章 →
-            </Link>
-          ) : (
-            <span />
-          )}
-        </nav>
       </main>
+      </div>
     </div>
   );
 }

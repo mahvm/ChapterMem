@@ -195,7 +195,9 @@ export function ChapterTextView({
     FormData
   >(saveChapterBody, null);
   const [view, setView] = useState<View>(initialView);
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [activeTool, setActiveTool] = useState<'typography' | 'compress' | 'preview' | null>(
+    null,
+  );
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(initialContent ?? '');
   const [bodyDraft, setBodyDraft] = useState(originalBody);
@@ -318,22 +320,23 @@ export function ChapterTextView({
       <p className="text-sm text-zinc-500 dark:text-zinc-400">这一章还没有浓缩正文。</p>
       <button
         type="button"
-        onClick={() => setSettingsOpen(true)}
+        onClick={() => setActiveTool('compress')}
         className="rounded-md bg-zinc-900 px-4 py-2 text-xs text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
       >
-        打开右侧设置开始压缩
+        打开压缩工具
       </button>
     </div>
   );
 
   return (
-    <div className="mb-8 flex flex-col gap-4 xl:flex-row">
-      <section className="min-w-0 flex-1 overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div
-          role="tablist"
-          aria-label="章节正文视图"
-          className="flex border-b border-zinc-200 bg-zinc-50/80 dark:border-zinc-800 dark:bg-zinc-950/60"
-        >
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-zinc-50/40 dark:bg-zinc-950/40">
+      <section className="flex min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950">
+        <div className="flex h-10 shrink-0 items-center border-b border-zinc-200 bg-zinc-50/80 px-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+          <div
+            role="tablist"
+            aria-label="章节正文视图"
+            className="flex h-full items-center"
+          >
           {TABS.map((tab) => {
             const active = view === tab.value;
             return (
@@ -353,17 +356,67 @@ export function ChapterTextView({
               </button>
             );
           })}
+          </div>
+
+          <div className="ml-auto flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <button
+              type="button"
+              onClick={() => setFontSize((size) => Math.max(14, size - 1))}
+              className="rounded px-1.5 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              title="缩小字号"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => setFontSize((size) => Math.min(24, size + 1))}
+              className="rounded px-1.5 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              title="放大字号"
+            >
+              A+
+            </button>
+            <span className="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-800" />
+            <button
+              type="button"
+              onClick={() => setActiveTool((tool) => (tool === 'typography' ? null : 'typography'))}
+              className={`rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                activeTool === 'typography' ? 'bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : ''
+              }`}
+            >
+              排版
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTool((tool) => (tool === 'compress' ? null : 'compress'))}
+              className={`rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                activeTool === 'compress' ? 'bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : ''
+              }`}
+            >
+              压缩
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (document.fullscreenElement) void document.exitFullscreen();
+                else void document.documentElement.requestFullscreen();
+              }}
+              className="rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              全屏
+            </button>
+          </div>
         </div>
 
-        {view === 'compressed' && <div className="p-5 sm:p-6">{compressedView}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {view === 'compressed' && <div className="p-6 sm:p-8">{compressedView}</div>}
 
-        {view === 'original' && (
-          <div className="p-5 sm:p-6">
-            {originalEditor}
-          </div>
-        )}
+          {view === 'original' && (
+            <div className="p-6 sm:p-8">
+              {originalEditor}
+            </div>
+          )}
 
-        {view === 'compare' && (
+          {view === 'compare' && (
           <div className="grid gap-4 p-5 sm:p-6 lg:grid-cols-2">
             <div className="min-w-0">
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
@@ -383,44 +436,62 @@ export function ChapterTextView({
               />
             </div>
           </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 px-5 py-2 text-[11px] text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
-          <span>{bodyChars} 字</span>
-          <span className={bodySaveState?.error ? 'text-red-600 dark:text-red-400' : ''}>
-            {saveLabel}
-          </span>
+          )}
         </div>
+
+        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-50/80 px-4 text-[11px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-500">
+          <div className="flex items-center gap-3">
+            <span className="tabular-nums">正文 {bodyChars} 字</span>
+            <span className="hidden sm:inline">{TABS.find((tab) => tab.value === view)?.label}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline">自动保存</span>
+            <span className={bodySaveState?.error ? 'text-red-600 dark:text-red-400' : ''}>
+              {saveLabel}
+            </span>
+          </div>
+        </footer>
       </section>
 
-      <aside
-        className={`shrink-0 ${
-          settingsOpen ? 'xl:w-80' : 'xl:w-10'
-        } self-start rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900`}
-      >
-        {settingsOpen ? (
-          <div className="p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-medium text-zinc-800 dark:text-zinc-100">写作设置</h2>
-                <p className="mt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-                  排版、保存与压缩工具
-                </p>
-              </div>
+      <aside className="flex shrink-0 border-l border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex w-12 flex-col items-center gap-1 border-r border-zinc-200 py-3 dark:border-zinc-800">
+          {([
+            ['typography', '排版'],
+            ['compress', '压缩'],
+            ['preview', '预览'],
+          ] as const).map(([tool, label]) => (
+            <button
+              key={tool}
+              type="button"
+              onClick={() => setActiveTool((current) => (current === tool ? null : tool))}
+              className={`w-full px-1 py-3 text-[11px] transition-colors ${
+                activeTool === tool
+                  ? 'bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-400 hover:bg-zinc-50 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {activeTool && (
+          <div className="h-full w-80 overflow-y-auto p-4">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
+                {activeTool === 'typography' ? '排版设置' : activeTool === 'compress' ? '压缩工具' : '阅读预览'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900"
+                onClick={() => setActiveTool(null)}
+                className="rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400"
               >
                 收起
               </button>
             </div>
 
-            <div className="mb-5">
-              <h3 className="mb-2 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-                排版
-              </h3>
-              <div className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            {activeTool === 'typography' && (
+              <div className="flex flex-col gap-3">
                 <label className="flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-300">
                   首行缩进
                   <input
@@ -446,128 +517,127 @@ export function ChapterTextView({
                     onChange={(event) => setFontSize(Number(event.target.value))}
                     className="rounded border border-zinc-200 bg-transparent px-2 py-1 text-xs dark:border-zinc-800"
                   >
-                    {[15, 16, 17, 18, 19, 20].map((size) => (
+                    {[15, 16, 17, 18, 19, 20, 21, 22].map((size) => (
                       <option key={size} value={size}>
                         {size}px
                       </option>
                     ))}
                   </select>
                 </label>
-              </div>
-              <p className="mt-2 text-[11px] text-zinc-400 dark:text-zinc-500">
-                正文修改后自动保存：{saveLabel}
-              </p>
-            </div>
-
-            <div className="mb-2 mt-5 flex items-center justify-between">
-              <h3 className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-                压缩工具
-              </h3>
-              {bodySaveState?.error && (
-                <span className="text-[11px] text-red-600 dark:text-red-400">
-                  {bodySaveState.error}
-                </span>
-              )}
-            </div>
-
-            {content && (
-              <div className="mb-4 rounded-lg bg-zinc-50 p-3 text-[11px] leading-6 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
-                <div className="flex items-center gap-2">
-                  <QualityBadge
-                    ratio={saved.ratio}
-                    ratioMin={ratioMin}
-                    ratioMax={ratioMax}
-                    isManual={Boolean(manualState?.ok)}
-                  />
-                  <span>{chars} 字 / 原文 {originalChars} 字</span>
-                </div>
-                <p className="mt-1">
-                  来源 {shownAgentName} · {shownModel} · {shownThinking ? '思考' : '未思考'}
+                <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                  自动保存：{saveLabel}
                 </p>
-                <p>允许 {Math.round(ratioMin * 100)}%–{Math.round(ratioMax * 100)}%</p>
               </div>
             )}
 
-            {editing ? (
-              <ManualEditor
-                action={manualAction}
-                bookId={bookId}
-                idx={idx}
-                draft={draft}
-                onDraftChange={setDraft}
-                onCancel={() => setEditing(false)}
-              />
-            ) : (
-              <div className="flex flex-col gap-3">
-                <form action={action} className="flex flex-col gap-2">
-                  <input type="hidden" name="bookId" value={bookId} />
-                  <input type="hidden" name="idx" value={idx} />
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500">执行智能体</span>
-                    <select
-                      name="agentId"
-                      value={compressAgentId}
-                      onChange={(event) => setCompressAgentId(event.target.value)}
-                      className="rounded-md border border-zinc-200 bg-transparent px-2 py-1.5 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
-                    >
-                      {agents.length === 0 && <option value="">未配置智能体</option>}
-                      {agents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name} · {agent.model}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <RunButton hasContent={Boolean(content)} disabled={!compressAgentId} />
-                </form>
+            {activeTool === 'preview' && (
+              <div className="flex justify-center">
+                <div className="w-[320px] rounded-[28px] border-8 border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="mx-auto mb-4 h-1.5 w-16 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+                  <OriginalText
+                    body={view === 'compressed' && content ? content : bodyDraft}
+                    indent={indent}
+                    paragraphSpacing={paragraphSpacing}
+                    fontSize={Math.min(fontSize, 18)}
+                  />
+                </div>
+              </div>
+            )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft(content ?? '');
-                    setEditing(true);
-                  }}
-                  className="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                >
-                  手工编辑
-                </button>
-
+            {activeTool === 'compress' && (
+              <>
                 {content && (
-                  <form action={removeCompression}>
-                    <input type="hidden" name="bookId" value={bookId} />
-                    <input type="hidden" name="idx" value={idx} />
+                  <div className="mb-4 rounded-lg bg-zinc-50 p-3 text-[11px] leading-6 text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+                    <div className="flex items-center gap-2">
+                      <QualityBadge
+                        ratio={saved.ratio}
+                        ratioMin={ratioMin}
+                        ratioMax={ratioMax}
+                        isManual={Boolean(manualState?.ok)}
+                      />
+                      <span>{chars} 字 / 原文 {originalChars} 字</span>
+                    </div>
+                    <p className="mt-1">
+                      来源 {shownAgentName} · {shownModel} · {shownThinking ? '思考' : '未思考'}
+                    </p>
+                    <p>允许 {Math.round(ratioMin * 100)}%–{Math.round(ratioMax * 100)}%</p>
+                  </div>
+                )}
+
+                {editing ? (
+                  <ManualEditor
+                    action={manualAction}
+                    bookId={bookId}
+                    idx={idx}
+                    draft={draft}
+                    onDraftChange={setDraft}
+                    onCancel={() => setEditing(false)}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <form action={action} className="flex flex-col gap-2">
+                      <input type="hidden" name="bookId" value={bookId} />
+                      <input type="hidden" name="idx" value={idx} />
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500">执行智能体</span>
+                        <select
+                          name="agentId"
+                          value={compressAgentId}
+                          onChange={(event) => setCompressAgentId(event.target.value)}
+                          className="rounded-md border border-zinc-200 bg-transparent px-2 py-1.5 text-xs text-zinc-600 outline-none dark:border-zinc-800 dark:text-zinc-300"
+                        >
+                          {agents.length === 0 && <option value="">未配置智能体</option>}
+                          {agents.map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.name} · {agent.model}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <RunButton hasContent={Boolean(content)} disabled={!compressAgentId} />
+                    </form>
+
                     <button
-                      type="submit"
-                      className="w-full rounded-md border border-red-200 px-3 py-1.5 text-xs text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                      type="button"
+                      onClick={() => {
+                        setDraft(content ?? '');
+                        setEditing(true);
+                      }}
+                      className="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
                     >
-                      删除浓缩正文
+                      手工编辑
                     </button>
-                  </form>
+
+                    {content && (
+                      <form action={removeCompression}>
+                        <input type="hidden" name="bookId" value={bookId} />
+                        <input type="hidden" name="idx" value={idx} />
+                        <button
+                          type="submit"
+                          className="w-full rounded-md border border-red-200 px-3 py-1.5 text-xs text-red-600 transition-colors hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                        >
+                          删除浓缩正文
+                        </button>
+                      </form>
+                    )}
+
+                    {chosenAgent && (
+                      <p className="text-[11px] leading-5 text-zinc-400 dark:text-zinc-500">
+                        当前选择：{chosenAgent.name}（{chosenAgent.model}）
+                      </p>
+                    )}
+                  </div>
                 )}
 
-                {chosenAgent && (
-                  <p className="text-[11px] leading-5 text-zinc-400 dark:text-zinc-500">
-                    当前选择：{chosenAgent.name}（{chosenAgent.model}）
-                  </p>
+                {state?.error && (
+                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{state.error}</p>
                 )}
-              </div>
-            )}
-
-            {state?.error && (
-              <p className="mt-3 text-xs text-red-600 dark:text-red-400">{state.error}</p>
-            )}
-            {manualState?.error && (
-              <p className="mt-3 text-xs text-red-600 dark:text-red-400">{manualState.error}</p>
+                {manualState?.error && (
+                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{manualState.error}</p>
+                )}
+              </>
             )}
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex h-full min-h-40 w-full flex-col items-center justify-center gap-2 px-2 py-4 text-xs text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
-            <span className="[writing-mode:vertical-rl]">写作设置</span>
-          </button>
         )}
       </aside>
     </div>
