@@ -2,9 +2,37 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { deleteBook, getBookMeta, recomputeWarnings, updateBookMeta } from './books.ts';
+import {
+  createWork,
+  deleteBook,
+  getBookMeta,
+  recomputeWarnings,
+  updateBookMeta,
+} from './books.ts';
 
 export type EditBookState = { error?: string; ok?: boolean } | null;
+export type CreateWorkState = { error?: string } | null;
+
+/** 新建一部作品：创建书、默认第一卷和第一章，然后进入写作页。 */
+export async function createWorkAction(
+  _prev: CreateWorkState,
+  formData: FormData,
+): Promise<CreateWorkState> {
+  const name = String(formData.get('name') ?? '').trim();
+  const author = String(formData.get('author') ?? '').trim();
+  const intro = String(formData.get('intro') ?? '').trim();
+
+  if (!name) return { error: '书名不能为空' };
+  if (name.length > 100) return { error: '书名超过 100 字' };
+  if (author.length > 50) return { error: '作者名超过 50 字' };
+  if (intro.length > 500) return { error: '简介不能超过 500 字' };
+
+  const id = await createWork({ name, author, intro });
+
+  revalidatePath('/');
+  revalidatePath('/books');
+  redirect(`/books/${id}/chapters/1`);
+}
 
 /** 删除整本书（含全部章节） */
 export async function removeBook(formData: FormData): Promise<void> {

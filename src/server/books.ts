@@ -882,6 +882,48 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
   };
 }
 
+/** 新建一部空作品：书 + 第一卷 + 第1章，返回书 ID。 */
+export async function createWork(input: {
+  name: string;
+  author?: string | null;
+  intro?: string;
+}): Promise<string> {
+  const db = getDb();
+  const id = uniqueBookId();
+  const now = nowIso();
+  const name = input.name.trim();
+  const author = input.author?.trim() || null;
+  const volumes = ['第一卷'];
+
+  withTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO books
+         (id, name, author, name_source, name_from_file, source_file,
+          total_chapters, total_chars, total_volumes, volumes_json,
+          front_matter, created_at, updated_at)
+       VALUES (?, ?, ?, 'text', ?, 'manual', 1, 0, 1, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      name,
+      author,
+      name,
+      JSON.stringify(volumes),
+      input.intro?.trim() || null,
+      now,
+      now,
+    );
+
+    db.prepare(
+      `INSERT INTO chapters
+         (book_id, idx, volume_idx, kind, title, body, chars,
+          compression_ratio_max, compression_ratio_min)
+       VALUES (?, 1, 1, 'chapter', ?, '', 0, ?, ?)`,
+    ).run(id, buildFullChapterTitle('', 1, 'chapter'), DEFAULT_RATIO_MAX, DEFAULT_RATIO_MIN);
+  });
+
+  return id;
+}
+
 /** 写入一本书及其全部章节，返回新书 ID */
 export async function saveBook(data: NovelData): Promise<string> {
   const db = getDb();
