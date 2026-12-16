@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS chapters (
   compression_agent_name TEXT,
   chars             INTEGER NOT NULL DEFAULT 0,
   revision          INTEGER NOT NULL DEFAULT 0,
+  workflow_status   TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (workflow_status IN ('draft','writing','review','done')),
   gap_expected      INTEGER,
   UNIQUE (book_id, idx),
   -- 压缩正文为空时，压缩率必须是 100%，防止写入不一致
@@ -286,8 +288,14 @@ export function getDb(): DatabaseSync {
   db.exec(CHAPTERS_TABLE);
   migrateChaptersTable(db);
 
-  // 老库补列：草稿版本与压缩元信息
+  // 老库补列：草稿版本、工作流状态与压缩元信息
   ensureColumn(db, 'chapters', 'revision', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(
+    db,
+    'chapters',
+    'workflow_status',
+    "TEXT NOT NULL DEFAULT 'draft' CHECK (workflow_status IN ('draft','writing','review','done'))",
+  );
   ensureColumn(db, 'chapters', 'compression_ratio_max', 'REAL NOT NULL DEFAULT 0.4');
   ensureColumn(db, 'chapters', 'compression_ratio_min', 'REAL NOT NULL DEFAULT 0.1');
   ensureColumn(db, 'chapters', 'compression_model', 'TEXT');

@@ -49,12 +49,15 @@ export interface BookMeta extends BookSummary {
   updatedAt: string;
 }
 
+export type ChapterWorkflowStatus = 'draft' | 'writing' | 'review' | 'done';
+
 export interface ChapterLite {
   idx: number;
   kind: ChapterKind;
   title: string;
   chars: number;
   volumeIdx: number | null;
+  workflowStatus: ChapterWorkflowStatus;
   gapExpected: number | null;
   /** 本章适用的压缩率上限（对话多时会被抬高） */
   ratioMax: number;
@@ -395,6 +398,69 @@ export async function saveChapterDraft(input: {
   });
 }
 
+export async function addVolume(
+  bookId: string,
+  rawName: string,
+): Promise<number> {
+  const db = getDb();
+  const book = await getBookMeta(bookId);
+  if (!book) throw new Error('书籍不存在');
+
+  const name = rawName.trim() || `第${book.volumes.length + 1}卷`;
+  const volumes = [...book.volumes, name];
+
+  withTransaction(db, () => {
+    db.prepare(
+      `UPDATE books
+          SET volumes_json = ?, total_volumes = ?, updated_at = ?
+        WHERE id = ?`,
+    ).run(JSON.stringify(volumes), volumes.length, nowIso(), bookId);
+  });
+
+  return volumes.length;
+}
+
+export async function deleteVolume(bookId: string, volumeIdx: number): Promise<void> {
+  const db = getDb();
+  const book = await getBookMeta(bookId);
+  if (!book || !Number.isInteger(volumeIdx) || volumeIdx < 1 || volumeIdx > book.volumes.length) {
+    return;
+  }
+
+  const volumes = book.volumes.filter((_, index) => index + 1 !== volumeIdx);
+
+  withTransaction(db, () => {
+    db.prepare('UPDATE chapters SET volume_idx = NULL WHERE book_id = ? AND volume_idx = ?').run(
+      bookId,
+      volumeIdx,
+    );
+    db.prepare(
+      'UPDATE chapters SET volume_idx = volume_idx - 1 WHERE book_id = ? AND volume_idx > ?',
+    ).run(bookId, volumeIdx);
+    db.prepare(
+      `UPDATE books
+          SET volumes_json = ?, total_volumes = ?, updated_at = ?
+        WHERE id = ?`,
+    ).run(
+      volumes.length ? JSON.stringify(volumes) : null,
+      volumes.length,
+      nowIso(),
+      bookId,
+    );
+  });
+}
+
+export async function setChapterWorkflowStatus(
+  bookId: string,
+  idx: number,
+  status: ChapterWorkflowStatus,
+): Promise<void> {
+  const db = getDb();
+  db.prepare(
+    'UPDATE chapters SET workflow_status = ? WHERE book_id = ? AND idx = ?',
+  ).run(status, bookId, idx);
+}
+
 /**
  * 新建一章，返回新的 idx。
  * 指定 targetIdx 时插入到该位置：>= targetIdx 的章节整体后移一位；
@@ -407,6 +473,7 @@ export async function createChapter(
     kind?: ChapterKind;
     title?: string;
     body?: string;
+    volumeIdx?: number | null;
   },
 ): Promise<number> {
   const db = getDb();
@@ -436,6 +503,7 @@ export async function createChapter(
     const title = buildFullChapterTitle(String(fields?.title ?? ''), idx, kind);
     const body = fields?.body ?? '';
     const chars = body.replace(/\s/g, '').length;
+    const volumeIdx = fields?.volumeIdx ?? null;
 
     const bookRow = db
       .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
@@ -446,10 +514,11 @@ export async function createChapter(
       `INSERT INTO chapters
          (book_id, idx, volume_idx, kind, title, body, chars,
           compression_ratio_max, compression_ratio_min)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       bookId,
       idx,
+      volumeIdx,
       kind,
       title,
       body,
@@ -541,6 +610,76 @@ export async function moveChapter(
   });
 
   return target;
+}
+
+export type ChapterTreeOrderItem = {
+  idx: number;
+  volumeIdx: number | null;
+};
+
+/** 按传入顺序重排全书章节；volumes 是新的卷名顺序。 */
+export async function reorderChapterTree(
+  bookId: string,
+  chapters: ChapterTreeOrderItem[],
+  volumes: string[],
+): Promise<Record<number, number>> {
+  const db = getDb();
+
+  return withTransaction(db, () => {
+    const rows = db
+      .prepare('SELECT idx FROM chapters WHERE book_id = ?')
+      .all(bookId) as { idx: number }[];
+    const existing = new Set(rows.map((row) => Number(row.idx)));
+    const incoming = chapters.map((chapter) => Number(chapter.idx));
+
+    if (
+      incoming.length !== existing.size ||
+      new Set(incoming).size !== incoming.length ||
+      incoming.some((idx) => !existing.has(idx))
+    ) {
+      throw new Error('章节顺序不完整');
+    }
+    if (volumes.some((name) => !String(name).trim())) {
+      throw new Error('卷名不能为空');
+    }
+
+    const mapping = new Map<number, number>();
+    chapters.forEach((chapter, position) => {
+      mapping.set(Number(chapter.idx), position + 1);
+    });
+
+    const moveChapter = db.prepare(
+      'UPDATE chapters SET idx = ?, volume_idx = ? WHERE book_id = ? AND idx = ?',
+    );
+    for (const chapter of chapters) {
+      const newIdx = mapping.get(chapter.idx)!;
+      moveChapter.run(-newIdx, chapter.volumeIdx, bookId, chapter.idx);
+    }
+    db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx < 0').run(bookId);
+
+    const moveVersion = db.prepare(
+      'UPDATE chapter_versions SET idx = ? WHERE book_id = ? AND idx = ?',
+    );
+    for (const [oldIdx, newIdx] of mapping) {
+      moveVersion.run(-newIdx, bookId, oldIdx);
+    }
+    db.prepare(
+      'UPDATE chapter_versions SET idx = -idx WHERE book_id = ? AND idx < 0',
+    ).run(bookId);
+
+    db.prepare(
+      `UPDATE books
+          SET volumes_json = ?, total_volumes = ?, updated_at = ?
+        WHERE id = ?`,
+    ).run(
+      volumes.length ? JSON.stringify(volumes) : null,
+      volumes.length,
+      nowIso(),
+      bookId,
+    );
+
+    return Object.fromEntries(mapping);
+  });
 }
 
 /**
@@ -688,7 +827,7 @@ export async function listCompressionChapterStatus(
 export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]> => {
   const rows = getDb()
     .prepare(
-      `SELECT idx, kind, title, chars, volume_idx, gap_expected,
+      `SELECT idx, kind, title, chars, volume_idx, workflow_status, gap_expected,
               compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ?
@@ -702,6 +841,11 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
     title: String(r.title),
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
+    workflowStatus: (r.workflow_status === 'writing' ||
+    r.workflow_status === 'review' ||
+    r.workflow_status === 'done'
+      ? r.workflow_status
+      : 'draft') as ChapterWorkflowStatus,
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
     ratioMax: Number(r.compression_ratio_max ?? DEFAULT_RATIO_MAX),
     ratioMin: Number(r.compression_ratio_min ?? DEFAULT_RATIO_MIN),
@@ -711,7 +855,7 @@ export const listChapters = cache(async (bookId: string): Promise<ChapterLite[]>
 export async function getChapter(bookId: string, idx: number): Promise<ChapterDetail | null> {
   const r = getDb()
     .prepare(
-      `SELECT idx, kind, title, chars, volume_idx, gap_expected, body, revision,
+      `SELECT idx, kind, title, chars, volume_idx, workflow_status, gap_expected, body, revision,
               compression_ratio_max, compression_ratio_min
          FROM chapters
         WHERE book_id = ? AND idx = ?`,
@@ -725,6 +869,11 @@ export async function getChapter(bookId: string, idx: number): Promise<ChapterDe
     title: String(r.title),
     chars: Number(r.chars),
     volumeIdx: r.volume_idx === null ? null : Number(r.volume_idx),
+    workflowStatus: (r.workflow_status === 'writing' ||
+    r.workflow_status === 'review' ||
+    r.workflow_status === 'done'
+      ? r.workflow_status
+      : 'draft') as ChapterWorkflowStatus,
     gapExpected: r.gap_expected === null ? null : Number(r.gap_expected),
     revision: Number(r.revision ?? 0),
     ratioMax: Number(r.compression_ratio_max ?? DEFAULT_RATIO_MAX),
