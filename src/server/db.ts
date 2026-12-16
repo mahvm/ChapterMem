@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { formatCompressionText } from './compression-format.ts';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = process.env.CHAPTERMEM_DB ?? path.join(DATA_DIR, 'chaptermem.db');
@@ -54,9 +55,45 @@ CREATE TABLE IF NOT EXISTS chapters (
   CHECK (body_compressed IS NOT NULL OR compression_ratio = 1.0)
 );`;
 
+const APP_META_TABLE = `
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);`;
+
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_chapters_book_number ON chapters (book_id, number);
 `;
+
+const COMPRESSION_PARAGRAPHS_MIGRATION = 'compression_sentence_paragraphs_v1';
+
+function migrateCompressedParagraphs(db: DatabaseSync): void {
+  const done = db
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get(COMPRESSION_PARAGRAPHS_MIGRATION) as { value: string } | undefined;
+  if (done) return;
+
+  const rows = db
+    .prepare('SELECT id, body_compressed FROM chapters WHERE body_compressed IS NOT NULL')
+    .all() as { id: number; body_compressed: string }[];
+
+  const update = db.prepare('UPDATE chapters SET body_compressed = ? WHERE id = ?');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of rows) {
+      const formatted = formatCompressionText(String(row.body_compressed));
+      if (formatted !== row.body_compressed) update.run(formatted, row.id);
+    }
+    db.prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)').run(
+      COMPRESSION_PARAGRAPHS_MIGRATION,
+      new Date().toISOString(),
+    );
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 /** 幂等补列，用于升级已存在的数据库 */
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
@@ -137,6 +174,8 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, 'chapters', 'compression_agent_id', 'TEXT');
   ensureColumn(db, 'chapters', 'compression_agent_name', 'TEXT');
 
+  db.exec(APP_META_TABLE);
+  migrateCompressedParagraphs(db);
   db.exec(INDEXES);
 
   globalThis.__chaptermemDb = db;

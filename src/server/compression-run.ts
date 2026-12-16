@@ -1,6 +1,7 @@
 import { getChapter } from './books.ts';
 import { resolveChapterCompressErrors } from './job-errors.ts';
 import { saveCompression } from './compression.ts';
+import { formatCompressionText } from './compression-format.ts';
 import { completeChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
 import { agentSettings, buildAgentPrompt, getAgent } from './discussions.ts';
@@ -127,6 +128,7 @@ export async function runCompression(
     }
 
     // 压不下来就如实保存，超限的事实由页面标注，不做机械裁剪
+    content = formatCompressionText(content);
     await saveCompression({
       bookId,
       idx,

@@ -1,4 +1,5 @@
 import { getDb, nowIso } from './db.ts';
+import { formatCompressionText } from './compression-format.ts';
 
 export interface ChapterCompression {
   idx: number;
@@ -83,7 +84,8 @@ export async function saveCompression(input: {
   agentId?: string | null;
   agentName?: string | null;
 }): Promise<number> {
-  const compressedChars = input.content.replace(/\s/g, '').length;
+  const content = formatCompressionText(input.content);
+  const compressedChars = content.replace(/\s/g, '').length;
   const ratio =
     input.originalChars > 0
       ? Math.min(1, Math.max(0.01, compressedChars / input.originalChars))
@@ -103,7 +105,7 @@ export async function saveCompression(input: {
         WHERE book_id = ? AND idx = ?`,
     )
     .run(
-      input.content,
+      content,
       ratio,
       input.ratioMax ?? 0.4,
       input.ratioMin ?? 0.1,

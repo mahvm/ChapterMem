@@ -5,6 +5,7 @@ import { deleteCompression, saveCompression } from './compression.ts';
 import { runCompression, type CompressionState } from './compression-run.ts';
 import { getChapter } from './books.ts';
 import { resolveChapterCompressErrors } from './job-errors.ts';
+import { formatCompressionText } from './compression-format.ts';
 
 export type { CompressionState };
 
@@ -46,7 +47,7 @@ export async function saveManualCompression(
   const bookId = String(formData.get('bookId') ?? '').trim();
   const idx = Number(formData.get('idx'));
   const raw = String(formData.get('content') ?? '');
-  const content = raw.trim();
+  const content = formatCompressionText(raw);
 
   if (!bookId || !Number.isInteger(idx)) return { error: '缺少章节标识' };
   if (!content) return { error: '浓缩正文不能为空' };

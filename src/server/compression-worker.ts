@@ -1,6 +1,7 @@
 import { getChapter } from './books.ts';
 import { streamChat } from './ai/client.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
+import { formatCompressionText } from './compression-format.ts';
 import { agentSettings, buildAgentPrompt, getAgent } from './discussions.ts';
 
 type RunMessage = {
@@ -162,12 +163,14 @@ async function run(message: RunMessage): Promise<void> {
       chars = next;
     }
 
+    const formattedContent = formatCompressionText(content);
+
     send({
       type: 'done',
       jobId: message.jobId,
       generation: message.generation,
       result: {
-        content,
+        content: formattedContent,
         chars,
         limit: maxChars,
         overLimit: chars > maxChars,
