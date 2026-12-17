@@ -91,7 +91,7 @@ function messagePreview(messages: ChatTurn[]): string {
   return (lastUser?.content ?? '').slice(0, 2000);
 }
 
-function recordCall(
+async function recordCall(
   options: {
     settings: AiSettings;
     messages: ChatTurn[];
@@ -102,8 +102,8 @@ function recordCall(
     output?: string;
     errorMsg?: string;
   },
-): void {
-  recordAiCall({
+): Promise<void> {
+  await recordAiCall({
     scene: options.context.scene ?? 'AI 请求',
     agentId: options.context.agentId ?? null,
     agentName: options.context.agentName ?? '未指定智能体',
@@ -245,7 +245,7 @@ export async function streamChatWithFiles(options: {
   try {
     const result = await streamChatWithFilesCore(options);
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},
@@ -258,7 +258,7 @@ export async function streamChatWithFiles(options: {
     return result;
   } catch (error) {
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},
@@ -455,7 +455,7 @@ export async function streamChat(options: {
       : streamOpenAI(options));
 
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},
@@ -468,7 +468,7 @@ export async function streamChat(options: {
     return result;
   } catch (error) {
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},
@@ -733,7 +733,7 @@ export async function completeChat(options: {
   try {
     const result = await completeChatCore(options);
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},
@@ -746,7 +746,7 @@ export async function completeChat(options: {
     return result.text;
   } catch (error) {
     if (options.recordCalls !== false) {
-      recordCall({
+      await recordCall({
         settings: options.settings,
         messages: options.messages,
         context: options.context ?? {},

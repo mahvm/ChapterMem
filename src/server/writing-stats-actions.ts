@@ -23,7 +23,7 @@ export async function saveTargets(
     return { error: '目标需为 0–50000 之间的数字' };
   }
 
-  saveWritingTargets({
+  await saveWritingTargets({
     manualDaily: Math.floor(manualDaily),
     aiDaily: Math.floor(aiDaily),
   });

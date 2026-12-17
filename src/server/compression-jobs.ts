@@ -642,27 +642,25 @@ function handleCompressionWorkerMessage(
   if (!task || message?.jobId !== active.id || message.generation !== task.generation) return;
 
   if (message.type === 'ai_call') {
-    try {
-      recordAiCall({
-        scene: 'compression',
-        agentId: message.agentId ?? null,
-        agentName: message.agentName ?? '未指定智能体',
-        status: message.status,
-        modelCode: message.modelCode,
-        modelName: message.modelName ?? message.modelCode,
-        inputTokens: message.inputTokens ?? 0,
-        outputTokens: message.outputTokens ?? 0,
-        usageSource: message.hasUsage ? 'reported' : 'unavailable',
-        durationMs: message.durationMs,
-        errorMsg: message.errorMsg,
-        bookId: message.bookId ?? active.bookId,
-        chapterId: message.chapterId ?? task.idx,
-        inputPreview: message.inputPreview,
-        outputPreview: message.outputPreview,
-      });
-    } catch (error) {
+    void recordAiCall({
+      scene: 'compression',
+      agentId: message.agentId ?? null,
+      agentName: message.agentName ?? '未指定智能体',
+      status: message.status,
+      modelCode: message.modelCode,
+      modelName: message.modelName ?? message.modelCode,
+      inputTokens: message.inputTokens ?? 0,
+      outputTokens: message.outputTokens ?? 0,
+      usageSource: message.hasUsage ? 'reported' : 'unavailable',
+      durationMs: message.durationMs,
+      errorMsg: message.errorMsg,
+      bookId: message.bookId ?? active.bookId,
+      chapterId: message.chapterId ?? task.idx,
+      inputPreview: message.inputPreview,
+      outputPreview: message.outputPreview,
+    }).catch((error) => {
       console.error('[compression-job] 记录 AI 调用失败', active.id, error);
-    }
+    });
     return;
   }
 
