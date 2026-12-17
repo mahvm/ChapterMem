@@ -15,7 +15,7 @@ export function WorkspaceShell({
   active,
   children,
 }: {
-  active: 'home' | 'works' | 'shelf' | 'stats';
+  active: 'home' | 'works' | 'shelf' | 'stats' | 'settings';
   children: ReactNode;
 }) {
   return (
@@ -60,6 +60,12 @@ export function WorkspaceShell({
           <Link href="/discussions/agents" className="home-nav">
             智能体管理
           </Link>
+          <Link
+            href="/settings"
+            className={active === 'settings' ? 'home-nav active' : 'home-nav'}
+          >
+            设置
+          </Link>
         </nav>
 
         <div className="mt-auto px-2 text-[11px] leading-5 text-zinc-400 dark:text-zinc-600">
@@ -81,6 +87,9 @@ export function WorkspaceShell({
             </Link>
             <Link href="/stats" className="home-top-link">
               统计
+            </Link>
+            <Link href="/settings" className="home-top-link">
+              设置
             </Link>
             <Link href="/books/new" className="home-top-link">
               新建
