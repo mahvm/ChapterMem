@@ -16,8 +16,6 @@ const STATUS_LABEL: Record<Status, string> = {
 
 function MessageText({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
-  if (!text) return <span className="text-zinc-400">（暂无内容）</span>;
-
   const shown = expanded || text.length <= 1200 ? text : `${text.slice(0, 1200)}…`;
 
   return (
@@ -50,6 +48,9 @@ function AgentThread({
   onAbort: (agentId: string) => void;
 }) {
   const streaming = state?.status === 'starting' || state?.status === 'streaming';
+  const reasoning = state?.reasoning ?? '';
+  const content = state?.content ?? '';
+  const hasOutput = Boolean(reasoning || content);
 
   return (
     <article className="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
@@ -95,35 +96,49 @@ function AgentThread({
           </div>
         )}
 
-        <div>
-          <div className="mb-1 flex items-center gap-2 text-[10px] text-zinc-400">
-            <span>思考过程</span>
-            <span>{state?.reasoning.length ?? 0} 字</span>
-            {streaming && <span className="thinking-shimmer">生成中</span>}
-          </div>
-          <div
-            className={`max-h-52 overflow-y-auto rounded-lg border border-dashed px-2.5 py-2 text-[11px] leading-6 ${
-              streaming
-                ? 'border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
-                : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
-            }`}
-          >
-            <MessageText text={state?.reasoning ?? ''} />
-          </div>
-        </div>
+        {!state && (
+          <p className="py-2 text-center text-[11px] text-zinc-400">等待领取章节</p>
+        )}
 
-        <div>
-          <div className="mb-1 flex items-center gap-2 text-[10px] text-zinc-400">
-            <span>正文输出</span>
-            <span>{state?.content.length ?? 0} 字</span>
+        {state && !hasOutput && (
+          <p className="thinking-shimmer py-2 text-center text-[11px] text-zinc-400">
+            {streaming ? '正在连接模型' : '等待输出'}
+          </p>
+        )}
+
+        {reasoning && (
+          <div>
+            <div className="mb-1 flex items-center gap-2 text-[10px] text-zinc-400">
+              <span>思考过程</span>
+              <span>{reasoning.length} 字</span>
+              {streaming && <span className="thinking-shimmer">生成中</span>}
+            </div>
+            <div
+              className={`max-h-52 overflow-y-auto rounded-lg border border-dashed px-2.5 py-2 text-[11px] leading-6 ${
+                streaming
+                  ? 'border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
+                  : 'border-zinc-200 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              <MessageText text={reasoning} />
+            </div>
           </div>
-          <div className="max-h-72 overflow-y-auto rounded-xl rounded-tl-sm bg-zinc-100 px-3 py-2 text-xs leading-7 text-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
-            <MessageText text={state?.content ?? ''} />
-            {streaming && (
-              <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-zinc-500 align-middle" />
-            )}
+        )}
+
+        {content && (
+          <div>
+            <div className="mb-1 flex items-center gap-2 text-[10px] text-zinc-400">
+              <span>正文输出</span>
+              <span>{content.length} 字</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto rounded-xl rounded-tl-sm bg-zinc-100 px-3 py-2 text-xs leading-7 text-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+              <MessageText text={content} />
+              {streaming && (
+                <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {state && (
           <Link
