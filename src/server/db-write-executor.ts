@@ -1,5 +1,6 @@
 import { getDb } from './db.ts';
 import type { DbWriteCommand } from './db-write-commands.ts';
+import { runSqlWriteCore } from './sql-write-core.ts';
 import { insertAiCallRecord } from './ai/records-core.ts';
 import { saveChapterDraftCore } from './books-write-core.ts';
 import { saveCompressionCore } from './compression-write-core.ts';
@@ -22,6 +23,8 @@ export function executeDbWrite(command: DbWriteCommand): unknown {
       return saveCompressionCore(db, command.payload);
     case 'save_chapter_draft':
       return saveChapterDraftCore(db, command.payload);
+    case 'sql':
+      return runSqlWriteCore(db, command.payload);
     default:
       throw new Error(`未知数据库写命令：${String((command as { type?: unknown }).type)}`);
   }

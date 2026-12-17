@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import { getDb, nowIso, withTransaction } from './db.ts';
+import { getDb, nowIso } from './db.ts';
+import { writeSql, writeSqlBatch } from './db-writer.ts';
 import { saveCompression } from './compression.ts';
 import { resolveChapterCompressErrors, listJobErrorsByJob, recordJobError } from './job-errors.ts';
 import { classifyCompressionError } from './error-code.ts';
@@ -247,18 +248,18 @@ function ensureTable(): void {
 }
 
 /** 记录某章失败原因，统一写入 job_errors */
-export function recordError(
+export async function recordError(
   bookId: string,
   jobId: string,
   idx: number,
   message: string,
-): void {
+): Promise<void> {
   ensureTable();
   const chapter = getDb()
     .prepare('SELECT id FROM chapters WHERE book_id = ? AND idx = ?')
     .get(bookId, idx) as { id: number } | undefined;
 
-  recordJobError({
+  await recordJobError({
     jobType: 'compress',
     jobId,
     bookId,
@@ -391,26 +392,8 @@ async function updateJobAsync(
     Pick<CompressionJob, 'status' | 'done' | 'failed' | 'currentIdx' | 'activeIdxs'>
   >,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    try {
-      updateJob(id, patch);
-      return;
-    } catch (error) {
-      const locked = error instanceof Error && /locked|busy/i.test(error.message);
-      if (!locked || attempt === 7) throw error;
-      await sleep(100 * (attempt + 1));
-    }
-  }
-}
-
-function updateJob(
-  id: string,
-  patch: Partial<
-    Pick<CompressionJob, 'status' | 'done' | 'failed' | 'currentIdx' | 'activeIdxs'>
-  >,
-): void {
   const fields: string[] = [];
-  const values: unknown[] = [];
+  const values: (string | number | null)[] = [];
 
   if (patch.status !== undefined) {
     fields.push('status = ?');
@@ -435,12 +418,9 @@ function updateJob(
   if (fields.length === 0) return;
 
   fields.push('updated_at = ?');
-  values.push(nowIso());
-  values.push(id);
+  values.push(nowIso(), id);
 
-  getDb()
-    .prepare(`UPDATE compression_jobs SET ${fields.join(', ')} WHERE id = ?`)
-    .run(...(values as never[]));
+  await writeSql(`UPDATE compression_jobs SET ${fields.join(', ')} WHERE id = ?`, values);
 }
 
 /** 供删除书籍等外部场景确保任务表存在 */
@@ -482,13 +462,12 @@ export async function createJob(
   const now = nowIso();
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 3)));
 
-  withTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO compression_jobs
-        (id, book_id, status, total, done, failed, current_idx,
-         concurrency, agent_ids_json, active_idxs, created_at, updated_at)
-      VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, ?, '[]', ?, ?)`,
-      ).run(
+  await writeSql(
+    `INSERT INTO compression_jobs
+      (id, book_id, status, total, done, failed, current_idx,
+       concurrency, agent_ids_json, active_idxs, created_at, updated_at)
+     VALUES (?, ?, 'running', ?, 0, 0, NULL, ?, ?, '[]', ?, ?)`,
+    [
       id,
       bookId,
       Number(total),
@@ -496,8 +475,8 @@ export async function createJob(
       JSON.stringify(options.agentIds ?? []),
       now,
       now,
-      );
-  });
+    ],
+  );
 
   return (await getJob(id))!;
 }
@@ -570,11 +549,13 @@ function listChapterIdxs(bookId: string, recompress: boolean): number[] {
 }
 
 function updateActiveProgress(active: ActiveCompressionJob): void {
-  updateJob(active.id, {
+  void updateJobAsync(active.id, {
     done: active.done,
     failed: active.failed,
     currentIdx: [...active.activeIdxs].sort((a, b) => a - b)[0] ?? null,
     activeIdxs: [...active.activeIdxs].sort((a, b) => a - b),
+  }).catch((error) => {
+    console.error('[compression-job] 更新任务进度失败', active.id, error);
   });
 }
 
@@ -731,11 +712,9 @@ function handleCompressionWorkerMessage(
     }).catch((error) => {
       console.error('[compression-job] 保存压缩正文失败', task.idx, error);
     });
-    try {
-      resolveChapterCompressErrors(active.bookId, task.idx);
-    } catch (error) {
+    void resolveChapterCompressErrors(active.bookId, task.idx).catch((error) => {
       console.error('[compression-job] 标记压缩告警已解决失败', task.idx, error);
-    }
+    });
 
     emitCompressionEvent({ type: 'chapter_done', jobId: active.id, state: task.state });
   } else if (message.type === 'stopped') {
@@ -748,11 +727,9 @@ function handleCompressionWorkerMessage(
     task.state.status = 'error';
     task.state.message = message.message;
     active.failed += 1;
-    try {
-      recordError(active.bookId, active.id, task.idx, message.message);
-    } catch (error) {
+    void recordError(active.bookId, active.id, task.idx, message.message).catch((error) => {
       console.error('[compression-job] 记录压缩错误失败', task.idx, error);
-    }
+    });
     emitCompressionEvent({ type: 'chapter_error', jobId: active.id, state: task.state });
   }
 
@@ -807,7 +784,9 @@ async function runCompressionLane(active: ActiveCompressionJob, lane: Compressio
       state.message = message;
       active.failed += 1;
       active.lastStates.set(lane.agentId, state);
-      recordError(active.bookId, active.id, idx, message);
+      void recordError(active.bookId, active.id, idx, message).catch((error) => {
+        console.error('[compression-job] 记录压缩错误失败', idx, error);
+      });
       emitCompressionEvent({ type: 'chapter_error', jobId: active.id, state });
       updateActiveProgress(active);
     }
@@ -835,17 +814,14 @@ function finishActiveJob(active: ActiveCompressionJob): void {
   })
     .catch((error) => {
       console.error('[compression-job] 结束任务写库失败，执行兜底更新', active.id, error);
-      try {
-        getDb()
-          .prepare(
-            `UPDATE compression_jobs
-                SET status = ?, done = ?, failed = ?, current_idx = NULL, active_idxs = '[]', updated_at = ?
-              WHERE id = ?`,
-          )
-          .run(status, active.done, active.failed, nowIso(), active.id);
-      } catch (fallbackError) {
+      void writeSql(
+        `UPDATE compression_jobs
+            SET status = ?, done = ?, failed = ?, current_idx = NULL, active_idxs = '[]', updated_at = ?
+          WHERE id = ?`,
+        [status, active.done, active.failed, nowIso(), active.id],
+      ).catch((fallbackError) => {
         console.error('[compression-job] 兜底更新失败', active.id, fallbackError);
-      }
+      });
     })
     .finally(() => {
       emitCompressionEvent({ type: 'job_status', jobId: active.id, status });
@@ -893,7 +869,13 @@ export function runJob(jobId: string, recompress: boolean): void {
       finishActiveJob(active);
     } catch (error) {
       console.error('[compression-job] 任务异常', jobId, error);
-      updateJob(jobId, { status: 'stopped', currentIdx: null, activeIdxs: [] });
+      void updateJobAsync(jobId, {
+        status: 'stopped',
+        currentIdx: null,
+        activeIdxs: [],
+      }).catch((error) => {
+        console.error('[compression-job] 异常收尾失败', jobId, error);
+      });
       emitCompressionEvent({ type: 'job_status', jobId, status: 'stopped' });
       runtime.jobs.delete(jobId);
     }

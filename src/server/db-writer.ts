@@ -2,8 +2,10 @@ import path from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import type {
   DbWriteCommand,
+  DbWriteParam,
   DbWriteRequest,
   DbWriteResponse,
+  SqlWriteBatch,
 } from './db-write-commands.ts';
 
 type NodeWorkerModule = { Worker: typeof Worker };
@@ -140,5 +142,35 @@ export function writeDb<T = void>(command: DbWriteCommand): Promise<T> {
 
     const request: DbWriteRequest = { id, command };
     state.worker.postMessage(request);
+  });
+}
+
+/** 提交单条写 SQL，必须 await。 */
+export function writeSql(
+  sql: string,
+  params: DbWriteParam[] = [],
+): Promise<number> {
+  return writeDb<number>({
+    type: 'sql',
+    payload: { statements: [{ sql, params }] },
+  });
+}
+
+/** 提交一组原子写 SQL，必须 await。 */
+export function writeSqlBatch(batch: SqlWriteBatch): Promise<number> {
+  return writeDb<number>({ type: 'sql', payload: batch });
+}
+
+/** 插入并返回自增 id，必须 await。 */
+export function writeSqlInsert(
+  sql: string,
+  params: DbWriteParam[] = [],
+): Promise<number> {
+  return writeDb<number>({
+    type: 'sql',
+    payload: {
+      statements: [{ sql, params }],
+      returnLastInsertRowid: true,
+    },
   });
 }

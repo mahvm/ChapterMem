@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { cache } from 'react';
-import { getDb, nowIso, withTransaction } from './db.ts';
+import { getDb, nowIso } from './db.ts';
 import type { ChapterKind, NovelData, Warning } from './parse/novel.ts';
 import { buildFullChapterTitle } from './parse/chapter-title.ts';
 import { countDialogueChars } from './text-metrics.ts';
 import { ensureJobErrorsTable, listJobErrors, replaceJobErrors } from './job-errors.ts';
 import { ensureCompressionJobsTable } from './compression-jobs.ts';
-import { writeDb } from './db-writer.ts';
+import { writeDb, writeSql, writeSqlBatch } from './db-writer.ts';
 
 export const DEFAULT_RATIO_MAX = 0.4;
 export const DEFAULT_RATIO_MIN = 0.1;
@@ -173,64 +173,33 @@ export async function updateChapter(
     .get(bookId) as { compression_ratio_max?: number } | undefined;
   const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
 
-  withTransaction(db, () => {
-    db.prepare(
-      `UPDATE chapters
-          SET kind = ?, title = ?, body = ?, chars = ?,
-              compression_ratio_max = ?
-        WHERE book_id = ? AND idx = ?`,
-    ).run(
-      fields.kind,
-      fields.title,
-      fields.body,
-      chars,
-      chapterRatioMax(fields.body, chars, bookMax),
-      bookId,
-      idx,
-    );
-
-    db.prepare(
-      `UPDATE books
-          SET total_chars = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
-              updated_at  = ?
-        WHERE id = ?`,
-    ).run(bookId, nowIso(), bookId);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: `UPDATE chapters
+                SET kind = ?, title = ?, body = ?, chars = ?,
+                    compression_ratio_max = ?
+              WHERE book_id = ? AND idx = ?`,
+        params: [
+          fields.kind,
+          fields.title,
+          fields.body,
+          chars,
+          chapterRatioMax(fields.body, chars, bookMax),
+          bookId,
+          idx,
+        ],
+      },
+      {
+        sql: `UPDATE books
+                SET total_chars = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+                    updated_at  = ?
+              WHERE id = ?`,
+        params: [bookId, nowIso(), bookId],
+      },
+    ],
   });
-}
-
-const VERSION_SNAPSHOT_MIN_MS = 5 * 60 * 1000;
-const VERSION_SNAPSHOT_MIN_CHARS = 200;
-
-function insertChapterVersion(
-  db: ReturnType<typeof getDb>,
-  input: {
-    bookId: string;
-    idx: number;
-    revision: number;
-    title: string;
-    body: string;
-    bodyCompressed: string | null;
-    chars: number;
-    field: 'body' | 'body_compressed' | 'both';
-    source: 'auto' | 'conflict';
-  },
-): void {
-  db.prepare(
-    `INSERT INTO chapter_versions
-       (book_id, idx, revision, title, body, body_compressed, chars, field, source, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    input.bookId,
-    input.idx,
-    input.revision,
-    input.title,
-    input.body,
-    input.bodyCompressed,
-    input.chars,
-    input.field,
-    input.source,
-    nowIso(),
-  );
 }
 
 export async function saveChapterDraft(input: {
@@ -262,13 +231,12 @@ export async function addVolume(
   const name = rawName.trim() || `第${book.volumes.length + 1}卷`;
   const volumes = [...book.volumes, name];
 
-  withTransaction(db, () => {
-    db.prepare(
-      `UPDATE books
-          SET volumes_json = ?, total_volumes = ?, updated_at = ?
-        WHERE id = ?`,
-    ).run(JSON.stringify(volumes), volumes.length, nowIso(), bookId);
-  });
+  await writeSql(
+    `UPDATE books
+        SET volumes_json = ?, total_volumes = ?, updated_at = ?
+      WHERE id = ?`,
+    [JSON.stringify(volumes), volumes.length, nowIso(), bookId],
+  );
 
   return volumes.length;
 }
@@ -282,24 +250,29 @@ export async function deleteVolume(bookId: string, volumeIdx: number): Promise<v
 
   const volumes = book.volumes.filter((_, index) => index + 1 !== volumeIdx);
 
-  withTransaction(db, () => {
-    db.prepare('UPDATE chapters SET volume_idx = NULL WHERE book_id = ? AND volume_idx = ?').run(
-      bookId,
-      volumeIdx,
-    );
-    db.prepare(
-      'UPDATE chapters SET volume_idx = volume_idx - 1 WHERE book_id = ? AND volume_idx > ?',
-    ).run(bookId, volumeIdx);
-    db.prepare(
-      `UPDATE books
-          SET volumes_json = ?, total_volumes = ?, updated_at = ?
-        WHERE id = ?`,
-    ).run(
-      volumes.length ? JSON.stringify(volumes) : null,
-      volumes.length,
-      nowIso(),
-      bookId,
-    );
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: 'UPDATE chapters SET volume_idx = NULL WHERE book_id = ? AND volume_idx = ?',
+        params: [bookId, volumeIdx],
+      },
+      {
+        sql: 'UPDATE chapters SET volume_idx = volume_idx - 1 WHERE book_id = ? AND volume_idx > ?',
+        params: [bookId, volumeIdx],
+      },
+      {
+        sql: `UPDATE books
+                SET volumes_json = ?, total_volumes = ?, updated_at = ?
+              WHERE id = ?`,
+        params: [
+          volumes.length ? JSON.stringify(volumes) : null,
+          volumes.length,
+          nowIso(),
+          bookId,
+        ],
+      },
+    ],
   });
 }
 
@@ -308,10 +281,10 @@ export async function setChapterWorkflowStatus(
   idx: number,
   status: ChapterWorkflowStatus,
 ): Promise<void> {
-  const db = getDb();
-  db.prepare(
+  await writeSql(
     'UPDATE chapters SET workflow_status = ? WHERE book_id = ? AND idx = ?',
-  ).run(status, bookId, idx);
+    [status, bookId, idx],
+  );
 }
 
 /**
@@ -331,90 +304,100 @@ export async function createChapter(
 ): Promise<number> {
   const db = getDb();
 
-  return withTransaction(db, () => {
-    let idx: number;
+  let idx: number;
+  const statements: {
+    sql: string;
+    params: (string | number | null)[];
+  }[] = [];
 
-    if (targetIdx && Number.isInteger(targetIdx) && targetIdx > 0) {
-      idx = targetIdx;
-      // 先挪到负数区，避开 UNIQUE(book_id, idx) 的瞬时冲突
-      db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx >= ?').run(
+  if (targetIdx && Number.isInteger(targetIdx) && targetIdx > 0) {
+    idx = targetIdx;
+    statements.push(
+      {
+        sql: 'UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx >= ?',
+        params: [bookId, idx],
+      },
+      {
+        sql: 'UPDATE chapters SET idx = -idx + 1 WHERE book_id = ? AND idx <= ?',
+        params: [bookId, -idx],
+      },
+    );
+  } else {
+    const row = db
+      .prepare('SELECT COALESCE(MAX(idx), 0) AS maxIdx FROM chapters WHERE book_id = ?')
+      .get(bookId) as { maxIdx: number } | undefined;
+    idx = Number(row?.maxIdx ?? 0) + 1;
+  }
+
+  const kind = fields?.kind ?? 'chapter';
+  const title = buildFullChapterTitle(String(fields?.title ?? ''), idx, kind);
+  const body = fields?.body ?? '';
+  const chars = body.replace(/\s/g, '').length;
+  const volumeIdx = fields?.volumeIdx ?? null;
+
+  const bookRow = db
+    .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
+    .get(bookId) as { compression_ratio_max?: number } | undefined;
+  const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
+
+  statements.push(
+    {
+      sql: `INSERT INTO chapters
+              (book_id, idx, volume_idx, kind, title, body, chars,
+               compression_ratio_max, compression_ratio_min)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
         bookId,
         idx,
-      );
-      db.prepare('UPDATE chapters SET idx = -idx + 1 WHERE book_id = ? AND idx <= ?').run(
-        bookId,
-        -idx,
-      );
-    } else {
-      const row = db
-        .prepare('SELECT COALESCE(MAX(idx), 0) AS maxIdx FROM chapters WHERE book_id = ?')
-        .get(bookId) as { maxIdx: number } | undefined;
-      idx = Number(row?.maxIdx ?? 0) + 1;
-    }
+        volumeIdx,
+        kind,
+        title,
+        body,
+        chars,
+        chapterRatioMax(body, chars, bookMax),
+        DEFAULT_RATIO_MIN,
+      ],
+    },
+    {
+      sql: `UPDATE books
+              SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
+                  total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+                  updated_at     = ?
+            WHERE id = ?`,
+      params: [bookId, bookId, nowIso(), bookId],
+    },
+  );
 
-    const kind = fields?.kind ?? 'chapter';
-    const title = buildFullChapterTitle(String(fields?.title ?? ''), idx, kind);
-    const body = fields?.body ?? '';
-    const chars = body.replace(/\s/g, '').length;
-    const volumeIdx = fields?.volumeIdx ?? null;
-
-    const bookRow = db
-      .prepare('SELECT compression_ratio_max FROM books WHERE id = ?')
-      .get(bookId) as { compression_ratio_max?: number } | undefined;
-    const bookMax = Number(bookRow?.compression_ratio_max ?? DEFAULT_RATIO_MAX);
-
-    db.prepare(
-      `INSERT INTO chapters
-         (book_id, idx, volume_idx, kind, title, body, chars,
-          compression_ratio_max, compression_ratio_min)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      bookId,
-      idx,
-      volumeIdx,
-      kind,
-      title,
-      body,
-      chars,
-      chapterRatioMax(body, chars, bookMax),
-      DEFAULT_RATIO_MIN,
-    );
-
-    db.prepare(
-      `UPDATE books
-          SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
-              total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
-              updated_at     = ?
-        WHERE id = ?`,
-    ).run(bookId, bookId, nowIso(), bookId);
-
-    return idx;
-  });
+  await writeSqlBatch({ transaction: true, statements });
+  return idx;
 }
 
 /** 删除章节，并把后面的章节顺次前移，保持 idx 连续 */
 export async function deleteChapter(bookId: string, idx: number): Promise<void> {
-  const db = getDb();
-  withTransaction(db, () => {
-    db.prepare('DELETE FROM chapters WHERE book_id = ? AND idx = ?').run(bookId, idx);
-
-    // 后续章节前移：直接 idx-1 会与尚未移动的相邻行撞唯一约束，
-    // 先整体挪到负数区再翻回来。
-    db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx > ?').run(
-      bookId,
-      idx,
-    );
-    db.prepare('UPDATE chapters SET idx = -idx - 1 WHERE book_id = ? AND idx <= ?').run(
-      bookId,
-      -idx - 1,
-    );
-    db.prepare(
-      `UPDATE books
-          SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
-              total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
-              updated_at     = ?
-        WHERE id = ?`,
-    ).run(bookId, bookId, nowIso(), bookId);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: 'DELETE FROM chapters WHERE book_id = ? AND idx = ?',
+        params: [bookId, idx],
+      },
+      {
+        sql: 'UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx > ?',
+        params: [bookId, idx],
+      },
+      {
+        sql: 'UPDATE chapters SET idx = -idx - 1 WHERE book_id = ? AND idx <= ?',
+        params: [bookId, -idx - 1],
+      },
+      {
+        sql: `UPDATE books
+                SET total_chapters = (SELECT COUNT(*) FROM chapters WHERE book_id = ?),
+                    total_chars    = (SELECT COALESCE(SUM(chars), 0) FROM chapters WHERE book_id = ?),
+                    updated_at     = ?
+              WHERE id = ?`,
+        params: [bookId, bookId, nowIso(), bookId],
+      },
+    ],
   });
 }
 
@@ -444,22 +427,22 @@ export async function moveChapter(
   const target = Number((neighbour as { idx: number }).idx);
 
   // UNIQUE(book_id, idx) 不允许直接互换，先挪到一个临时负数位置
-  withTransaction(db, () => {
-    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
-      -idx,
-      bookId,
-      idx,
-    );
-    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
-      idx,
-      bookId,
-      target,
-    );
-    db.prepare('UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?').run(
-      target,
-      bookId,
-      -idx,
-    );
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: 'UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?',
+        params: [-idx, bookId, idx],
+      },
+      {
+        sql: 'UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?',
+        params: [idx, bookId, target],
+      },
+      {
+        sql: 'UPDATE chapters SET idx = ? WHERE book_id = ? AND idx = ?',
+        params: [target, bookId, -idx],
+      },
+    ],
   });
 
   return target;
@@ -478,61 +461,66 @@ export async function reorderChapterTree(
 ): Promise<Record<number, number>> {
   const db = getDb();
 
-  return withTransaction(db, () => {
-    const rows = db
-      .prepare('SELECT idx FROM chapters WHERE book_id = ?')
-      .all(bookId) as { idx: number }[];
-    const existing = new Set(rows.map((row) => Number(row.idx)));
-    const incoming = chapters.map((chapter) => Number(chapter.idx));
+  const rows = db
+    .prepare('SELECT idx FROM chapters WHERE book_id = ?')
+    .all(bookId) as { idx: number }[];
+  const existing = new Set(rows.map((row) => Number(row.idx)));
+  const incoming = chapters.map((chapter) => Number(chapter.idx));
 
-    if (
-      incoming.length !== existing.size ||
-      new Set(incoming).size !== incoming.length ||
-      incoming.some((idx) => !existing.has(idx))
-    ) {
-      throw new Error('章节顺序不完整');
-    }
-    if (volumes.some((name) => !String(name).trim())) {
-      throw new Error('卷名不能为空');
-    }
+  if (
+    incoming.length !== existing.size ||
+    new Set(incoming).size !== incoming.length ||
+    incoming.some((idx) => !existing.has(idx))
+  ) {
+    throw new Error('章节顺序不完整');
+  }
+  if (volumes.some((name) => !String(name).trim())) {
+    throw new Error('卷名不能为空');
+  }
 
-    const mapping = new Map<number, number>();
-    chapters.forEach((chapter, position) => {
-      mapping.set(Number(chapter.idx), position + 1);
+  const mapping = new Map<number, number>();
+  chapters.forEach((chapter, position) => {
+    mapping.set(Number(chapter.idx), position + 1);
+  });
+
+  const statements: { sql: string; params: (string | number | null)[] }[] = [];
+
+  for (const chapter of chapters) {
+    const newIdx = mapping.get(chapter.idx)!;
+    statements.push({
+      sql: 'UPDATE chapters SET idx = ?, volume_idx = ? WHERE book_id = ? AND idx = ?',
+      params: [-newIdx, chapter.volumeIdx, bookId, chapter.idx],
     });
+  }
+  statements.push({
+    sql: 'UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx < 0',
+    params: [bookId],
+  });
 
-    const moveChapter = db.prepare(
-      'UPDATE chapters SET idx = ?, volume_idx = ? WHERE book_id = ? AND idx = ?',
-    );
-    for (const chapter of chapters) {
-      const newIdx = mapping.get(chapter.idx)!;
-      moveChapter.run(-newIdx, chapter.volumeIdx, bookId, chapter.idx);
-    }
-    db.prepare('UPDATE chapters SET idx = -idx WHERE book_id = ? AND idx < 0').run(bookId);
-
-    const moveVersion = db.prepare(
-      'UPDATE chapter_versions SET idx = ? WHERE book_id = ? AND idx = ?',
-    );
-    for (const [oldIdx, newIdx] of mapping) {
-      moveVersion.run(-newIdx, bookId, oldIdx);
-    }
-    db.prepare(
-      'UPDATE chapter_versions SET idx = -idx WHERE book_id = ? AND idx < 0',
-    ).run(bookId);
-
-    db.prepare(
-      `UPDATE books
-          SET volumes_json = ?, total_volumes = ?, updated_at = ?
-        WHERE id = ?`,
-    ).run(
+  for (const [oldIdx, newIdx] of mapping) {
+    statements.push({
+      sql: 'UPDATE chapter_versions SET idx = ? WHERE book_id = ? AND idx = ?',
+      params: [-newIdx, bookId, oldIdx],
+    });
+  }
+  statements.push({
+    sql: 'UPDATE chapter_versions SET idx = -idx WHERE book_id = ? AND idx < 0',
+    params: [bookId],
+  });
+  statements.push({
+    sql: `UPDATE books
+            SET volumes_json = ?, total_volumes = ?, updated_at = ?
+          WHERE id = ?`,
+    params: [
       volumes.length ? JSON.stringify(volumes) : null,
       volumes.length,
       nowIso(),
       bookId,
-    );
-
-    return Object.fromEntries(mapping);
+    ],
   });
+
+  await writeSqlBatch({ transaction: true, statements });
+  return Object.fromEntries(mapping);
 }
 
 /**
@@ -544,11 +532,12 @@ export async function reorderChapterTree(
 export async function recomputeWarnings(bookId: string): Promise<number> {
   const db = getDb();
 
-  replaceJobErrors(bookId, 'parse', []);
+  await replaceJobErrors(bookId, 'parse', []);
 
-  db.prepare(
+  await writeSql(
     `UPDATE books SET warnings_count = 0, warnings_json = NULL, updated_at = ? WHERE id = ?`,
-  ).run(nowIso(), bookId);
+    [nowIso(), bookId],
+  );
 
   return 0;
 }
@@ -559,11 +548,14 @@ export async function deleteBook(bookId: string): Promise<void> {
   ensureJobErrorsTable();
   ensureCompressionJobsTable();
 
-  withTransaction(db, () => {
-    db.prepare('DELETE FROM job_errors WHERE book_id = ?').run(bookId);
-    db.prepare('DELETE FROM compression_jobs WHERE book_id = ?').run(bookId);
-    db.prepare('DELETE FROM chapters WHERE book_id = ?').run(bookId);
-    db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      { sql: 'DELETE FROM job_errors WHERE book_id = ?', params: [bookId] },
+      { sql: 'DELETE FROM compression_jobs WHERE book_id = ?', params: [bookId] },
+      { sql: 'DELETE FROM chapters WHERE book_id = ?', params: [bookId] },
+      { sql: 'DELETE FROM books WHERE id = ?', params: [bookId] },
+    ],
   });
 }
 
@@ -585,43 +577,45 @@ export async function updateBookMeta(
 
   const db = getDb();
 
-  withTransaction(db, () => {
-    db.prepare(
-      `UPDATE books
-          SET name = ?, author = ?, total_volumes = ?, volumes_json = ?,
-              compression_ratio_max = ?, compression_ratio_min = ?, updated_at = ?
-        WHERE id = ?`,
-    ).run(
-      fields.name,
-      fields.author,
-      fields.volumes.length,
-      fields.volumes.length > 0 ? JSON.stringify(fields.volumes) : null,
-      fields.ratioMax,
-      fields.ratioMin,
-      nowIso(),
-      id,
-    );
+  const statements: { sql: string; params: (string | number | null)[] }[] = [
+    {
+      sql: `UPDATE books
+              SET name = ?, author = ?, total_volumes = ?, volumes_json = ?,
+                  compression_ratio_max = ?, compression_ratio_min = ?, updated_at = ?
+            WHERE id = ?`,
+      params: [
+        fields.name,
+        fields.author,
+        fields.volumes.length,
+        fields.volumes.length > 0 ? JSON.stringify(fields.volumes) : null,
+        fields.ratioMax,
+        fields.ratioMin,
+        nowIso(),
+        id,
+      ],
+    },
+  ];
 
-    // 书的区间改了，各章的上限跟着重算（仍取「书上限」与「对话占比」的较大者）
-    const rows = db
-      .prepare('SELECT idx, body, chars FROM chapters WHERE book_id = ?')
-      .all(id) as { idx: number; body: string; chars: number }[];
+  // 书的区间改了，各章的上限跟着重算（仍取「书上限」与「对话占比」的较大者）
+  const rows = db
+    .prepare('SELECT idx, body, chars FROM chapters WHERE book_id = ?')
+    .all(id) as { idx: number; body: string; chars: number }[];
 
-    const updateChapterRatio = db.prepare(
-      `UPDATE chapters
-          SET compression_ratio_max = ?, compression_ratio_min = ?
-        WHERE book_id = ? AND idx = ?`,
-    );
-
-    for (const row of rows) {
-      updateChapterRatio.run(
+  for (const row of rows) {
+    statements.push({
+      sql: `UPDATE chapters
+              SET compression_ratio_max = ?, compression_ratio_min = ?
+            WHERE book_id = ? AND idx = ?`,
+      params: [
         chapterRatioMax(String(row.body), Number(row.chars), fields.ratioMax),
         fields.ratioMin,
         id,
         Number(row.idx),
-      );
-    }
-  });
+      ],
+    });
+  }
+
+  await writeSqlBatch({ transaction: true, statements });
 }
 
 /** 解析告警明细，详情页用 */
@@ -748,30 +742,39 @@ export async function createWork(input: {
   const author = input.author?.trim() || null;
   const volumes = ['第一卷'];
 
-  withTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO books
-         (id, book_type, name, author, name_source, name_from_file, source_file,
-          total_chapters, total_chars, total_volumes, volumes_json,
-          front_matter, created_at, updated_at)
-       VALUES (?, 'work', ?, ?, 'text', ?, 'manual', 1, 0, 1, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      name,
-      author,
-      name,
-      JSON.stringify(volumes),
-      input.intro?.trim() || null,
-      now,
-      now,
-    );
-
-    db.prepare(
-      `INSERT INTO chapters
-         (book_id, idx, volume_idx, kind, title, body, chars,
-          compression_ratio_max, compression_ratio_min)
-       VALUES (?, 1, 1, 'chapter', ?, '', 0, ?, ?)`,
-    ).run(id, buildFullChapterTitle('', 1, 'chapter'), DEFAULT_RATIO_MAX, DEFAULT_RATIO_MIN);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: `INSERT INTO books
+                (id, book_type, name, author, name_source, name_from_file, source_file,
+                 total_chapters, total_chars, total_volumes, volumes_json,
+                 front_matter, created_at, updated_at)
+              VALUES (?, 'work', ?, ?, 'text', ?, 'manual', 1, 0, 1, ?, ?, ?, ?)`,
+        params: [
+          id,
+          name,
+          author,
+          name,
+          JSON.stringify(volumes),
+          input.intro?.trim() || null,
+          now,
+          now,
+        ],
+      },
+      {
+        sql: `INSERT INTO chapters
+                (book_id, idx, volume_idx, kind, title, body, chars,
+                 compression_ratio_max, compression_ratio_min)
+              VALUES (?, 1, 1, 'chapter', ?, '', 0, ?, ?)`,
+        params: [
+          id,
+          buildFullChapterTitle('', 1, 'chapter'),
+          DEFAULT_RATIO_MAX,
+          DEFAULT_RATIO_MIN,
+        ],
+      },
+    ],
   });
 
   return id;
@@ -783,42 +786,40 @@ export async function saveBook(data: NovelData): Promise<string> {
   const id = uniqueBookId();
   const now = nowIso();
 
-  const insertBook = db.prepare(
-    `INSERT INTO books
-       (id, book_type, name, author, name_source, name_from_file, source_file,
-        total_chapters, total_chars, total_volumes, volumes_json,
-        warnings_count, warnings_json, front_matter, created_at, updated_at)
-     VALUES (?, 'shelf', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+  const statements: { sql: string; params: (string | number | null)[] }[] = [
+    {
+      sql: `INSERT INTO books
+              (id, book_type, name, author, name_source, name_from_file, source_file,
+               total_chapters, total_chars, total_volumes, volumes_json,
+               warnings_count, warnings_json, front_matter, created_at, updated_at)
+            VALUES (?, 'shelf', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        id,
+        data.novel.name,
+        data.novel.author ?? null,
+        data.novel.nameSource,
+        data.novel.nameFromFile,
+        data.novel.sourceFile,
+        data.novel.totalChapters,
+        data.novel.totalChars,
+        data.novel.totalVolumes,
+        data.novel.volumes.length > 0 ? JSON.stringify(data.novel.volumes) : null,
+        data.novel.warningsCount,
+        null,
+        data.novel.frontMatter || null,
+        now,
+        now,
+      ],
+    },
+  ];
 
-  const insertChapter = db.prepare(
-    `INSERT INTO chapters
-       (book_id, idx, volume_idx, kind, title, body, chars,
-        compression_ratio_max, compression_ratio_min, gap_expected)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-
-  withTransaction(db, () => {
-    insertBook.run(
-      id,
-      data.novel.name,
-      data.novel.author ?? null,
-      data.novel.nameSource,
-      data.novel.nameFromFile,
-      data.novel.sourceFile,
-      data.novel.totalChapters,
-      data.novel.totalChars,
-      data.novel.totalVolumes,
-      data.novel.volumes.length > 0 ? JSON.stringify(data.novel.volumes) : null,
-      data.novel.warningsCount,
-      null,
-      data.novel.frontMatter || null,
-      now,
-      now,
-    );
-
-    for (const c of data.chapters) {
-      insertChapter.run(
+  for (const c of data.chapters) {
+    statements.push({
+      sql: `INSERT INTO chapters
+              (book_id, idx, volume_idx, kind, title, body, chars,
+               compression_ratio_max, compression_ratio_min, gap_expected)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
         id,
         c.index,
         c.volumeIdx ?? null,
@@ -829,33 +830,35 @@ export async function saveBook(data: NovelData): Promise<string> {
         chapterRatioMax(c.body, c.chars, DEFAULT_RATIO_MAX),
         DEFAULT_RATIO_MIN,
         c.numberGap?.expected ?? null,
-      );
-    }
+      ],
+    });
+  }
 
-    // 章节已插入后再写解析告警，便于给告警绑定 chapter_id
-    const chapterIdByIndex = new Map(
-      (
-        db.prepare('SELECT id, idx FROM chapters WHERE book_id = ?').all(id) as {
-          id: number;
-          idx: number;
-        }[]
-      ).map((row) => [Number(row.idx), Number(row.id)]),
-    );
+  await writeSqlBatch({ transaction: true, statements });
 
-    replaceJobErrors(
-      id,
-      'parse',
-      data.warnings.map((w) => ({
-        jobType: 'parse' as const,
-        bookId: id,
-        chapterId: chapterIdByIndex.get(w.line) ?? null,
-        idx: w.line,
-        code: w.kind,
-        message: w.text,
-        detail: w,
-      })),
-    );
-  });
+  // 章节已插入后再写解析告警，便于给告警绑定 chapter_id
+  const chapterIdByIndex = new Map(
+    (
+      db.prepare('SELECT id, idx FROM chapters WHERE book_id = ?').all(id) as {
+        id: number;
+        idx: number;
+      }[]
+    ).map((row) => [Number(row.idx), Number(row.id)]),
+  );
+
+  await replaceJobErrors(
+    id,
+    'parse',
+    data.warnings.map((w) => ({
+      jobType: 'parse' as const,
+      bookId: id,
+      chapterId: chapterIdByIndex.get(w.line) ?? null,
+      idx: w.line,
+      code: w.kind,
+      message: w.text,
+      detail: w,
+    })),
+  );
 
   return id;
 }

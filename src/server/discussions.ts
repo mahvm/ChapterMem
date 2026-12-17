@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { getDb, nowIso, withTransaction } from './db.ts';
+import { getDb, nowIso } from './db.ts';
+import {
+  writeSql,
+  writeSqlBatch,
+  writeSqlInsert,
+} from './db-writer.ts';
 import { decodeTextFile } from './chat-files.ts';
 import {
   addAgentFileToDirectory,
@@ -639,17 +644,15 @@ export async function createAgent(input: {
 
   await ensureAgentDirectory(id);
 
-  getDb()
-    .prepare(
-      `INSERT INTO discussion_agents
-         (id, name, description, skills, base_url, model, api_key,
-          context_budget, model_context_limit, model_context_source,
-          max_output_tokens, thinking,
-          search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
-          pinned_materials_json, tool_policy_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+  await writeSql(
+    `INSERT INTO discussion_agents
+       (id, name, description, skills, base_url, model, api_key,
+        context_budget, model_context_limit, model_context_source,
+        max_output_tokens, thinking,
+        search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
+        pinned_materials_json, tool_policy_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       id,
       input.name,
       input.description,
@@ -671,7 +674,8 @@ export async function createAgent(input: {
       JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       now,
       now,
-    );
+    ],
+  );
 
   return (await getAgent(id))!;
 }
@@ -700,19 +704,17 @@ export async function updateAgent(
   },
 ): Promise<void> {
   ensureDiscussionTables();
-  getDb()
-    .prepare(
-      `UPDATE discussion_agents
-          SET name = ?, description = ?, skills = ?, base_url = ?, model = ?, api_key = ?,
-              context_budget = ?, model_context_limit = ?, model_context_source = ?,
-              max_output_tokens = ?, thinking = ?,
-              search_enabled = ?, search_provider = ?, search_endpoint = ?,
-              search_api_key = ?, search_max_results = ?,
-              pinned_materials_json = ?, tool_policy_json = ?,
-              updated_at = ?
-        WHERE id = ?`,
-    )
-    .run(
+  await writeSql(
+    `UPDATE discussion_agents
+        SET name = ?, description = ?, skills = ?, base_url = ?, model = ?, api_key = ?,
+            context_budget = ?, model_context_limit = ?, model_context_source = ?,
+            max_output_tokens = ?, thinking = ?,
+            search_enabled = ?, search_provider = ?, search_endpoint = ?,
+            search_api_key = ?, search_max_results = ?,
+            pinned_materials_json = ?, tool_policy_json = ?,
+            updated_at = ?
+      WHERE id = ?`,
+    [
       input.name,
       input.description,
       input.skills ?? '',
@@ -733,12 +735,13 @@ export async function updateAgent(
       JSON.stringify(normalizeToolPolicy(input.toolPolicy ?? {})),
       nowIso(),
       id,
-    );
+    ],
+  );
 }
 
 export async function deleteAgent(id: string): Promise<void> {
   ensureDiscussionTables();
-  getDb().prepare('DELETE FROM discussion_agents WHERE id = ?').run(id);
+  await writeSql('DELETE FROM discussion_agents WHERE id = ?', [id]);
   await removeAgentDirectory(id);
 }
 
@@ -763,24 +766,24 @@ export async function createDiscussion(title: string): Promise<DiscussionSession
   ensureDiscussionTables();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
-  const db = getDb();
+  const agents = getDb()
+    .prepare('SELECT id FROM discussion_agents ORDER BY created_at ASC')
+    .all() as { id: string }[];
 
-  withTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO discussion_sessions (id, title, current_round, created_at, updated_at)
-       VALUES (?, ?, 0, ?, ?)`,
-    ).run(id, title, now, now);
+  const statements: { sql: string; params: (string | number | null)[] }[] = [
+    {
+      sql: `INSERT INTO discussion_sessions (id, title, current_round, created_at, updated_at)
+            VALUES (?, ?, 0, ?, ?)`,
+      params: [id, title, now, now],
+    },
+    ...agents.map((agent, index) => ({
+      sql: `INSERT INTO discussion_members (session_id, agent_id, muted, sort_order)
+            VALUES (?, ?, 0, ?)`,
+      params: [id, agent.id, index],
+    })),
+  ];
 
-    const agents = db
-      .prepare('SELECT id FROM discussion_agents ORDER BY created_at ASC')
-      .all() as { id: string }[];
-
-    const insertMember = db.prepare(
-      `INSERT INTO discussion_members (session_id, agent_id, muted, sort_order)
-       VALUES (?, ?, 0, ?)`,
-    );
-    agents.forEach((agent, index) => insertMember.run(id, agent.id, index));
-  });
+  await writeSqlBatch({ transaction: true, statements });
 
   return (await getDiscussion(id))!;
 }
@@ -793,7 +796,7 @@ export async function deleteDiscussion(id: string): Promise<void> {
       .all(id) as { agent_id: string }[]
   ).map((row) => String(row.agent_id));
 
-  getDb().prepare('DELETE FROM discussion_sessions WHERE id = ?').run(id);
+  await writeSql('DELETE FROM discussion_sessions WHERE id = ?', [id]);
 
   for (const agentId of agentIds) {
     await deleteAgentHistory(agentId, id);
@@ -825,21 +828,23 @@ export async function setMemberMuted(
   muted: boolean,
 ): Promise<void> {
   ensureDiscussionTables();
-  const db = getDb();
+  const statements: { sql: string; params: (string | number | null)[] }[] = [
+    {
+      sql: 'UPDATE discussion_members SET muted = ? WHERE session_id = ? AND agent_id = ?',
+      params: [muted ? 1 : 0, sessionId, agentId],
+    },
+  ];
 
-  withTransaction(db, () => {
-    db.prepare(
-      `UPDATE discussion_members SET muted = ? WHERE session_id = ? AND agent_id = ?`,
-    ).run(muted ? 1 : 0, sessionId, agentId);
+  if (muted) {
+    statements.push({
+      sql: `UPDATE discussion_mentions
+              SET status = 'canceled'
+            WHERE session_id = ? AND to_agent_id = ? AND status = 'pending'`,
+      params: [sessionId, agentId],
+    });
+  }
 
-    if (muted) {
-      db.prepare(
-        `UPDATE discussion_mentions
-            SET status = 'canceled'
-          WHERE session_id = ? AND to_agent_id = ? AND status = 'pending'`,
-      ).run(sessionId, agentId);
-    }
-  });
+  await writeSqlBatch({ transaction: true, statements });
 }
 
 export async function addMember(sessionId: string, agentId: string): Promise<void> {
@@ -850,19 +855,19 @@ export async function addMember(sessionId: string, agentId: string): Promise<voi
     )
     .get(sessionId) as { n: number };
 
-  getDb()
-    .prepare(
-      `INSERT OR IGNORE INTO discussion_members (session_id, agent_id, muted, sort_order)
-       VALUES (?, ?, 0, ?)`,
-    )
-    .run(sessionId, agentId, Number(next.n));
+  await writeSql(
+    `INSERT OR IGNORE INTO discussion_members (session_id, agent_id, muted, sort_order)
+     VALUES (?, ?, 0, ?)`,
+    [sessionId, agentId, Number(next.n)],
+  );
 }
 
 export async function removeMember(sessionId: string, agentId: string): Promise<void> {
   ensureDiscussionTables();
-  getDb()
-    .prepare('DELETE FROM discussion_members WHERE session_id = ? AND agent_id = ?')
-    .run(sessionId, agentId);
+  await writeSql(
+    'DELETE FROM discussion_members WHERE session_id = ? AND agent_id = ?',
+    [sessionId, agentId],
+  );
 }
 
 export async function listMessages(sessionId: string): Promise<DiscussionMessage[]> {
@@ -933,15 +938,13 @@ export async function appendToolCall(input: {
 }): Promise<DiscussionToolCall> {
   ensureDiscussionTables();
   const now = nowIso();
-  const info = getDb()
-    .prepare(
-      `INSERT INTO discussion_tool_calls
-         (session_id, round_id, round_no, agent_id, agent_name,
-          tool_name, summary, result, ok, status, code,
-          evidence_json, detail_json, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+  const id = await writeSqlInsert(
+    `INSERT INTO discussion_tool_calls
+       (session_id, round_id, round_no, agent_id, agent_name,
+        tool_name, summary, result, ok, status, code,
+        evidence_json, detail_json, duration_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       input.sessionId,
       input.roundId,
       input.roundNo,
@@ -957,10 +960,11 @@ export async function appendToolCall(input: {
       JSON.stringify(input.details ?? {}),
       input.durationMs,
       now,
-    );
+    ],
+  );
 
   return {
-    id: Number(info.lastInsertRowid),
+    id,
     sessionId: input.sessionId,
     roundId: input.roundId,
     roundNo: input.roundNo,
@@ -987,17 +991,19 @@ export async function createRound(input: {
   ensureDiscussionTables();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
-  const db = getDb();
-
-  withTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO discussion_rounds (id, session_id, round_no, user_content, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(id, input.sessionId, input.roundNo, input.userContent, now);
-
-    db.prepare(
-      'UPDATE discussion_sessions SET current_round = ?, updated_at = ? WHERE id = ?',
-    ).run(input.roundNo, now, input.sessionId);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: `INSERT INTO discussion_rounds (id, session_id, round_no, user_content, created_at)
+              VALUES (?, ?, ?, ?, ?)`,
+        params: [id, input.sessionId, input.roundNo, input.userContent, now],
+      },
+      {
+        sql: 'UPDATE discussion_sessions SET current_round = ?, updated_at = ? WHERE id = ?',
+        params: [input.roundNo, now, input.sessionId],
+      },
+    ],
   });
 
   return id;
@@ -1065,13 +1071,11 @@ export async function appendMessage(input: {
 }): Promise<number> {
   ensureDiscussionTables();
   const createdAt = nowIso();
-  const info = getDb()
-    .prepare(
-      `INSERT INTO discussion_messages
-         (session_id, round_id, agent_id, role, content, reasoning, mentions_json, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+  const id = await writeSqlInsert(
+    `INSERT INTO discussion_messages
+       (session_id, round_id, agent_id, role, content, reasoning, mentions_json, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       input.sessionId,
       input.roundId,
       input.agentId,
@@ -1081,9 +1085,8 @@ export async function appendMessage(input: {
       input.mentions ? JSON.stringify(input.mentions) : null,
       input.status ?? 'done',
       createdAt,
-    );
-
-  const id = Number(info.lastInsertRowid);
+    ],
+  );
   await appendHistorySnapshot({
     id,
     sessionId: input.sessionId,
@@ -1123,7 +1126,7 @@ export async function updateMessage(id: number, patch: {
 }): Promise<void> {
   ensureDiscussionTables();
   const fields: string[] = [];
-  const values: unknown[] = [];
+  const values: (string | number | null)[] = [];
 
   if (patch.content !== undefined) {
     fields.push('content = ?');
@@ -1144,9 +1147,10 @@ export async function updateMessage(id: number, patch: {
   if (fields.length === 0) return;
 
   values.push(id);
-  getDb()
-    .prepare(`UPDATE discussion_messages SET ${fields.join(', ')} WHERE id = ?`)
-    .run(...(values as never[]));
+  await writeSql(
+    `UPDATE discussion_messages SET ${fields.join(', ')} WHERE id = ?`,
+    values,
+  );
 
   const row = getDb()
     .prepare(
@@ -1174,7 +1178,7 @@ export async function updateMessage(id: number, patch: {
 
 export async function deleteMessage(id: number): Promise<void> {
   ensureDiscussionTables();
-  getDb().prepare('DELETE FROM discussion_messages WHERE id = ?').run(id);
+  await writeSql('DELETE FROM discussion_messages WHERE id = ?', [id]);
 }
 
 export async function appendSystemNotice(sessionId: string, content: string): Promise<void> {
@@ -1203,14 +1207,12 @@ export async function insertMention(input: {
   priority: number;
 }): Promise<void> {
   ensureDiscussionTables();
-  getDb()
-    .prepare(
-      `INSERT INTO discussion_mentions
-         (session_id, round_id, from_message_id, from_agent_id, to_agent_id,
-          source, priority, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    )
-    .run(
+  await writeSql(
+    `INSERT INTO discussion_mentions
+       (session_id, round_id, from_message_id, from_agent_id, to_agent_id,
+        source, priority, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [
       input.sessionId,
       input.roundId,
       input.fromMessageId,
@@ -1219,7 +1221,8 @@ export async function insertMention(input: {
       input.source,
       input.priority,
       nowIso(),
-    );
+    ],
+  );
 }
 
 export async function addAgentPrivateFile(input: {
@@ -1327,9 +1330,10 @@ export async function deleteAgentPinnedMaterial(
 
 export async function setMentionStatus(id: number, status: 'delivered' | 'canceled'): Promise<void> {
   ensureDiscussionTables();
-  getDb()
-    .prepare('UPDATE discussion_mentions SET status = ? WHERE id = ?')
-    .run(status, id);
+  await writeSql(
+    'UPDATE discussion_mentions SET status = ? WHERE id = ?',
+    [status, id],
+  );
 }
 
 async function migrateLegacyAgentFiles(agentId: string): Promise<void> {
@@ -1358,9 +1362,10 @@ async function migrateLegacyAgentFiles(agentId: string): Promise<void> {
       createdAt: String(row.created_at ?? nowIso()),
     });
 
-    getDb()
-      .prepare('UPDATE discussion_agent_files SET content = ? WHERE id = ? AND agent_id = ?')
-      .run('', fileId, agentId);
+    await writeSql(
+      'UPDATE discussion_agent_files SET content = ? WHERE id = ? AND agent_id = ?',
+      ['', fileId, agentId],
+    );
   }
 }
 
@@ -1447,14 +1452,12 @@ export async function saveAgentFile(input: {
     createdAt: now,
   });
 
-  getDb()
-    .prepare(
-      `INSERT INTO discussion_agent_files
-         (id, agent_id, name, chars, size, content, source_type,
-          source_book_id, edition, chapter_selection, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+  await writeSql(
+    `INSERT INTO discussion_agent_files
+       (id, agent_id, name, chars, size, content, source_type,
+        source_book_id, edition, chapter_selection, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       id,
       input.agentId,
       input.name,
@@ -1466,7 +1469,8 @@ export async function saveAgentFile(input: {
       input.edition ?? 'original',
       input.chapterSelection ?? null,
       now,
-    );
+    ],
+  );
 
   return {
     id,
@@ -1497,9 +1501,10 @@ export async function deleteAgentPrivateFile(agentId: string, id: string): Promi
 export async function deleteAgentFile(agentId: string, id: string): Promise<void> {
   ensureDiscussionTables();
   await migrateLegacyAgentFiles(agentId);
-  getDb()
-    .prepare('DELETE FROM discussion_agent_files WHERE agent_id = ? AND id = ?')
-    .run(agentId, id);
+  await writeSql(
+    'DELETE FROM discussion_agent_files WHERE agent_id = ? AND id = ?',
+    [agentId, id],
+  );
   await removeAgentFileFromDirectory(agentId, id);
 }
 

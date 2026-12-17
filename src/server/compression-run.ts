@@ -156,7 +156,7 @@ export async function runCompression(
       agentName: agent.name,
     });
 
-    resolveChapterCompressErrors(bookId, idx);
+    await resolveChapterCompressErrors(bookId, idx);
 
     console.log(
       `[compress] 完成 idx=${idx} ${chars} 字 / ${originalChars} 字 = ` +

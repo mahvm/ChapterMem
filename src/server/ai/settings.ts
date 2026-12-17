@@ -1,5 +1,6 @@
 import { cache } from 'react';
 import { getDb, nowIso } from '../db.ts';
+import { writeSql } from '../db-writer.ts';
 
 export interface AiSettings {
   baseUrl: string;
@@ -140,25 +141,23 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
 
 export async function saveAiSettings(input: AiSettings): Promise<void> {
   ensureTable();
-  getDb()
-    .prepare(
-      `INSERT INTO ai_settings
-         (id, base_url, model, api_key, context_budget,
-          model_context_limit, model_context_source,
-          max_output_tokens, task_thinking, updated_at)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         base_url = excluded.base_url,
-         model = excluded.model,
-         api_key = excluded.api_key,
-         context_budget = excluded.context_budget,
-         model_context_limit = excluded.model_context_limit,
-         model_context_source = excluded.model_context_source,
-         max_output_tokens = excluded.max_output_tokens,
-         task_thinking = excluded.task_thinking,
-         updated_at = excluded.updated_at`,
-    )
-    .run(
+  await writeSql(
+    `INSERT INTO ai_settings
+       (id, base_url, model, api_key, context_budget,
+        model_context_limit, model_context_source,
+        max_output_tokens, task_thinking, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       base_url = excluded.base_url,
+       model = excluded.model,
+       api_key = excluded.api_key,
+       context_budget = excluded.context_budget,
+       model_context_limit = excluded.model_context_limit,
+       model_context_source = excluded.model_context_source,
+       max_output_tokens = excluded.max_output_tokens,
+       task_thinking = excluded.task_thinking,
+       updated_at = excluded.updated_at`,
+    [
       input.baseUrl,
       input.model,
       input.apiKey,
@@ -168,5 +167,6 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
       input.maxOutputTokens,
       input.taskThinking ? 1 : 0,
       nowIso(),
-    );
+    ],
+  );
 }

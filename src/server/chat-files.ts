@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { getDb, nowIso } from './db.ts';
+import { writeSql, writeSqlBatch } from './db-writer.ts';
 import { ensureChatTables } from './chat.ts';
 import { uploadProviderFile } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
@@ -67,33 +68,33 @@ export async function saveChatFile(input: {
 
   if (!text.trim()) throw new Error('文件内容为空');
 
-  const db = getDb();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
 
-  const insertFile = db.prepare(
-    `INSERT INTO chat_files
-       (id, session_id, name, chars, size, content, remote_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    insertFile.run(
-      id,
-      input.sessionId,
-      input.name,
-      text.length,
-      input.bytes.byteLength,
-      text,
-      null,
-      now,
-    );
-    db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(now, input.sessionId);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      {
+        sql: `INSERT INTO chat_files
+                (id, session_id, name, chars, size, content, remote_id, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          id,
+          input.sessionId,
+          input.name,
+          text.length,
+          input.bytes.byteLength,
+          text,
+          null,
+          now,
+        ],
+      },
+      {
+        sql: 'UPDATE chat_sessions SET updated_at = ? WHERE id = ?',
+        params: [now, input.sessionId],
+      },
+    ],
+  });
 
   return {
     id,
@@ -135,9 +136,10 @@ export async function getChatFiles(sessionId: string, ids: string[]): Promise<Ch
 
 export async function deleteChatFile(sessionId: string, id: string): Promise<void> {
   ensureChatTables();
-  getDb()
-    .prepare('DELETE FROM chat_files WHERE session_id = ? AND id = ?')
-    .run(sessionId, id);
+  await writeSql(
+    'DELETE FROM chat_files WHERE session_id = ? AND id = ?',
+    [sessionId, id],
+  );
 }
 
 /** 读取所选附件的全文，用于「整本直塞」实验；不做切块和检索 */
@@ -199,7 +201,7 @@ export async function ensureProviderFileIds(
       content: String(row.content ?? ''),
     });
 
-    db.prepare('UPDATE chat_files SET remote_id = ? WHERE id = ?').run(uploaded.id, id);
+    await writeSql('UPDATE chat_files SET remote_id = ? WHERE id = ?', [uploaded.id, id]);
     result.push(uploaded.id);
   }
 

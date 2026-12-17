@@ -1,4 +1,5 @@
 import { getDb, nowIso } from './db.ts';
+import { writeSql } from './db-writer.ts';
 import { classifyCompressionError } from './error-code.ts';
 
 /** 作业类型：解析、压缩，以后新增的作业沿用同一张表 */
@@ -283,107 +284,105 @@ function toRow(r: Record<string, unknown>): JobErrorRow {
  * 同一指纹的未解决记录只保留一条：出现次数 +1，更新最新内容，不新增重复行。
  * 如果之前已解决，则新开一条未解决记录，保留历史。
  */
-export function recordJobError(input: JobErrorInput): void {
+export async function recordJobError(input: JobErrorInput): Promise<void> {
   ensureJobErrorsTable();
-  const db = getDb();
   const now = nowIso();
   const fingerprint = buildFingerprint(input);
   const message = input.message.slice(0, 1000);
   const detail = input.detail === undefined ? null : JSON.stringify(input.detail);
 
-  const open = db
+  const open = getDb()
     .prepare("SELECT id, occurrences FROM job_errors WHERE fingerprint = ? AND status = 'open'")
     .get(fingerprint) as { id: number; occurrences: number } | undefined;
 
   if (open) {
-    db.prepare(
+    await writeSql(
       `UPDATE job_errors
           SET job_id = ?, chapter_id = ?, idx = ?, code = ?, message = ?, detail = ?,
               occurrences = ?, last_seen_at = ?
         WHERE id = ?`,
-    ).run(
+      [
+        input.jobId ?? null,
+        input.chapterId ?? null,
+        input.idx ?? null,
+        input.code,
+        message,
+        detail,
+        Number(open.occurrences) + 1,
+        now,
+        open.id,
+      ],
+    );
+    return;
+  }
+
+  await writeSql(
+    `INSERT INTO job_errors
+       (fingerprint, job_type, job_id, book_id, chapter_id, idx, code, message, detail,
+        status, occurrences, created_at, last_seen_at, resolved_at, resolution)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, NULL, NULL)`,
+    [
+      fingerprint,
+      input.jobType,
       input.jobId ?? null,
+      assertBookId(input.bookId),
       input.chapterId ?? null,
       input.idx ?? null,
       input.code,
       message,
       detail,
-      Number(open.occurrences) + 1,
       now,
-      open.id,
-    );
-    return;
-  }
-
-  db.prepare(
-    `INSERT INTO job_errors
-       (fingerprint, job_type, job_id, book_id, chapter_id, idx, code, message, detail,
-        status, occurrences, created_at, last_seen_at, resolved_at, resolution)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, NULL, NULL)`,
-  ).run(
-    fingerprint,
-    input.jobType,
-    input.jobId ?? null,
-    assertBookId(input.bookId),
-    input.chapterId ?? null,
-    input.idx ?? null,
-    input.code,
-    message,
-    detail,
-    now,
-    now,
+      now,
+    ],
   );
 }
 
 /** 将当前仍存在但本次结果里没有的错误标记为已解决，历史记录保留 */
-export function markResolvedExcept(
+export async function markResolvedExcept(
   bookId: string,
   jobType: JobType,
   activeFingerprints: string[],
   resolution: string,
-): void {
+): Promise<void> {
   ensureJobErrorsTable();
 
   if (activeFingerprints.length === 0) {
-    getDb()
-      .prepare(
-        `UPDATE job_errors
-            SET status = 'resolved', resolved_at = ?, resolution = ?
-          WHERE book_id = ? AND job_type = ? AND status = 'open'`,
-      )
-      .run(nowIso(), resolution, bookId, jobType);
+    await writeSql(
+      `UPDATE job_errors
+          SET status = 'resolved', resolved_at = ?, resolution = ?
+        WHERE book_id = ? AND job_type = ? AND status = 'open'`,
+      [nowIso(), resolution, bookId, jobType],
+    );
     return;
   }
 
   const placeholders = activeFingerprints.map(() => '?').join(',');
-  getDb()
-    .prepare(
-      `UPDATE job_errors
-          SET status = 'resolved', resolved_at = ?, resolution = ?
-        WHERE book_id = ? AND job_type = ? AND status = 'open'
-          AND fingerprint NOT IN (${placeholders})`,
-    )
-    .run(nowIso(), resolution, bookId, jobType, ...activeFingerprints);
+  await writeSql(
+    `UPDATE job_errors
+        SET status = 'resolved', resolved_at = ?, resolution = ?
+      WHERE book_id = ? AND job_type = ? AND status = 'open'
+        AND fingerprint NOT IN (${placeholders})`,
+    [nowIso(), resolution, bookId, jobType, ...activeFingerprints],
+  );
 }
 
 /** 压缩成功后，把该章未解决的压缩错误标为已解决 */
-export function resolveChapterCompressErrors(
+export async function resolveChapterCompressErrors(
   bookId: string,
   idx: number,
-): void {
+): Promise<void> {
   ensureJobErrorsTable();
 
-  getDb()
-    .prepare(
-      `UPDATE job_errors
-          SET status = 'resolved', resolved_at = ?, resolution = 'compressed'
-        WHERE book_id = ? AND job_type = 'compress' AND status = 'open' AND idx = ?`,
-    )
-    .run(nowIso(), bookId, idx);
+  await writeSql(
+    `UPDATE job_errors
+        SET status = 'resolved', resolved_at = ?, resolution = 'compressed'
+      WHERE book_id = ? AND job_type = 'compress' AND status = 'open' AND idx = ?`,
+    [nowIso(), bookId, idx],
+  );
 }
 
 /** 显式删除一条错误记录（用于界面上的删除按钮） */
-export function deleteJobErrorRecord(id: number): string | null {
+export async function deleteJobErrorRecord(id: number): Promise<string | null> {
   ensureJobErrorsTable();
   const row = getDb()
     .prepare('SELECT book_id FROM job_errors WHERE id = ?')
@@ -391,7 +390,7 @@ export function deleteJobErrorRecord(id: number): string | null {
 
   if (!row) return null;
 
-  getDb().prepare('DELETE FROM job_errors WHERE id = ?').run(id);
+  await writeSql('DELETE FROM job_errors WHERE id = ?', [id]);
   return String(row.book_id);
 }
 
@@ -424,11 +423,11 @@ export async function listJobErrorsByJob(jobId: string): Promise<JobErrorRow[]> 
 }
 
 /** 用新结果整体替换某书某类错误：未再出现的标为已解决，不删除历史 */
-export function replaceJobErrors(
+export async function replaceJobErrors(
   bookId: string,
   jobType: JobType,
   items: JobErrorInput[],
-): void {
+): Promise<void> {
   ensureJobErrorsTable();
   const db = getDb();
   const targetBookId = assertBookId(bookId);
@@ -442,10 +441,10 @@ export function replaceJobErrors(
     fingerprints.push(buildFingerprint(item));
   }
 
-  markResolvedExcept(targetBookId, jobType, fingerprints, 'recomputed');
+  await markResolvedExcept(targetBookId, jobType, fingerprints, 'recomputed');
 
   // 历史里已有同指纹但状态为 resolved 时，recordJobError 会新开一条 open
   for (const item of items) {
-    recordJobError(item);
+    await recordJobError(item);
   }
 }

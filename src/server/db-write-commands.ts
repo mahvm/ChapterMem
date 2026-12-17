@@ -31,6 +31,21 @@ export type SaveCompressionCommandInput = {
   agentName?: string | null;
 };
 
+export type DbWriteParam = string | number | bigint | null | Uint8Array;
+
+export type SqlWrite = {
+  sql: string;
+  params?: DbWriteParam[];
+};
+
+export type SqlWriteBatch = {
+  statements: SqlWrite[];
+  /** 多条写必须原子执行时开启，默认单条也走同一入口。 */
+  transaction?: boolean;
+  /** 返回最后一条 INSERT 的自增 id。 */
+  returnLastInsertRowid?: boolean;
+};
+
 export type DbWriteCommand =
   | { type: 'record_writing_event'; payload: {
       bookId: string;
@@ -42,7 +57,8 @@ export type DbWriteCommand =
   | { type: 'save_writing_targets'; payload: WritingTargets }
   | { type: 'record_ai_call'; payload: AiCallRecordInput }
   | { type: 'save_compression'; payload: SaveCompressionCommandInput }
-  | { type: 'save_chapter_draft'; payload: SaveChapterDraftCommandInput };
+  | { type: 'save_chapter_draft'; payload: SaveChapterDraftCommandInput }
+  | { type: 'sql'; payload: SqlWriteBatch };
 
 export type DbWriteRequest = {
   id: number;

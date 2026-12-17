@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { getDb, nowIso } from './db.ts';
+import {
+  writeSql,
+  writeSqlBatch,
+  writeSqlInsert,
+} from './db-writer.ts';
 
 export type MessageRole = 'user' | 'assistant';
 export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
@@ -154,11 +159,10 @@ export async function createSession(title = ''): Promise<ChatSession> {
   ensureChatTables();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
-  getDb()
-    .prepare(
-      'INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)',
-    )
-    .run(id, title, now, now);
+  await writeSql(
+    'INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)',
+    [id, title, now, now],
+  );
   return {
     id,
     title,
@@ -244,26 +248,31 @@ export async function appendMessage(input: {
 }): Promise<number> {
   ensureChatTables();
   const now = nowIso();
-  const info = getDb()
-    .prepare(
-      `INSERT INTO chat_messages (session_id, role, content, thinking, thinking_ms, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      input.sessionId,
-      input.role,
-      input.content,
-      input.thinking ?? null,
-      input.thinkingMs ?? null,
-      input.status ?? 'done',
-      now,
-    );
+  const id = await writeSqlBatch({
+    transaction: true,
+    returnLastInsertRowid: true,
+    statements: [
+      {
+        sql: `INSERT INTO chat_messages (session_id, role, content, thinking, thinking_ms, status, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          input.sessionId,
+          input.role,
+          input.content,
+          input.thinking ?? null,
+          input.thinkingMs ?? null,
+          input.status ?? 'done',
+          now,
+        ],
+      },
+      {
+        sql: 'UPDATE chat_sessions SET updated_at = ? WHERE id = ?',
+        params: [now, input.sessionId],
+      },
+    ],
+  });
 
-  getDb()
-    .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
-    .run(now, input.sessionId);
-
-  return Number(info.lastInsertRowid);
+  return id;
 }
 
 export async function updateMessage(
@@ -274,24 +283,29 @@ export async function updateMessage(
   thinking: string | null = null,
 ): Promise<void> {
   ensureChatTables();
-  getDb()
-    .prepare(
-      'UPDATE chat_messages SET content = ?, thinking = ?, status = ?, error = ? WHERE id = ?',
-    )
-    .run(content, thinking, status, error, id);
+  await writeSql(
+    'UPDATE chat_messages SET content = ?, thinking = ?, status = ?, error = ? WHERE id = ?',
+    [content, thinking, status, error, id],
+  );
 }
 
 export async function deleteSession(id: string): Promise<void> {
   ensureChatTables();
-  getDb().prepare('DELETE FROM chat_messages WHERE session_id = ?').run(id);
-  getDb().prepare('DELETE FROM chat_sessions WHERE id = ?').run(id);
+  await writeSqlBatch({
+    transaction: true,
+    statements: [
+      { sql: 'DELETE FROM chat_messages WHERE session_id = ?', params: [id] },
+      { sql: 'DELETE FROM chat_sessions WHERE id = ?', params: [id] },
+    ],
+  });
 }
 
 export async function renameSession(id: string, title: string): Promise<void> {
   ensureChatTables();
-  getDb()
-    .prepare('UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?')
-    .run(title, nowIso(), id);
+  await writeSql(
+    'UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?',
+    [title, nowIso(), id],
+  );
 }
 
 export async function updateSummary(
@@ -300,7 +314,8 @@ export async function updateSummary(
   uptoMessageId: number,
 ): Promise<void> {
   ensureChatTables();
-  getDb()
-    .prepare('UPDATE chat_sessions SET summary = ?, summary_upto = ? WHERE id = ?')
-    .run(summary, uptoMessageId, id);
+  await writeSql(
+    'UPDATE chat_sessions SET summary = ?, summary_upto = ? WHERE id = ?',
+    [summary, uptoMessageId, id],
+  );
 }
