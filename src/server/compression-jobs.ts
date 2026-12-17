@@ -6,6 +6,9 @@ import { getDb, nowIso, withTransaction } from './db.ts';
 import { saveCompression } from './compression.ts';
 import { resolveChapterCompressErrors, listJobErrorsByJob, recordJobError } from './job-errors.ts';
 import { classifyCompressionError } from './error-code.ts';
+import { getChapter } from './books.ts';
+import { agentSettings, buildAgentPrompt, getAgent } from './discussions.ts';
+import { recordAiCall } from './ai/records.ts';
 
 export type JobStatus = 'running' | 'stopping' | 'stopped' | 'done';
 
@@ -84,7 +87,26 @@ type CompressionWorkerMessage =
       };
     }
   | { type: 'stopped'; jobId: string; generation: string; content: string }
-  | { type: 'error'; jobId: string; generation: string; message: string };
+  | { type: 'error'; jobId: string; generation: string; message: string }
+  | {
+      type: 'ai_call';
+      jobId: string;
+      generation: string;
+      status: 'success' | 'error' | 'cancelled';
+      modelCode: string;
+      modelName?: string;
+      agentId?: string | null;
+      agentName?: string | null;
+      bookId?: string | null;
+      chapterId?: number | null;
+      inputTokens?: number;
+      outputTokens?: number;
+      hasUsage: boolean;
+      durationMs: number;
+      inputPreview?: string;
+      outputPreview?: string;
+      errorMsg?: string;
+    };
 
 interface CompressionTask {
   idx: number;
@@ -556,13 +578,36 @@ function updateActiveProgress(active: ActiveCompressionJob): void {
   });
 }
 
-function startCompressionTask(
+async function startCompressionTask(
   active: ActiveCompressionJob,
   lane: CompressionLane,
   idx: number,
 ): Promise<CompressionWorkerMessage> {
   const generation = `${active.id}:${lane.generation++}`;
   const state = liveState(active.id, lane.agentId, idx);
+
+  const chapter = await getChapter(active.bookId, idx);
+  if (!chapter || !chapter.body.trim()) throw new Error('章节不存在或没有正文');
+
+  const agent = await getAgent(lane.agentId);
+  if (!agent) throw new Error('压缩智能体不存在');
+
+  const payload = {
+    type: 'run' as const,
+    jobId: active.id,
+    generation,
+    bookId: active.bookId,
+    idx,
+    body: chapter.body,
+    originalChars: chapter.chars || chapter.body.replace(/\s/g, '').length,
+    ratioMax: chapter.ratioMax,
+    ratioMin: chapter.ratioMin,
+    settings: agentSettings(agent),
+    systemPrompt: buildAgentPrompt(agent),
+    agentId: agent.id,
+    agentName: agent.name,
+    maxCorrections: 3,
+  };
 
   active.lastStates.set(lane.agentId, state);
   active.activeIdxs.add(idx);
@@ -578,15 +623,7 @@ function startCompressionTask(
     lane.current = { idx, generation, resolve, reject, state, timer };
 
     try {
-      lane.child.send({
-        type: 'run',
-        jobId: active.id,
-        generation,
-        bookId: active.bookId,
-        idx,
-        agentId: lane.agentId,
-        maxCorrections: 3,
-      });
+      lane.child.send(payload);
     } catch (error) {
       clearTimeout(timer);
       lane.current = null;
@@ -603,6 +640,31 @@ function handleCompressionWorkerMessage(
   const message = raw as CompressionWorkerMessage;
   const task = lane.current;
   if (!task || message?.jobId !== active.id || message.generation !== task.generation) return;
+
+  if (message.type === 'ai_call') {
+    try {
+      recordAiCall({
+        scene: 'compression',
+        agentId: message.agentId ?? null,
+        agentName: message.agentName ?? '未指定智能体',
+        status: message.status,
+        modelCode: message.modelCode,
+        modelName: message.modelName ?? message.modelCode,
+        inputTokens: message.inputTokens ?? 0,
+        outputTokens: message.outputTokens ?? 0,
+        usageSource: message.hasUsage ? 'reported' : 'unavailable',
+        durationMs: message.durationMs,
+        errorMsg: message.errorMsg,
+        bookId: message.bookId ?? active.bookId,
+        chapterId: message.chapterId ?? task.idx,
+        inputPreview: message.inputPreview,
+        outputPreview: message.outputPreview,
+      });
+    } catch (error) {
+      console.error('[compression-job] 记录 AI 调用失败', active.id, error);
+    }
+    return;
+  }
 
   if (message.type === 'attempt_start') {
     task.state.attempt = message.attempt;
@@ -713,6 +775,7 @@ function handleCompressionWorkerMessage(
 function spawnCompressionLane(active: ActiveCompressionJob, agentId: string): CompressionLane {
   const child = spawn(process.execPath, [COMPRESSION_WORKER_PATH], {
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    env: { ...process.env, CHAPTERMEM_NO_DB: '1' },
   });
 
   const lane: CompressionLane = { agentId, child, current: null, generation: 0 };

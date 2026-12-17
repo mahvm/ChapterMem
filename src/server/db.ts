@@ -276,6 +276,10 @@ declare global {
 export function getDb(): DatabaseSync {
   if (globalThis.__chaptermemDb) return globalThis.__chaptermemDb;
 
+  if (process.env.CHAPTERMEM_NO_DB === '1') {
+    throw new Error('子进程不允许访问数据库');
+  }
+
   mkdirSync(path.dirname(DB_FILE), { recursive: true });
   const db = new DatabaseSync(DB_FILE);
   db.exec('PRAGMA journal_mode = WAL;');

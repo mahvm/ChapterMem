@@ -238,30 +238,36 @@ export async function streamChatWithFiles(options: {
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
   context?: AiCallContext;
+  /** 子进程调用时关闭，统一由主进程按 IPC 回传结果记账。 */
+  recordCalls?: boolean;
 }): Promise<StreamResult> {
   const startedAt = Date.now();
   try {
     const result = await streamChatWithFilesCore(options);
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'success',
-      usage: result.usage,
-      output: result.text || result.reasoning,
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'success',
+        usage: result.usage,
+        output: result.text || result.reasoning,
+      });
+    }
     return result;
   } catch (error) {
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'error',
-      usage: {},
-      errorMsg: errorMessage(error),
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'error',
+        usage: {},
+        errorMsg: errorMessage(error),
+      });
+    }
     throw error;
   }
 }
@@ -439,6 +445,8 @@ export async function streamChat(options: {
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
   context?: AiCallContext;
+  /** 子进程调用时关闭，统一由主进程按 IPC 回传结果记账。 */
+  recordCalls?: boolean;
 }): Promise<StreamResult> {
   const startedAt = Date.now();
   try {
@@ -446,26 +454,30 @@ export async function streamChat(options: {
       ? streamOllama(options)
       : streamOpenAI(options));
 
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'success',
-      usage: result.usage,
-      output: result.text || result.reasoning,
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'success',
+        usage: result.usage,
+        output: result.text || result.reasoning,
+      });
+    }
     return result;
   } catch (error) {
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'error',
-      usage: {},
-      errorMsg: errorMessage(error),
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'error',
+        usage: {},
+        errorMsg: errorMessage(error),
+      });
+    }
     throw error;
   }
 }
@@ -715,30 +727,35 @@ export async function completeChat(options: {
   /** 是否禁用思考，默认 true（内部任务不需要思考过程） */
   disableThinking?: boolean;
   context?: AiCallContext;
+  recordCalls?: boolean;
 }): Promise<string> {
   const startedAt = Date.now();
   try {
     const result = await completeChatCore(options);
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'success',
-      usage: result.usage,
-      output: result.text,
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'success',
+        usage: result.usage,
+        output: result.text,
+      });
+    }
     return result.text;
   } catch (error) {
-    recordCall({
-      settings: options.settings,
-      messages: options.messages,
-      context: options.context ?? {},
-      startedAt,
-      status: options.signal?.aborted ? 'cancelled' : 'error',
-      usage: {},
-      errorMsg: errorMessage(error),
-    });
+    if (options.recordCalls !== false) {
+      recordCall({
+        settings: options.settings,
+        messages: options.messages,
+        context: options.context ?? {},
+        startedAt,
+        status: options.signal?.aborted ? 'cancelled' : 'error',
+        usage: {},
+        errorMsg: errorMessage(error),
+      });
+    }
     throw error;
   }
 }

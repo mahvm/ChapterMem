@@ -176,6 +176,7 @@ class DiscussionProcessPool {
 
     const child = spawn(process.execPath, [WORKER_PATH], {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      env: { ...process.env, CHAPTERMEM_NO_DB: '1' },
     });
 
     child.on('message', (message: unknown) => {

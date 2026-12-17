@@ -1,8 +1,7 @@
-import { getChapter } from './books.ts';
 import { streamChat } from './ai/client.ts';
+import type { AiSettings } from './ai/settings.ts';
 import { buildCompressionPrompt } from './ai/prompts.ts';
 import { formatCompressionText } from './compression-format.ts';
-import { agentSettings, buildAgentPrompt, getAgent } from './discussions.ts';
 
 type RunMessage = {
   type: 'run';
@@ -10,7 +9,14 @@ type RunMessage = {
   generation: string;
   bookId: string;
   idx: number;
+  body: string;
+  originalChars: number;
+  ratioMax: number;
+  ratioMin: number;
+  settings: AiSettings;
+  systemPrompt: string;
   agentId: string;
+  agentName: string;
   maxCorrections?: number;
 };
 
@@ -21,9 +27,6 @@ type AbortMessage = {
 };
 
 type IncomingMessage = RunMessage | AbortMessage;
-
-const RATIO_MAX = 0.4;
-const RATIO_MIN = 0.1;
 
 const controllers = new Map<string, AbortController>();
 
@@ -39,8 +42,7 @@ async function run(message: RunMessage): Promise<void> {
   const controller = new AbortController();
   controllers.set(message.generation, controller);
 
-  const chapter = await getChapter(message.bookId, message.idx);
-  if (!chapter || !chapter.body.trim()) {
+  if (!message.body.trim()) {
     send({
       type: 'error',
       jobId: message.jobId,
@@ -50,32 +52,20 @@ async function run(message: RunMessage): Promise<void> {
     return;
   }
 
-  const agent = await getAgent(message.agentId);
-  if (!agent) {
-    send({
-      type: 'error',
-      jobId: message.jobId,
-      generation: message.generation,
-      message: '压缩智能体不存在',
-    });
-    return;
-  }
-
-  const settings = agentSettings(agent);
-  const ratioMax = chapter.ratioMax ?? RATIO_MAX;
-  const ratioMin = chapter.ratioMin ?? RATIO_MIN;
-  const originalChars = chapter.chars || chapter.body.length;
-  const maxChars = Math.max(1, Math.floor(originalChars * ratioMax));
-  const minChars = Math.min(Math.floor(originalChars * ratioMin), Math.max(0, maxChars - 1));
+  const maxChars = Math.max(1, Math.floor(message.originalChars * message.ratioMax));
+  const minChars = Math.min(
+    Math.floor(message.originalChars * message.ratioMin),
+    Math.max(0, maxChars - 1),
+  );
 
   const prompt = buildCompressionPrompt({
-    text: chapter.body,
+    text: message.body,
     maxChars,
     minChars,
   });
 
-  const agentTurn = { role: 'system' as const, content: buildAgentPrompt(agent) };
-  const disableThinking = !settings.taskThinking;
+  const agentTurn = { role: 'system' as const, content: message.systemPrompt };
+  const disableThinking = !message.settings.taskThinking;
   const maxCorrections = Math.max(
     0,
     Math.min(3, Math.floor(message.maxCorrections ?? 3)),
@@ -84,7 +74,40 @@ async function run(message: RunMessage): Promise<void> {
   let currentContent = '';
   let currentReasoning = '';
 
-  const callModel = async (messages: Parameters<typeof streamChat>[0]['messages'], attempt: number) => {
+  const recordUsage = (
+    status: 'success' | 'error' | 'cancelled',
+    usage: { promptTokens?: number; completionTokens?: number } | undefined,
+    startedAt: number,
+    output: string,
+    errorMsg?: string,
+  ) => {
+    const hasUsage =
+      typeof usage?.promptTokens === 'number' || typeof usage?.completionTokens === 'number';
+    send({
+      type: 'ai_call',
+      jobId: message.jobId,
+      generation: message.generation,
+      status,
+      modelCode: message.settings.model,
+      modelName: message.settings.model,
+      agentId: message.agentId,
+      agentName: message.agentName,
+      bookId: message.bookId,
+      chapterId: message.idx,
+      inputTokens: usage?.promptTokens ?? 0,
+      outputTokens: usage?.completionTokens ?? 0,
+      hasUsage,
+      durationMs: Date.now() - startedAt,
+      inputPreview: prompt,
+      outputPreview: output || currentReasoning,
+      errorMsg,
+    });
+  };
+
+  const callModel = async (
+    messages: Parameters<typeof streamChat>[0]['messages'],
+    attempt: number,
+  ) => {
     currentContent = '';
     currentReasoning = '';
     send({
@@ -94,39 +117,58 @@ async function run(message: RunMessage): Promise<void> {
       attempt,
     });
 
-    const result = await streamChat({
-      settings,
-      messages,
-      signal: controller.signal,
-      disableThinking,
-      onReasoning: (piece) => {
-        currentReasoning += piece;
-        send({
-          type: 'reasoning_delta',
-          jobId: message.jobId,
-          generation: message.generation,
-          text: piece,
-        });
-      },
-      onDelta: (piece) => {
-        currentContent += piece;
-        send({
-          type: 'text_delta',
-          jobId: message.jobId,
-          generation: message.generation,
-          text: piece,
-        });
-      },
-      context: {
-        scene: 'compression',
-        agentId: agent.id,
-        agentName: agent.name,
-        bookId: message.bookId,
-        chapterId: message.idx,
-      },
-    });
+    const startedAt = Date.now();
+    try {
+      const result = await streamChat({
+        settings: message.settings,
+        messages,
+        signal: controller.signal,
+        disableThinking,
+        onReasoning: (piece) => {
+          currentReasoning += piece;
+          send({
+            type: 'reasoning_delta',
+            jobId: message.jobId,
+            generation: message.generation,
+            text: piece,
+          });
+        },
+        onDelta: (piece) => {
+          currentContent += piece;
+          send({
+            type: 'text_delta',
+            jobId: message.jobId,
+            generation: message.generation,
+            text: piece,
+          });
+        },
+        context: {
+          scene: 'compression',
+          agentId: message.agentId,
+          agentName: message.agentName,
+          bookId: message.bookId,
+          chapterId: message.idx,
+        },
+        recordCalls: false,
+      });
 
-    return currentContent.trim() || result.text.trim();
+      recordUsage(
+        controller.signal.aborted ? 'cancelled' : 'success',
+        result.usage,
+        startedAt,
+        result.text || result.reasoning,
+      );
+      return currentContent.trim() || result.text.trim();
+    } catch (error) {
+      recordUsage(
+        controller.signal.aborted ? 'cancelled' : 'error',
+        undefined,
+        startedAt,
+        currentContent || currentReasoning,
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
   };
 
   try {
@@ -181,13 +223,13 @@ async function run(message: RunMessage): Promise<void> {
         chars,
         limit: maxChars,
         overLimit: chars > maxChars,
-        model: settings.model,
-        thinking: settings.taskThinking,
-        agentId: agent.id,
-        agentName: agent.name,
-        originalChars,
-        ratioMax,
-        ratioMin,
+        model: message.settings.model,
+        thinking: message.settings.taskThinking,
+        agentId: message.agentId,
+        agentName: message.agentName,
+        originalChars: message.originalChars,
+        ratioMax: message.ratioMax,
+        ratioMin: message.ratioMin,
       },
     });
   } catch (error) {

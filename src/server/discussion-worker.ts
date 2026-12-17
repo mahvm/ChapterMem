@@ -1353,6 +1353,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           agentId: job.agent.id,
           agentName: job.agent.name,
         },
+        recordCalls: false,
       });
       logTiming(job.jobId, 'finalizeStream', {
         attempt,
@@ -1414,6 +1415,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           agentId: job.agent.id,
           agentName: job.agent.name,
         },
+        recordCalls: false,
       });
 
       logTiming(job.jobId, 'streamChat', {
