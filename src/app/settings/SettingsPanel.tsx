@@ -13,7 +13,42 @@ type Preset = {
   needsKey: boolean;
 };
 
-type SectionId = 'overview' | 'writing' | 'appearance' | 'model' | 'storage';
+type SectionId = 'overview' | 'writing' | 'appearance' | 'model' | 'tokens' | 'storage';
+
+type AiCallStat = {
+  total: number;
+  success: number;
+  failed: number;
+  cancelled: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  unknownUsage: number;
+};
+
+type AiCallRow = {
+  id: string;
+  createdAt: string;
+  scene: string;
+  status: 'success' | 'error' | 'cancelled';
+  modelCode: string;
+  modelName?: string;
+  inputTokens: number;
+  outputTokens: number;
+  usageSource: 'reported' | 'unavailable';
+  durationMs: number;
+  errorMsg?: string;
+  bookId?: string | null;
+  chapterId?: number | null;
+};
+
+type TokenStats = {
+  stats: AiCallStat;
+  records: AiCallRow[];
+  scenes: string[];
+  models: { code: string; name: string }[];
+  filters: { scene: string; status: string; model: string; from: string; to: string };
+};
 
 type Overview = {
   works: number;
@@ -42,13 +77,19 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   },
   {
     title: 'AI 设置',
-    items: [{ id: 'model', label: '模型管理', description: '接口、模型与上下文' }],
+    items: [
+      { id: 'model', label: '模型管理', description: '接口、模型与上下文' },
+      { id: 'tokens', label: 'Token 统计', description: '调用记录与用量' },
+    ],
   },
   {
     title: '存储',
     items: [{ id: 'storage', label: '存储空间', description: '本地数据库占用' }],
   },
 ] as const;
+
+const inputClass =
+  'w-full rounded-lg border border-zinc-200 bg-transparent px-3 py-2 text-xs outline-none focus:border-zinc-400 dark:border-zinc-800';
 
 function InfoRow({ label, value }: { label: string; value: string | number }) {
   return (
@@ -63,6 +104,7 @@ export function SettingsPanel({
   settings,
   presets,
   overview,
+  tokenStats,
 }: {
   settings: {
     baseUrl: string;
@@ -74,6 +116,7 @@ export function SettingsPanel({
   };
   presets: Preset[];
   overview: Overview;
+  tokenStats: TokenStats;
 }) {
   const [active, setActive] = useState<SectionId>('overview');
 
@@ -178,6 +221,119 @@ export function SettingsPanel({
         {active === 'appearance' && <WritingPreferencesForm section="appearance" />}
 
         {active === 'model' && <AiSettingsForm {...settings} presets={presets} />}
+
+        {active === 'tokens' && (
+          <div className="flex flex-col gap-5">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                <p className="text-[11px] text-zinc-400">总次数</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">{tokenStats.stats.total}</p>
+              </div>
+              <div className="rounded-xl border border-emerald-200 p-3 dark:border-emerald-900">
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">成功</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">{tokenStats.stats.success}</p>
+              </div>
+              <div className="rounded-xl border border-red-200 p-3 dark:border-red-900">
+                <p className="text-[11px] text-red-600 dark:text-red-400">失败</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">{tokenStats.stats.failed}</p>
+              </div>
+              <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                <p className="text-[11px] text-zinc-400">Token 总量</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">{tokenStats.stats.totalTokens}</p>
+              </div>
+              <div className="rounded-xl border border-amber-200 p-3 dark:border-amber-900">
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">未获取用量</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">{tokenStats.stats.unknownUsage}</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-zinc-50 p-3 text-[11px] text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+              输入 {tokenStats.stats.inputTokens} · 输出 {tokenStats.stats.outputTokens} · 取消 {tokenStats.stats.cancelled}
+            </div>
+
+            <form action="/settings" method="get" className="grid gap-2 sm:grid-cols-5">
+              <input type="hidden" name="section" value="tokens" />
+              <select name="scene" defaultValue={tokenStats.filters.scene} className={inputClass}>
+                <option value="all">全部场景</option>
+                {tokenStats.scenes.map((scene) => (
+                  <option key={scene} value={scene}>{scene}</option>
+                ))}
+              </select>
+              <select name="status" defaultValue={tokenStats.filters.status} className={inputClass}>
+                <option value="all">全部状态</option>
+                <option value="success">成功</option>
+                <option value="error">失败</option>
+                <option value="cancelled">取消</option>
+              </select>
+              <select name="model" defaultValue={tokenStats.filters.model} className={inputClass}>
+                <option value="all">全部模型</option>
+                {tokenStats.models.map((model) => (
+                  <option key={model.code} value={model.code}>{model.name}</option>
+                ))}
+              </select>
+              <input name="from" type="date" defaultValue={tokenStats.filters.from} className={inputClass} />
+              <button
+                type="submit"
+                className="rounded-lg bg-zinc-900 px-3 py-2 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                筛选
+              </button>
+            </form>
+
+            {tokenStats.records.length === 0 ? (
+              <p className="py-10 text-center text-xs text-zinc-400">还没有 AI 调用记录</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[10px] text-zinc-400">
+                    <tr className="border-b border-zinc-200 dark:border-zinc-800">
+                      <th className="py-2 font-normal">时间 / 场景</th>
+                      <th className="py-2 font-normal">模型</th>
+                      <th className="py-2 font-normal">状态</th>
+                      <th className="py-2 text-right font-normal">输入</th>
+                      <th className="py-2 text-right font-normal">输出</th>
+                      <th className="py-2 text-right font-normal">耗时</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tokenStats.records.map((record) => (
+                      <tr key={record.id} className="border-b border-zinc-100 last:border-0 dark:border-zinc-900">
+                        <td className="py-2.5">
+                          <p className="text-zinc-700 dark:text-zinc-300">{record.scene}</p>
+                          <p className="mt-0.5 text-[10px] text-zinc-400">
+                            {new Date(record.createdAt).toLocaleString('zh-CN')}
+                          </p>
+                        </td>
+                        <td className="py-2.5 text-zinc-500">{record.modelCode}</td>
+                        <td className="py-2.5">
+                          <span
+                            className={
+                              record.status === 'success'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : record.status === 'error'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-zinc-400'
+                            }
+                          >
+                            {record.status === 'success' ? '成功' : record.status === 'error' ? '失败' : '取消'}
+                          </span>
+                          {record.usageSource === 'unavailable' && (
+                            <span className="ml-1 text-[10px] text-amber-600">未获取</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right tabular-nums">{record.inputTokens}</td>
+                        <td className="py-2.5 text-right tabular-nums">{record.outputTokens}</td>
+                        <td className="py-2.5 text-right tabular-nums text-zinc-400">
+                          {(record.durationMs / 1000).toFixed(1)}s
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
 
         {active === 'storage' && (
           <div className="flex flex-col gap-5">

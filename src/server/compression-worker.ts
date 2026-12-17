@@ -117,6 +117,7 @@ async function run(message: RunMessage): Promise<void> {
           text: piece,
         });
       },
+      context: { scene: 'compression', bookId: message.bookId, chapterId: message.idx },
     });
 
     return currentContent.trim() || result.text.trim();

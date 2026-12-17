@@ -1,5 +1,11 @@
 import { connection } from 'next/server';
 import { getAiSettings, PROVIDER_PRESETS } from '@/server/ai/settings';
+import {
+  getAiCallStats,
+  listAiCallModels,
+  listAiCalls,
+  listAiCallScenes,
+} from '@/server/ai/records';
 import { getSettingsOverview } from '@/server/settings-overview';
 import { WorkspaceShell } from '../workspace-shell';
 import { SettingsPanel } from './SettingsPanel';
@@ -8,12 +14,38 @@ export const instant = false;
 
 export const metadata = { title: '设置' };
 
-export default async function SettingsPage() {
+type SearchParams = {
+  scene?: string;
+  status?: string;
+  model?: string;
+  from?: string;
+  to?: string;
+};
+
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
   await connection();
-  const [settings, overview] = await Promise.all([
-    getAiSettings(),
-    getSettingsOverview(),
-  ]);
+  const query = await searchParams;
+  const tokenFilters = {
+    scene: query.scene ?? 'all',
+    status: query.status ?? 'all',
+    model: query.model ?? 'all',
+    from: query.from ?? '',
+    to: query.to ?? '',
+  };
+
+  const [settings, overview, tokenStats, tokenRecords, tokenScenes, tokenModels] =
+    await Promise.all([
+      getAiSettings(),
+      getSettingsOverview(),
+      getAiCallStats(tokenFilters),
+      listAiCalls({ ...tokenFilters, limit: 50 }),
+      listAiCallScenes(),
+      listAiCallModels(),
+    ]);
 
   return (
     <WorkspaceShell active="settings">
@@ -37,6 +69,7 @@ export default async function SettingsPage() {
         }}
         presets={PROVIDER_PRESETS}
         overview={overview}
+        tokenStats={{ stats: tokenStats, records: tokenRecords, scenes: tokenScenes, models: tokenModels, filters: tokenFilters }}
       />
     </WorkspaceShell>
   );

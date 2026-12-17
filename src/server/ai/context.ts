@@ -123,6 +123,7 @@ export async function buildContext(
                 : `【需要合并的对话】\n${body}`,
             },
           ],
+          context: { scene: 'summary' },
         });
 
         if (merged.trim()) {

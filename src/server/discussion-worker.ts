@@ -1348,6 +1348,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
           collected += piece;
         },
+        context: { scene: 'discussion' },
       });
       logTiming(job.jobId, 'finalizeStream', {
         attempt,
@@ -1404,6 +1405,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
           stepText += piece;
           emitWorkerText(slot, piece);
         },
+        context: { scene: 'discussion' },
       });
 
       logTiming(job.jobId, 'streamChat', {

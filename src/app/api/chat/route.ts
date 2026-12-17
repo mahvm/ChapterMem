@@ -97,6 +97,7 @@ export async function POST(request: Request) {
                 disableThinking: body.thinking === false,
                 onReasoning,
                 onDelta,
+                context: { scene: 'chat' },
               })
             : await streamChat({
                 settings,
@@ -105,6 +106,7 @@ export async function POST(request: Request) {
                 disableThinking: body.thinking === false,
                 onReasoning,
                 onDelta,
+                context: { scene: 'chat' },
               });
         thinking = result.reasoning || thinking;
         text = result.text || text;

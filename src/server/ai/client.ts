@@ -1,4 +1,5 @@
 import type { AiSettings } from './settings.ts';
+import { recordAiCall, type AiCallStatus, type AiUsageSource } from './records.ts';
 
 export interface ChatToolCall {
   id: string;
@@ -69,6 +70,56 @@ export async function uploadProviderFile(options: {
 export interface AiUsage {
   promptTokens?: number;
   completionTokens?: number;
+}
+
+export type AiCallContext = {
+  scene?: string;
+  bookId?: string | null;
+  chapterId?: number | null;
+};
+
+function usageSource(usage: AiUsage): AiUsageSource {
+  return typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number'
+    ? 'reported'
+    : 'unavailable';
+}
+
+function messagePreview(messages: ChatTurn[]): string {
+  const lastUser = [...messages].reverse().find((turn) => turn.role === 'user');
+  return (lastUser?.content ?? '').slice(0, 2000);
+}
+
+function recordCall(
+  options: {
+    settings: AiSettings;
+    messages: ChatTurn[];
+    context: AiCallContext;
+    startedAt: number;
+    status: AiCallStatus;
+    usage: AiUsage;
+    output?: string;
+    errorMsg?: string;
+  },
+): void {
+  recordAiCall({
+    scene: options.context.scene ?? 'AI 请求',
+    status: options.status,
+    modelCode: options.settings.model,
+    modelName: options.settings.model,
+    inputTokens: options.usage.promptTokens ?? 0,
+    outputTokens: options.usage.completionTokens ?? 0,
+    usageSource: options.status === 'success' ? usageSource(options.usage) : 'unavailable',
+    durationMs: Date.now() - options.startedAt,
+    errorMsg: options.errorMsg,
+    bookId: options.context.bookId ?? null,
+    chapterId: options.context.chapterId ?? null,
+    inputPreview: messagePreview(options.messages),
+    outputPreview: options.output?.slice(0, 2000),
+  });
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export interface StreamResult {
@@ -177,6 +228,43 @@ export async function streamChatWithFiles(options: {
   settings: AiSettings;
   messages: ChatTurn[];
   /** 服务商 Files API 返回的文件编号 */
+  fileIds: string[];
+  signal?: AbortSignal;
+  disableThinking?: boolean;
+  onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
+  context?: AiCallContext;
+}): Promise<StreamResult> {
+  const startedAt = Date.now();
+  try {
+    const result = await streamChatWithFilesCore(options);
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'success',
+      usage: result.usage,
+      output: result.text || result.reasoning,
+    });
+    return result;
+  } catch (error) {
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'error',
+      usage: {},
+      errorMsg: errorMessage(error),
+    });
+    throw error;
+  }
+}
+
+async function streamChatWithFilesCore(options: {
+  settings: AiSettings;
+  messages: ChatTurn[];
   fileIds: string[];
   signal?: AbortSignal;
   disableThinking?: boolean;
@@ -327,7 +415,9 @@ export async function streamChatWithFiles(options: {
     }
   }
 
-  return { text, reasoning, usage, truncated, incomplete: !sawStop, toolCalls: [] };
+  const result = { text, reasoning, usage, truncated, incomplete: !sawStop, toolCalls: [] };
+  // 内部核心函数不直接持有 context，由外层 streamChatWithFiles 记录。
+  return result;
 }
 
 /* ------------------------------------------------------------------ */
@@ -344,11 +434,36 @@ export async function streamChat(options: {
   toolChoice?: 'auto' | 'none' | 'required';
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
+  context?: AiCallContext;
 }): Promise<StreamResult> {
-  if (await isOllamaNative(options.settings)) {
-    return streamOllama(options);
+  const startedAt = Date.now();
+  try {
+    const result = await (await isOllamaNative(options.settings)
+      ? streamOllama(options)
+      : streamOpenAI(options));
+
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'success',
+      usage: result.usage,
+      output: result.text || result.reasoning,
+    });
+    return result;
+  } catch (error) {
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'error',
+      usage: {},
+      errorMsg: errorMessage(error),
+    });
+    throw error;
   }
-  return streamOpenAI(options);
 }
 
 async function streamOpenAI(options: {
@@ -595,7 +710,42 @@ export async function completeChat(options: {
   maxTokens?: number;
   /** 是否禁用思考，默认 true（内部任务不需要思考过程） */
   disableThinking?: boolean;
+  context?: AiCallContext;
 }): Promise<string> {
+  const startedAt = Date.now();
+  try {
+    const result = await completeChatCore(options);
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'success',
+      usage: result.usage,
+      output: result.text,
+    });
+    return result.text;
+  } catch (error) {
+    recordCall({
+      settings: options.settings,
+      messages: options.messages,
+      context: options.context ?? {},
+      startedAt,
+      status: options.signal?.aborted ? 'cancelled' : 'error',
+      usage: {},
+      errorMsg: errorMessage(error),
+    });
+    throw error;
+  }
+}
+
+async function completeChatCore(options: {
+  settings: AiSettings;
+  messages: ChatTurn[];
+  signal?: AbortSignal;
+  maxTokens?: number;
+  disableThinking?: boolean;
+}): Promise<{ text: string; usage: AiUsage }> {
   const effective = options.maxTokens ?? options.settings.maxOutputTokens ?? -1;
   const limit = effective <= 0 ? null : Math.min(65536, Math.max(256, Math.round(effective)));
   const disableThinking = options.disableThinking ?? true;
@@ -619,8 +769,12 @@ export async function completeChat(options: {
     const json = await res.json();
     const message = json?.message;
     const content = typeof message?.content === 'string' ? message.content : '';
-    if (content.trim()) return content;
-    return typeof message?.thinking === 'string' ? message.thinking : '';
+    const usage: AiUsage = {
+      promptTokens: Number(json?.prompt_eval_count ?? 0),
+      completionTokens: Number(json?.eval_count ?? 0),
+    };
+    const text = content.trim() ? content : (typeof message?.thinking === 'string' ? message.thinking : '');
+    return { text, usage };
   }
 
   const res = await fetch(`${originOf(options.settings.baseUrl)}/v1/chat/completions`, {
@@ -641,7 +795,18 @@ export async function completeChat(options: {
   const json = await res.json();
   const message = json?.choices?.[0]?.message;
   const content = message?.content;
-  if (typeof content === 'string' && content.trim()) return content;
+  const usage: AiUsage = json?.usage
+    ? {
+        promptTokens: Number(json.usage.prompt_tokens ?? 0),
+        completionTokens: Number(json.usage.completion_tokens ?? 0),
+      }
+    : {};
   const reasoning = message?.reasoning;
-  return typeof reasoning === 'string' ? reasoning : '';
+  const text =
+    typeof content === 'string' && content.trim()
+      ? content
+      : typeof reasoning === 'string'
+        ? reasoning
+        : '';
+  return { text, usage };
 }
