@@ -27,7 +27,11 @@ const DEFAULT_PREFERENCES: Preferences = {
 const inputClass =
   'w-full rounded-lg border border-zinc-200 bg-transparent px-3 py-2 text-sm outline-none focus:border-zinc-400 dark:border-zinc-800';
 
-export function WritingPreferencesForm() {
+export function WritingPreferencesForm({
+  section = 'all',
+}: {
+  section?: 'writing' | 'appearance' | 'all';
+}) {
   const [preferences, setPreferences] = useState<Preferences>(DEFAULT_PREFERENCES);
   const [loaded, setLoaded] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -81,7 +85,8 @@ export function WritingPreferencesForm() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid gap-4 sm:grid-cols-2">
+      {section !== 'writing' && (
+        <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">正文字体</span>
           <select
@@ -140,8 +145,10 @@ export function WritingPreferencesForm() {
             disabled={!loaded}
           />
         </label>
-      </div>
+        </div>
+      )}
 
+      {section !== 'appearance' && (
       <div className="flex flex-wrap gap-5">
         <label className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <input
@@ -164,6 +171,7 @@ export function WritingPreferencesForm() {
           段间空行
         </label>
       </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <button

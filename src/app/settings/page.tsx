@@ -1,5 +1,6 @@
 import { connection } from 'next/server';
 import { getAiSettings, PROVIDER_PRESETS } from '@/server/ai/settings';
+import { getSettingsOverview } from '@/server/settings-overview';
 import { WorkspaceShell } from '../workspace-shell';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -9,7 +10,10 @@ export const metadata = { title: '设置' };
 
 export default async function SettingsPage() {
   await connection();
-  const settings = await getAiSettings();
+  const [settings, overview] = await Promise.all([
+    getAiSettings(),
+    getSettingsOverview(),
+  ]);
 
   return (
     <WorkspaceShell active="settings">
@@ -32,6 +36,7 @@ export default async function SettingsPage() {
           taskThinking: settings.taskThinking,
         }}
         presets={PROVIDER_PRESETS}
+        overview={overview}
       />
     </WorkspaceShell>
   );
