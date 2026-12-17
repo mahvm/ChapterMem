@@ -65,7 +65,7 @@ export default async function CompressionWorkspacePage({ params }: Props) {
     : null;
 
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+    <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
       <nav className="mb-6 text-sm">
         <Link
           href={`/books/${id}`}
@@ -104,26 +104,22 @@ export default async function CompressionWorkspacePage({ params }: Props) {
         </div>
       </header>
 
-      <section className="mb-8">
-        <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">压缩配置</h2>
-        <BatchCompress
-          bookId={id}
-          initialJob={jobView}
-          pendingCount={pendingCount}
-          errors={errors}
-          agents={agents.map((agent) => ({
-            id: agent.id,
-            name: agent.name,
-            model: agent.model,
-            thinking: agent.thinking,
-            maxOutputTokens: agent.maxOutputTokens,
-          }))}
-        />
-      </section>
-
-      <section>
-        <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">章节状态</h2>
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+      <BatchCompress
+        bookId={id}
+        initialJob={jobView}
+        pendingCount={pendingCount}
+        errors={errors}
+        agents={agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          model: agent.model,
+          thinking: agent.thinking,
+          maxOutputTokens: agent.maxOutputTokens,
+        }))}
+      >
+        <section>
+          <h2 className="mb-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">章节状态</h2>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
           {chapters.map((chapter) => {
             const compressed = compressedSet.has(chapter.idx);
             const failed = failedSet.has(chapter.idx);
@@ -161,8 +157,9 @@ export default async function CompressionWorkspacePage({ params }: Props) {
               </Link>
             );
           })}
-        </div>
-      </section>
+          </div>
+        </section>
+      </BatchCompress>
     </main>
   );
 }
