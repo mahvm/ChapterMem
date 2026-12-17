@@ -123,7 +123,7 @@ export async function buildContext(
                 : `【需要合并的对话】\n${body}`,
             },
           ],
-          context: { scene: 'summary' },
+          context: { scene: 'summary', agentId: 'system-summary', agentName: '系统摘要' },
         });
 
         if (merged.trim()) {

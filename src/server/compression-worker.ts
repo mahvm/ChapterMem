@@ -117,7 +117,13 @@ async function run(message: RunMessage): Promise<void> {
           text: piece,
         });
       },
-      context: { scene: 'compression', bookId: message.bookId, chapterId: message.idx },
+      context: {
+        scene: 'compression',
+        agentId: agent.id,
+        agentName: agent.name,
+        bookId: message.bookId,
+        chapterId: message.idx,
+      },
     });
 
     return currentContent.trim() || result.text.trim();

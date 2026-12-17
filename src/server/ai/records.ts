@@ -6,6 +6,8 @@ export type AiUsageSource = 'reported' | 'unavailable';
 
 export interface AiCallRecordInput {
   scene: string;
+  agentId?: string | null;
+  agentName?: string | null;
   status: AiCallStatus;
   modelCode: string;
   modelName?: string;
@@ -23,8 +25,22 @@ export interface AiCallRecordInput {
 export interface AiCallRecord extends AiCallRecordInput {
   id: string;
   createdAt: string;
+  agentName: string;
   inputTokens: number;
   outputTokens: number;
+}
+
+export interface AiAgentStat {
+  agentId: string;
+  agentName: string;
+  total: number;
+  success: number;
+  failed: number;
+  cancelled: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  unknownUsage: number;
 }
 
 export interface AiCallStats {
@@ -47,6 +63,8 @@ function ensureTable(): void {
       id             TEXT PRIMARY KEY,
       created_at     TEXT NOT NULL,
       scene          TEXT NOT NULL,
+      agent_id       TEXT,
+      agent_name     TEXT NOT NULL DEFAULT '未指定智能体',
       status         TEXT NOT NULL CHECK (status IN ('success','error','cancelled')),
       model_code     TEXT NOT NULL,
       model_name     TEXT,
@@ -63,6 +81,21 @@ function ensureTable(): void {
     CREATE INDEX IF NOT EXISTS idx_ai_calls_created ON ai_call_records (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ai_calls_lookup ON ai_call_records (scene, status, model_code);
   `);
+
+  const columns = getDb().prepare('PRAGMA table_info(ai_call_records)').all() as { name: string }[];
+  if (!columns.some((column) => column.name === 'agent_id')) {
+    getDb().exec("ALTER TABLE ai_call_records ADD COLUMN agent_id TEXT");
+  }
+  if (!columns.some((column) => column.name === 'agent_name')) {
+    getDb().exec(
+      "ALTER TABLE ai_call_records ADD COLUMN agent_name TEXT NOT NULL DEFAULT '未指定智能体'",
+    );
+  }
+
+  getDb().exec(
+    'CREATE INDEX IF NOT EXISTS idx_ai_calls_agent ON ai_call_records (agent_id, created_at DESC)',
+  );
+
   ensured = true;
 }
 
@@ -76,14 +109,16 @@ export function recordAiCall(input: AiCallRecordInput): void {
   const db = getDb();
   db.prepare(
     `INSERT INTO ai_call_records
-       (id, created_at, scene, status, model_code, model_name,
+       (id, created_at, scene, agent_id, agent_name, status, model_code, model_name,
         input_tokens, output_tokens, usage_source, duration_ms,
         error_msg, book_id, chapter_id, input_preview, output_preview)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     randomBytes(8).toString('hex'),
     nowIso(),
     input.scene,
+    input.agentId ?? null,
+    input.agentName?.trim() || '未指定智能体',
     input.status,
     input.modelCode,
     input.modelName ?? null,
@@ -111,6 +146,11 @@ function toRecord(row: Record<string, unknown>): AiCallRecord {
     id: String(row.id),
     createdAt: String(row.created_at),
     scene: String(row.scene),
+    agentId: row.agent_id === null || row.agent_id === undefined ? undefined : String(row.agent_id),
+    agentName:
+      row.agent_name === null || row.agent_name === undefined || !String(row.agent_name)
+        ? '未指定智能体'
+        : String(row.agent_name),
     status: String(row.status) as AiCallStatus,
     modelCode: String(row.model_code),
     modelName: row.model_name === null ? undefined : String(row.model_name),
@@ -128,6 +168,7 @@ function toRecord(row: Record<string, unknown>): AiCallRecord {
 
 export function listAiCalls(filters: {
   scene?: string;
+  agent?: string;
   status?: string;
   model?: string;
   from?: string;
@@ -141,6 +182,12 @@ export function listAiCalls(filters: {
   if (filters.scene && filters.scene !== 'all') {
     clauses.push('scene = ?');
     values.push(filters.scene);
+  }
+  if (filters.agent && filters.agent !== 'all') {
+    clauses.push(
+      `(agent_id = ? OR (agent_id IS NULL AND agent_name = ?))`,
+    );
+    values.push(filters.agent, filters.agent);
   }
   if (filters.status && filters.status !== 'all') {
     clauses.push('status = ?');
@@ -210,6 +257,60 @@ export function listAiCallScenes(): string[] {
     .prepare('SELECT DISTINCT scene FROM ai_call_records ORDER BY scene ASC')
     .all() as { scene: string }[];
   return rows.map((row) => row.scene);
+}
+
+export function listAiCallAgents(): { id: string; name: string }[] {
+  ensureTable();
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT
+         COALESCE(agent_id, '') AS id,
+         MAX(agent_name) AS name
+         FROM ai_call_records
+        GROUP BY COALESCE(agent_id, '')
+        ORDER BY name ASC`,
+    )
+    .all() as { id: string; name: string }[];
+  return rows.map((row) => ({ id: String(row.id), name: String(row.name) }));
+}
+
+export function getAiCallAgentStats(
+  filters: Omit<Parameters<typeof listAiCalls>[0], 'limit'> = {},
+): AiAgentStat[] {
+  const records = listAiCalls({ ...filters, limit: 1000 });
+  const map = new Map<string, AiAgentStat>();
+
+  for (const record of records) {
+    const key = record.agentId || record.agentName || '未指定智能体';
+    const stat = map.get(key) ?? {
+      agentId: record.agentId ?? '',
+      agentName: record.agentName,
+      total: 0,
+      success: 0,
+      failed: 0,
+      cancelled: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      unknownUsage: 0,
+    };
+
+    stat.total += 1;
+    if (record.status === 'success') stat.success += 1;
+    else if (record.status === 'error') stat.failed += 1;
+    else stat.cancelled += 1;
+
+    if (record.usageSource === 'unavailable') stat.unknownUsage += 1;
+    else {
+      stat.inputTokens += record.inputTokens;
+      stat.outputTokens += record.outputTokens;
+      stat.totalTokens += record.inputTokens + record.outputTokens;
+    }
+
+    map.set(key, stat);
+  }
+
+  return [...map.values()].sort((a, b) => b.totalTokens - a.totalTokens || b.total - a.total);
 }
 
 export function listAiCallModels(): { code: string; name: string }[] {

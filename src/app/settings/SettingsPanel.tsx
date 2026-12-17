@@ -26,10 +26,25 @@ type AiCallStat = {
   unknownUsage: number;
 };
 
+type AiAgentStat = {
+  agentId: string;
+  agentName: string;
+  total: number;
+  success: number;
+  failed: number;
+  cancelled: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  unknownUsage: number;
+};
+
 type AiCallRow = {
   id: string;
   createdAt: string;
   scene: string;
+  agentId?: string | null;
+  agentName: string;
   status: 'success' | 'error' | 'cancelled';
   modelCode: string;
   modelName?: string;
@@ -44,10 +59,19 @@ type AiCallRow = {
 
 type TokenStats = {
   stats: AiCallStat;
+  agentStats: AiAgentStat[];
   records: AiCallRow[];
+  agents: { id: string; name: string }[];
   scenes: string[];
   models: { code: string; name: string }[];
-  filters: { scene: string; status: string; model: string; from: string; to: string };
+  filters: {
+    agent: string;
+    scene: string;
+    status: string;
+    model: string;
+    from: string;
+    to: string;
+  };
 };
 
 type Overview = {
@@ -251,8 +275,16 @@ export function SettingsPanel({
               输入 {tokenStats.stats.inputTokens} · 输出 {tokenStats.stats.outputTokens} · 取消 {tokenStats.stats.cancelled}
             </div>
 
-            <form action="/settings" method="get" className="grid gap-2 sm:grid-cols-5">
+            <form action="/settings" method="get" className="grid gap-2 sm:grid-cols-6">
               <input type="hidden" name="section" value="tokens" />
+              <select name="agent" defaultValue={tokenStats.filters.agent} className={inputClass}>
+                <option value="all">全部智能体</option>
+                {tokenStats.agents.map((agent) => (
+                  <option key={agent.id || agent.name} value={agent.id || agent.name}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
               <select name="scene" defaultValue={tokenStats.filters.scene} className={inputClass}>
                 <option value="all">全部场景</option>
                 {tokenStats.scenes.map((scene) => (
@@ -280,6 +312,46 @@ export function SettingsPanel({
               </button>
             </form>
 
+            <div>
+              <p className="mb-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">按智能体汇总</p>
+              {tokenStats.agentStats.length === 0 ? (
+                <p className="rounded-xl border border-zinc-200 py-6 text-center text-xs text-zinc-400 dark:border-zinc-800">
+                  还没有智能体调用记录
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-[10px] text-zinc-400">
+                      <tr className="border-b border-zinc-200 dark:border-zinc-800">
+                        <th className="px-3 py-2 font-normal">智能体</th>
+                        <th className="px-3 py-2 text-right font-normal">调用</th>
+                        <th className="px-3 py-2 text-right font-normal">成功</th>
+                        <th className="px-3 py-2 text-right font-normal">失败</th>
+                        <th className="px-3 py-2 text-right font-normal">输入</th>
+                        <th className="px-3 py-2 text-right font-normal">输出</th>
+                        <th className="px-3 py-2 text-right font-normal">总 Token</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {tokenStats.agentStats.map((agent) => (
+                        <tr key={agent.agentId || agent.agentName} className="border-b border-zinc-100 last:border-0 dark:border-zinc-900">
+                          <td className="px-3 py-2.5 font-medium text-zinc-700 dark:text-zinc-300">
+                            {agent.agentName}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{agent.total}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{agent.success}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-red-600 dark:text-red-400">{agent.failed}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{agent.inputTokens}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{agent.outputTokens}</td>
+                          <td className="px-3 py-2.5 text-right font-medium tabular-nums">{agent.totalTokens}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             {tokenStats.records.length === 0 ? (
               <p className="py-10 text-center text-xs text-zinc-400">还没有 AI 调用记录</p>
             ) : (
@@ -287,7 +359,7 @@ export function SettingsPanel({
                 <table className="w-full text-left text-xs">
                   <thead className="text-[10px] text-zinc-400">
                     <tr className="border-b border-zinc-200 dark:border-zinc-800">
-                      <th className="py-2 font-normal">时间 / 场景</th>
+                      <th className="py-2 font-normal">时间 / 智能体</th>
                       <th className="py-2 font-normal">模型</th>
                       <th className="py-2 font-normal">状态</th>
                       <th className="py-2 text-right font-normal">输入</th>
@@ -299,9 +371,11 @@ export function SettingsPanel({
                     {tokenStats.records.map((record) => (
                       <tr key={record.id} className="border-b border-zinc-100 last:border-0 dark:border-zinc-900">
                         <td className="py-2.5">
-                          <p className="text-zinc-700 dark:text-zinc-300">{record.scene}</p>
+                          <p className="text-zinc-700 dark:text-zinc-300">
+                            {record.agentName || '未指定智能体'}
+                          </p>
                           <p className="mt-0.5 text-[10px] text-zinc-400">
-                            {new Date(record.createdAt).toLocaleString('zh-CN')}
+                            {new Date(record.createdAt).toLocaleString('zh-CN')} · {record.scene}
                           </p>
                         </td>
                         <td className="py-2.5 text-zinc-500">{record.modelCode}</td>

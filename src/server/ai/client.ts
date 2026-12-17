@@ -74,6 +74,8 @@ export interface AiUsage {
 
 export type AiCallContext = {
   scene?: string;
+  agentId?: string | null;
+  agentName?: string | null;
   bookId?: string | null;
   chapterId?: number | null;
 };
@@ -103,6 +105,8 @@ function recordCall(
 ): void {
   recordAiCall({
     scene: options.context.scene ?? 'AI 请求',
+    agentId: options.context.agentId ?? null,
+    agentName: options.context.agentName ?? '未指定智能体',
     status: options.status,
     modelCode: options.settings.model,
     modelName: options.settings.model,

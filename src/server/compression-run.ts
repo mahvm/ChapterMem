@@ -77,7 +77,13 @@ export async function runCompression(
         settings,
         messages: [agentTurn, { role: 'user', content: prompt }],
         disableThinking,
-        context: { scene: 'compression', bookId, chapterId: idx },
+        context: {
+          scene: 'compression',
+          agentId: agent.id,
+          agentName: agent.name,
+          bookId,
+          chapterId: idx,
+        },
       })
     ).trim();
 
@@ -112,7 +118,13 @@ export async function runCompression(
           },
         ],
         disableThinking,
-        context: { scene: 'compression', bookId, chapterId: idx },
+        context: {
+          scene: 'compression',
+          agentId: agent.id,
+          agentName: agent.name,
+          bookId,
+          chapterId: idx,
+        },
       });
 
       const retried = retry.trim();

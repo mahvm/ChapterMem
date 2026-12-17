@@ -1,7 +1,9 @@
 import { connection } from 'next/server';
 import { getAiSettings, PROVIDER_PRESETS } from '@/server/ai/settings';
 import {
+  getAiCallAgentStats,
   getAiCallStats,
+  listAiCallAgents,
   listAiCallModels,
   listAiCalls,
   listAiCallScenes,
@@ -15,6 +17,7 @@ export const instant = false;
 export const metadata = { title: '设置' };
 
 type SearchParams = {
+  agent?: string;
   scene?: string;
   status?: string;
   model?: string;
@@ -30,6 +33,7 @@ export default async function SettingsPage({
   await connection();
   const query = await searchParams;
   const tokenFilters = {
+    agent: query.agent ?? 'all',
     scene: query.scene ?? 'all',
     status: query.status ?? 'all',
     model: query.model ?? 'all',
@@ -37,15 +41,25 @@ export default async function SettingsPage({
     to: query.to ?? '',
   };
 
-  const [settings, overview, tokenStats, tokenRecords, tokenScenes, tokenModels] =
-    await Promise.all([
-      getAiSettings(),
-      getSettingsOverview(),
-      getAiCallStats(tokenFilters),
-      listAiCalls({ ...tokenFilters, limit: 50 }),
-      listAiCallScenes(),
-      listAiCallModels(),
-    ]);
+  const [
+    settings,
+    overview,
+    tokenStats,
+    tokenAgentStats,
+    tokenRecords,
+    tokenAgents,
+    tokenScenes,
+    tokenModels,
+  ] = await Promise.all([
+    getAiSettings(),
+    getSettingsOverview(),
+    getAiCallStats(tokenFilters),
+    getAiCallAgentStats(tokenFilters),
+    listAiCalls({ ...tokenFilters, limit: 50 }),
+    listAiCallAgents(),
+    listAiCallScenes(),
+    listAiCallModels(),
+  ]);
 
   return (
     <WorkspaceShell active="settings">
@@ -69,7 +83,15 @@ export default async function SettingsPage({
         }}
         presets={PROVIDER_PRESETS}
         overview={overview}
-        tokenStats={{ stats: tokenStats, records: tokenRecords, scenes: tokenScenes, models: tokenModels, filters: tokenFilters }}
+        tokenStats={{
+          stats: tokenStats,
+          agentStats: tokenAgentStats,
+          records: tokenRecords,
+          agents: tokenAgents,
+          scenes: tokenScenes,
+          models: tokenModels,
+          filters: tokenFilters,
+        }}
       />
     </WorkspaceShell>
   );
