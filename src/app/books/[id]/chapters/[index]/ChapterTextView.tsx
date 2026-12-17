@@ -1,7 +1,8 @@
 'use client';
 
-import { useActionState, useEffect, useMemo, useState } from 'react';
+import { useActionState, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
+import { useRouter } from 'next/navigation';
 import { compressChapter, type CompressionState } from '@/server/compression-actions';
 import {
   FONT_PRESETS,
@@ -11,6 +12,8 @@ import {
 } from './formatBody';
 import type { ChapterKind } from '@/server/parse/chapter-title';
 import { ChapterBodyEditor } from './ChapterBodyEditor';
+import { ReadAloudView } from './ReadAloudView';
+import { useBrowserReadAloud } from './useBrowserReadAloud';
 import { useChapterDraftSync } from './useChapterDraftSync';
 
 type View = 'compressed' | 'original' | 'compare';
@@ -129,6 +132,8 @@ export function ChapterTextView({
   agents,
   initialAgentId,
   initialView = 'compressed',
+  nextIdx,
+  autoRead,
 }: {
   bookId: string;
   idx: number;
@@ -148,6 +153,8 @@ export function ChapterTextView({
   agents: { id: string; name: string; model: string }[];
   initialAgentId: string | null;
   initialView?: View;
+  nextIdx: number | null;
+  autoRead: boolean;
 }) {
   const [state, action] = useActionState<CompressionState, FormData>(compressChapter, null);
   const {
@@ -174,6 +181,23 @@ export function ChapterTextView({
     initialRevision,
   });
   const [view, setView] = useState<View>(initialView);
+  const router = useRouter();
+  const readTargetRef = useRef<'compressed' | 'original'>(
+    initialView === 'compressed' ? 'compressed' : 'original',
+  );
+  const autoNextRef = useRef(true);
+  const readStartedRef = useRef(false);
+  const handleReadFinish = useCallback(() => {
+    const currentSource = view === 'compressed' ? 'compressed' : 'original';
+    if (readTargetRef.current !== currentSource) return;
+    void saveNow();
+    if (autoNextRef.current && nextIdx) {
+      const nextView = readTargetRef.current;
+      router.push(`/books/${bookId}/chapters/${nextIdx}?view=${nextView}&read=1`);
+    }
+  }, [bookId, nextIdx, router, saveNow, view]);
+
+  const readAloud = useBrowserReadAloud(handleReadFinish);
   const [activeTool, setActiveTool] = useState<'typography' | 'compress' | 'preview' | null>(
     null,
   );
@@ -241,6 +265,31 @@ export function ChapterTextView({
       ? state.chars / originalChars
       : initialRatio;
   const ratio = savedRatio !== null ? Math.round(savedRatio * 100) : null;
+
+  useEffect(() => {
+    autoNextRef.current = readAloud.preferences.autoNext;
+  }, [readAloud.preferences.autoNext]);
+
+  useEffect(() => {
+    readStartedRef.current = false;
+    return () => readAloud.stop();
+  }, [idx, readAloud.stop]);
+
+  const readSource: 'compressed' | 'original' = view === 'compressed' ? 'compressed' : 'original';
+  const readText = readSource === 'compressed' ? bodyCompressedDraft : bodyDraft;
+
+  const startReading = useCallback(() => {
+    if (!readText.trim()) return;
+    void saveNow();
+    readTargetRef.current = readSource;
+    readStartedRef.current = true;
+    readAloud.start(readText);
+  }, [readAloud, readSource, readText, saveNow]);
+
+  useEffect(() => {
+    if (!autoRead || readStartedRef.current || !readAloud.supported) return;
+    startReading();
+  }, [autoRead, readAloud.supported, startReading]);
 
   const saveLabel = draftConflict
     ? '版本冲突，草稿已保留'
@@ -333,6 +382,7 @@ export function ChapterTextView({
                 aria-selected={active}
                 onClick={() => {
                   void saveNow();
+                  readAloud.stop();
                   setView(tab.value);
                 }}
                 className={`border-r border-zinc-200 px-4 py-2 text-xs transition-colors last:border-r-0 dark:border-zinc-800 ${
@@ -348,6 +398,24 @@ export function ChapterTextView({
           </div>
 
           <div className="ml-auto flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <button
+              type="button"
+              onClick={() => {
+                if (readAloud.speaking) readAloud.stop();
+                else startReading();
+              }}
+              disabled={!readAloud.supported || !readText.trim()}
+              title={
+                !readAloud.supported
+                  ? '当前浏览器不支持朗读'
+                  : `朗读${readSource === 'compressed' ? '浓缩版' : '原文'}`
+              }
+              className={`rounded px-2 py-1 transition-colors hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800 ${
+                readAloud.speaking ? 'bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300' : ''
+              }`}
+            >
+              {readAloud.speaking ? '朗读中' : '朗读'}
+            </button>
             <button
               type="button"
               onClick={() => setActiveTool((tool) => (tool === 'typography' ? null : 'typography'))}
@@ -390,9 +458,29 @@ export function ChapterTextView({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {view === 'compressed' && <div className="p-6 sm:p-8">{compressedView}</div>}
+          {readAloud.speaking && (
+            <ReadAloudView
+              title={titleDraft}
+              sourceLabel={readSource === 'compressed' ? '浓缩版' : '原文'}
+              sentences={readAloud.sentences}
+              sentenceIndex={readAloud.sentenceIndex}
+              speaking={readAloud.speaking}
+              paused={readAloud.paused}
+              font={font}
+              fontSize={fontSize}
+              lineHeight={lineHeight}
+              contentWidth={contentWidth}
+              onPause={readAloud.pause}
+              onResume={readAloud.resume}
+              onPrevious={readAloud.previous}
+              onNext={readAloud.next}
+              onStop={readAloud.stop}
+            />
+          )}
 
-          {view === 'original' && (
+          {!readAloud.speaking && view === 'compressed' && <div className="p-6 sm:p-8">{compressedView}</div>}
+
+          {!readAloud.speaking && view === 'original' && (
             <div className="p-6 sm:p-8">
               <div
                 className="mx-auto mb-10 text-center"
@@ -414,7 +502,7 @@ export function ChapterTextView({
             </div>
           )}
 
-          {view === 'compare' && (
+          {!readAloud.speaking && view === 'compare' && (
           <div className="grid gap-4 p-5 sm:p-6 lg:grid-cols-2">
             <div className="min-w-0">
               <div className="mb-3 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">

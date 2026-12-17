@@ -12,7 +12,10 @@ import { ChapterTextView } from './ChapterTextView';
 
 export const instant = false;
 
-type Props = { params: Promise<{ id: string; index: string }> };
+type Props = {
+  params: Promise<{ id: string; index: string }>;
+  searchParams: Promise<{ view?: string; read?: string }>;
+};
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, index } = await params;
@@ -21,9 +24,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: formatChapterTitle(chapter.title, Number(index), chapter.kind) };
 }
 
-export default async function ChapterPage({ params }: Props) {
+export default async function ChapterPage({ params, searchParams }: Props) {
   await connection();
   const { id, index } = await params;
+  const query = await searchParams;
   const current = Number(index);
   if (!Number.isInteger(current) || current < 1) notFound();
 
@@ -38,6 +42,8 @@ export default async function ChapterPage({ params }: Props) {
 
   const total = chapters.length;
   const base = `/books/${id}`;
+  const nextIdx = chapters.find((item) => item.idx > current)?.idx ?? null;
+  const initialView = query.view === 'compressed' || query.view === 'original' ? query.view : 'original';
 
   return (
     <div className="flex w-full flex-1 flex-col">
@@ -105,7 +111,9 @@ export default async function ChapterPage({ params }: Props) {
             model: agent.model,
           }))}
           initialAgentId={compression?.agentId ?? null}
-          initialView="original"
+          initialView={initialView}
+          nextIdx={nextIdx}
+          autoRead={query.read === '1'}
         />
 
       </main>

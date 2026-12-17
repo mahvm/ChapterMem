@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { AiSettingsForm } from './AiSettingsForm';
+import { ReadAloudSettings } from './ReadAloudSettings';
 import { WritingPreferencesForm } from './WritingPreferencesForm';
 
 type Preset = {
@@ -13,7 +14,14 @@ type Preset = {
   needsKey: boolean;
 };
 
-type SectionId = 'overview' | 'writing' | 'appearance' | 'model' | 'tokens' | 'storage';
+type SectionId =
+  | 'overview'
+  | 'writing'
+  | 'appearance'
+  | 'listening'
+  | 'model'
+  | 'tokens'
+  | 'storage';
 
 type AiCallStat = {
   total: number;
@@ -97,6 +105,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       { id: 'overview', label: '总览', description: '本机数据与快捷入口' },
       { id: 'writing', label: '写作体验', description: '段落与码字计划' },
       { id: 'appearance', label: '外观主题', description: '字体、字号与行距' },
+      { id: 'listening', label: '听书与朗读', description: '系统语音与自动下一章' },
     ],
   },
   {
@@ -243,6 +252,8 @@ export function SettingsPanel({
         )}
 
         {active === 'appearance' && <WritingPreferencesForm section="appearance" />}
+
+        {active === 'listening' && <ReadAloudSettings />}
 
         {active === 'model' && <AiSettingsForm {...settings} presets={presets} />}
 
