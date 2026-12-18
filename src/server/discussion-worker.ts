@@ -377,7 +377,7 @@ export type WorkerLifecycleEvent =
       callId: string;
       inputId: string;
       turnId: string;
-      phase: 'think' | 'finalize';
+      phase: 'think' | 'reflect' | 'finalize';
       messageCount: number;
       messageId: string;
       messageSeq: number;
@@ -393,7 +393,7 @@ export type WorkerLifecycleEvent =
       callId: string;
       outputId: string;
       turnId: string;
-      phase: 'think' | 'finalize';
+      phase: 'think' | 'reflect' | 'finalize';
       stopReason: string;
       chars: number;
       toolCalls: number;
@@ -1228,6 +1228,8 @@ const AgentStateSchema = z.object({
   lastOutputId: z.string(),
   lastStopReason: z.enum(['stop', 'tool_use', 'length', 'incomplete', 'error', 'aborted']).nullable(),
   continuationRequired: z.boolean(),
+  reflectionAttempt: z.number(),
+  reflectionReason: z.string(),
   repetitionStopped: z.boolean(),
   finalReason: z.string(),
   finalAttempt: z.number(),
@@ -1443,6 +1445,122 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     };
   };
 
+  const runCompletionReflection = async (
+    state: AgentState,
+  ): Promise<{ complete: boolean; reason: string }> => {
+    const attempt = state.reflectionAttempt + 1;
+    const meta = nextModelMeta(state, 'reflect');
+    const turns: ChatTurn[] = [
+      ...(state.turns as ChatTurn[]),
+      {
+        role: 'system' as const,
+        content: [
+          '## Completion Reflection',
+          '你要判断上一条 assistant 正文是否已经是最终答案，而不是准备继续验证、测试、调用工具或等待工具结果的进度说明。',
+          '完成标准：正文已经给出明确结论，且不再声明“继续验证、还剩工具、接下来调用、我先/现在去查”等待执行动作。',
+          '未完成标准：正文只是阶段汇报，或声明还要验证/调用工具，或结尾是冒号/省略号，或工具尚未全部返回。',
+          '只输出 JSON：{"complete":true,"reason":"简短理由"} 或 {"complete":false,"reason":"简短理由"}。',
+          '不要输出正文答案，不要调用工具。',
+        ].join('\n'),
+      },
+    ];
+
+    const startedAt = Date.now();
+    let collected = '';
+
+    const result = await streamChatInThread(
+      {
+        settings: job.settings,
+        messages: turns,
+        signal: controller.signal,
+        disableThinking: true,
+        context: {
+          scene: 'discussion',
+          agentId: job.agent.id,
+          agentName: job.agent.name,
+        },
+      },
+      meta,
+      {
+        onRegister: (registration) => {
+          slot.lifecycleEvents.push({ type: 'thread_agent_register', registration });
+        },
+        onInput: (messageCount, envelope) => {
+          slot.lifecycleEvents.push({
+            type: 'model_input',
+            callId: meta.callId,
+            inputId: meta.inputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            messageCount,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
+          });
+        },
+        onDelta: (piece, _seq, _envelope) => {
+          collected += piece;
+        },
+        onOutput: (info, envelope) => {
+          slot.lifecycleEvents.push({
+            type: 'model_output',
+            callId: meta.callId,
+            outputId: meta.outputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            stopReason: info.stopReason,
+            chars: info.chars,
+            toolCalls: info.toolCalls,
+            seq: info.deltaSeq,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
+          });
+        },
+      },
+    );
+
+    logTiming(job.jobId, 'langgraph_reflection', {
+      attempt,
+      callId: meta.callId,
+      ms: Date.now() - startedAt,
+      chars: collected.length,
+      toolCalls: result.toolCalls.length,
+    });
+
+    const text = (collected || result.text || '').trim();
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    let complete = true;
+    let reason = '反思输出无法解析，按完成处理。';
+
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]) as { complete?: unknown; reason?: unknown };
+        if (typeof parsed.complete === 'boolean') complete = parsed.complete;
+        if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
+          reason = parsed.reason.trim();
+        } else {
+          reason = complete ? '反思判定为已完成。' : '反思判定为尚未完成。';
+        }
+      } catch {
+        complete = true;
+        reason = '反思 JSON 解析失败，按完成处理。';
+      }
+    }
+
+    return { complete, reason };
+  };
+
   const finalizationSystemMessage = (reason: string, state: AgentState): string =>
     [
       '## Tool Finalization',
@@ -1585,6 +1703,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     if (pendingToolCalls.length === 0) {
       return {
+        turns: [...state.turns, { role: 'assistant', content: (result.text || stepText).trim() }],
         finalText: (result.text || stepText).trim(),
         turnIndex,
         turnId,
@@ -2074,10 +2193,47 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     const answer = state.finalText.trim();
     if (answer) {
+      const reflection = await runCompletionReflection(state);
+      if (!reflection.complete) {
+        const canContinue =
+          state.reflectionAttempt < 2 && state.step < maxRounds && !controller.signal.aborted;
+        slot.warning = `完成度反思：${reflection.reason}`;
+
+        if (canContinue) {
+          return {
+            turns: [
+              ...(state.turns as ChatTurn[]),
+              {
+                role: 'system' as const,
+                content:
+                  `完成度反思判定上一条正文尚未结束：${reflection.reason}。` +
+                  '请不要把阶段汇报当最终答案；立即继续执行必要的工具验证，或直接给出完整最终结论。',
+              },
+            ],
+            finalText: '',
+            reflectionAttempt: state.reflectionAttempt + 1,
+            reflectionReason: reflection.reason,
+            continuationRequired: true,
+            step: state.step + 1,
+            phase: 'think',
+          };
+        }
+
+        return {
+          phase: 'finalize',
+          finalReason: `上一条正文尚未完成：${reflection.reason}。请基于已有信息给出最终回答。`,
+          continuationRequired: false,
+        };
+      }
+
       slot.resultText = answer;
       slot.status = 'done';
       maybeRelease(slot);
-      return { phase: 'end', continuationRequired: false };
+      return {
+        phase: 'end',
+        continuationRequired: false,
+        reflectionReason: reflection.reason,
+      };
     }
 
     return { phase: 'finalize', finalReason: '模型未产生可见正文，请基于已有信息给出最终回答。' };
@@ -2330,6 +2486,8 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       lastOutputId: '',
       lastStopReason: null,
       continuationRequired: false,
+      reflectionAttempt: 0,
+      reflectionReason: '',
       repetitionStopped: false,
       repeatStopped: false,
       budgetExhausted: false,

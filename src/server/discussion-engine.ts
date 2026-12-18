@@ -44,7 +44,7 @@ export type DiscussionEvent =
       callId: string;
       inputId: string;
       turnId: string;
-      phase: 'think' | 'finalize';
+      phase: 'think' | 'reflect' | 'finalize';
       messageCount: number;
       messageId: string;
       messageSeq: number;
@@ -60,7 +60,7 @@ export type DiscussionEvent =
       callId: string;
       outputId: string;
       turnId: string;
-      phase: 'think' | 'finalize';
+      phase: 'think' | 'reflect' | 'finalize';
       stopReason: string;
       chars: number;
       toolCalls: number;

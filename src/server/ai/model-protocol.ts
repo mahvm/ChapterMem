@@ -5,7 +5,7 @@ export interface ModelCallMeta {
   generation: string;
   processId: string;
   turnId: string;
-  phase: 'think' | 'finalize';
+  phase: 'think' | 'reflect' | 'finalize';
   threadId: string;
   agentId: string;
   role: string;
