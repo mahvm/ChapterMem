@@ -39,6 +39,25 @@ export type DiscussionEvent =
   | { type: 'agent_reasoning'; messageId: number; text: string }
   | { type: 'turn_start'; turnIndex: number; turnId: string }
   | {
+      type: 'model_input';
+      callId: string;
+      inputId: string;
+      turnId: string;
+      phase: 'think' | 'finalize';
+      messageCount: number;
+    }
+  | {
+      type: 'model_output';
+      callId: string;
+      outputId: string;
+      turnId: string;
+      phase: 'think' | 'finalize';
+      stopReason: string;
+      chars: number;
+      toolCalls: number;
+      seq: number;
+    }
+  | {
       type: 'turn_end';
       turnIndex: number;
       turnId: string;
@@ -583,6 +602,31 @@ async function runDiscussionRoundStreamLocked(
         for (const event of events) {
           if (event.type === 'turn_start') {
             emit({ type: 'turn_start', turnIndex: event.turnIndex, turnId: event.turnId });
+            continue;
+          }
+          if (event.type === 'model_input') {
+            emit({
+              type: 'model_input',
+              callId: event.callId,
+              inputId: event.inputId,
+              turnId: event.turnId,
+              phase: event.phase,
+              messageCount: event.messageCount,
+            });
+            continue;
+          }
+          if (event.type === 'model_output') {
+            emit({
+              type: 'model_output',
+              callId: event.callId,
+              outputId: event.outputId,
+              turnId: event.turnId,
+              phase: event.phase,
+              stopReason: event.stopReason,
+              chars: event.chars,
+              toolCalls: event.toolCalls,
+              seq: event.seq,
+            });
             continue;
           }
           if (event.type === 'turn_end') {

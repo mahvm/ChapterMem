@@ -1,11 +1,14 @@
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { z } from 'zod';
 import {
-  streamChat,
   type ChatToolCall,
   type ChatToolDefinition,
   type ChatTurn,
 } from './ai/client.ts';
+import {
+  streamChatInThread,
+  type ModelCallMeta,
+} from './discussion-model-client.ts';
 import type { AiSettings } from './ai/settings.ts';
 import {
   immediateObservation,
@@ -442,6 +445,25 @@ export interface WorkerOutputChunk {
 
 export type WorkerLifecycleEvent =
   | { type: 'turn_start'; turnIndex: number; turnId: string }
+  | {
+      type: 'model_input';
+      callId: string;
+      inputId: string;
+      turnId: string;
+      phase: 'think' | 'finalize';
+      messageCount: number;
+    }
+  | {
+      type: 'model_output';
+      callId: string;
+      outputId: string;
+      turnId: string;
+      phase: 'think' | 'finalize';
+      stopReason: string;
+      chars: number;
+      toolCalls: number;
+      seq: number;
+    }
   | {
       type: 'turn_end';
       turnIndex: number;
@@ -1244,6 +1266,10 @@ const AgentStateSchema = z.object({
   batchTerminated: z.boolean(),
   turnIndex: z.number(),
   turnId: z.string(),
+  modelCallSeq: z.number(),
+  lastModelCallId: z.string(),
+  lastInputId: z.string(),
+  lastOutputId: z.string(),
   lastStopReason: z.enum(['stop', 'tool_use', 'length', 'incomplete', 'error', 'aborted']).nullable(),
   continuationRequired: z.boolean(),
   repetitionStopped: z.boolean(),
@@ -1439,6 +1465,22 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     return { turns, pendingToolCalls: [] };
   };
 
+  const nextModelMeta = (
+    state: AgentState,
+    phase: ModelCallMeta['phase'],
+  ): ModelCallMeta => {
+    const seq = state.modelCallSeq + 1;
+    const callId = `${job.jobId}:m:${seq}`;
+    return {
+      jobId: job.jobId,
+      turnId: state.turnId,
+      phase,
+      callId,
+      inputId: `${callId}:in`,
+      outputId: `${callId}:out`,
+    };
+  };
+
   const finalizationSystemMessage = (reason: string, state: AgentState): string =>
     [
       '## Tool Finalization',
@@ -1471,36 +1513,79 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     const turnId = `${job.jobId}:turn:${turnIndex}`;
     slot.lifecycleEvents.push({ type: 'turn_start', turnIndex, turnId });
 
+    const meta = nextModelMeta({ ...state, turnIndex, turnId }, 'think');
     let stepText = '';
     const streamStartedAt = Date.now();
     let firstReasoningMs: number | null = null;
     let firstTextMs: number | null = null;
 
-    const result = await streamChat({
-      settings: job.settings,
-      messages: state.turns as ChatTurn[],
-      signal: controller.signal,
-      disableThinking: job.disableThinking,
-      tools,
-      toolChoice: 'auto',
-      onReasoning: (piece) => {
-        if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
-        handleReasoning(slot, piece, controller);
+    const result = await streamChatInThread(
+      {
+        settings: job.settings,
+        messages: state.turns as ChatTurn[],
+        signal: controller.signal,
+        disableThinking: job.disableThinking,
+        tools,
+        toolChoice: 'auto',
+        context: {
+          scene: 'discussion',
+          agentId: job.agent.id,
+          agentName: job.agent.name,
+        },
       },
-      onDelta: (piece) => {
-        if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
-        stepText += piece;
-        handleText(slot, piece, controller);
+      meta,
+      {
+        onInput: (messageCount) => {
+          slot.lifecycleEvents.push({
+            type: 'model_input',
+            callId: meta.callId,
+            inputId: meta.inputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            messageCount,
+          });
+        },
+        onReasoning: (piece, seq) => {
+          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+          logTiming(job.jobId, 'model_thread_reasoning', {
+            callId: meta.callId,
+            outputId: meta.outputId,
+            seq,
+            chars: piece.length,
+          });
+          handleReasoning(slot, piece, controller);
+        },
+        onDelta: (piece, seq) => {
+          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
+          stepText += piece;
+          logTiming(job.jobId, 'model_thread_output', {
+            callId: meta.callId,
+            outputId: meta.outputId,
+            seq,
+            chars: piece.length,
+          });
+          handleText(slot, piece, controller);
+        },
+        onOutput: (info) => {
+          slot.lifecycleEvents.push({
+            type: 'model_output',
+            callId: meta.callId,
+            outputId: meta.outputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            stopReason: info.stopReason,
+            chars: info.chars,
+            toolCalls: info.toolCalls,
+            seq: info.deltaSeq,
+          });
+        },
       },
-      context: {
-        scene: 'discussion',
-        agentId: job.agent.id,
-        agentName: job.agent.name,
-      },
-      recordCalls: false,
-    });
+    );
 
     logTiming(job.jobId, 'langgraph_think', {
+      callId: meta.callId,
+      inputId: meta.inputId,
+      outputId: meta.outputId,
       step: state.step,
       ms: Date.now() - streamStartedAt,
       firstReasoningMs,
@@ -1518,6 +1603,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         finalText: (result.text || stepText).trim(),
         turnIndex,
         turnId,
+        modelCallSeq: state.modelCallSeq + 1,
+        lastModelCallId: meta.callId,
+        lastInputId: meta.inputId,
+        lastOutputId: meta.outputId,
         lastStopReason: stopReason,
         continuationRequired,
         phase: 'reflect',
@@ -1536,6 +1625,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       pendingToolCalls,
       turnIndex,
       turnId,
+      modelCallSeq: state.modelCallSeq + 1,
+      lastModelCallId: meta.callId,
+      lastInputId: meta.inputId,
+      lastOutputId: meta.outputId,
       lastStopReason: stopReason,
       continuationRequired,
       step: state.step + 1,
@@ -1548,6 +1641,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (!call) return { phase: 'reflect' };
 
     const started = Date.now();
+    const toolCallNo =
+      call.callNo ??
+      `${state.lastModelCallId || 'model'}:tool:${call.index !== undefined ? call.index + 1 : state.totalToolCalls + 1}`;
     const toolName = normalizeToolName(call.function.name);
     const parsed = parseToolArguments(call.function.arguments);
     const args = parsed.args;
@@ -1584,7 +1680,13 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         status,
         code,
         startedAt: started,
-        details: { args },
+        details: {
+          args,
+          toolCallNo,
+          modelCallId: state.lastModelCallId,
+          inputId: state.lastInputId,
+          outputId: state.lastOutputId,
+        },
       });
       return applyAfterHooks({
         tool: toolByName.get(toolName) ?? fallbackTool,
@@ -1839,6 +1941,17 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       );
     }
 
+    toolResult = {
+      ...toolResult,
+      details: {
+        ...(toolResult.details ?? {}),
+        toolCallNo,
+        modelCallId: state.lastModelCallId,
+        inputId: state.lastInputId,
+        outputId: state.lastOutputId,
+      },
+    };
+
     const rawStatus = toolStatusFor(toolName, toolResult);
     const status: ToolStatus =
       warnings.length && (rawStatus === 'ok' || rawStatus === 'empty') ? 'warning' : rawStatus;
@@ -1976,38 +2089,79 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       turns.push({ role: 'system', content: finalizationSystemMessage(state.finalReason, state) });
     }
 
+    const meta = nextModelMeta(state, 'finalize');
     const attempt = state.finalAttempt + 1;
     let collected = '';
     const streamStartedAt = Date.now();
     let firstReasoningMs: number | null = null;
     let firstTextMs: number | null = null;
 
-    const result = await streamChat({
-      settings: job.settings,
-      messages: turns,
-      signal: controller.signal,
-      disableThinking: job.disableThinking,
-      onReasoning: (piece) => {
-        if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
-        handleReasoning(slot, piece, controller);
+    const result = await streamChatInThread(
+      {
+        settings: job.settings,
+        messages: turns,
+        signal: controller.signal,
+        disableThinking: job.disableThinking,
+        context: {
+          scene: 'discussion',
+          agentId: job.agent.id,
+          agentName: job.agent.name,
+        },
       },
-      onDelta: (piece) => {
-        if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
-        collected += piece;
-        const tail = `${state.finalText}${collected}`.slice(-6000);
-        if (detectAssistantOutputLoop(tail)) {
-          controller.abort();
-        }
+      meta,
+      {
+        onInput: (messageCount) => {
+          slot.lifecycleEvents.push({
+            type: 'model_input',
+            callId: meta.callId,
+            inputId: meta.inputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            messageCount,
+          });
+        },
+        onReasoning: (piece, seq) => {
+          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+          logTiming(job.jobId, 'model_thread_reasoning', {
+            callId: meta.callId,
+            outputId: meta.outputId,
+            seq,
+            chars: piece.length,
+          });
+          handleReasoning(slot, piece, controller);
+        },
+        onDelta: (piece, seq) => {
+          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
+          collected += piece;
+          logTiming(job.jobId, 'model_thread_output', {
+            callId: meta.callId,
+            outputId: meta.outputId,
+            seq,
+            chars: piece.length,
+          });
+          const tail = `${state.finalText}${collected}`.slice(-6000);
+          if (detectAssistantOutputLoop(tail)) controller.abort();
+        },
+        onOutput: (info) => {
+          slot.lifecycleEvents.push({
+            type: 'model_output',
+            callId: meta.callId,
+            outputId: meta.outputId,
+            turnId: meta.turnId,
+            phase: meta.phase,
+            stopReason: info.stopReason,
+            chars: info.chars,
+            toolCalls: info.toolCalls,
+            seq: info.deltaSeq,
+          });
+        },
       },
-      context: {
-        scene: 'discussion',
-        agentId: job.agent.id,
-        agentName: job.agent.name,
-      },
-      recordCalls: false,
-    });
+    );
 
     logTiming(job.jobId, 'langgraph_finalize', {
+      callId: meta.callId,
+      inputId: meta.inputId,
+      outputId: meta.outputId,
       attempt,
       ms: Date.now() - streamStartedAt,
       firstReasoningMs,
@@ -2021,7 +2175,16 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       slot.resultText = answer;
       slot.status = 'done';
       maybeRelease(slot);
-      return { turns, finalText: answer, finalAttempt: attempt, phase: 'end' };
+      return {
+        turns,
+        finalText: answer,
+        finalAttempt: attempt,
+        modelCallSeq: state.modelCallSeq + 1,
+        lastModelCallId: meta.callId,
+        lastInputId: meta.inputId,
+        lastOutputId: meta.outputId,
+        phase: 'end',
+      };
     }
 
     if (attempt < finalizationAttempts) {
@@ -2135,6 +2298,10 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       lastToolName: '',
       turnIndex: 0,
       turnId: `${job.jobId}:turn:0`,
+      modelCallSeq: 0,
+      lastModelCallId: '',
+      lastInputId: '',
+      lastOutputId: '',
       lastStopReason: null,
       continuationRequired: false,
       repetitionStopped: false,

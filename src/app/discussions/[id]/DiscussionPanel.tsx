@@ -246,6 +246,8 @@ export function DiscussionPanel({
             type === 'round' ||
             type === 'turn_start' ||
             type === 'turn_end' ||
+            type === 'model_input' ||
+            type === 'model_output' ||
             type === 'done'
           ) {
             continue;

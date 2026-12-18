@@ -5,6 +5,9 @@ export interface ChatToolCall {
     name: string;
     arguments: string;
   };
+  /** agent runtime 内部分配的工具调用序号，不发送给 provider。 */
+  index?: number;
+  callNo?: string;
 }
 
 export interface ChatToolDefinition {
