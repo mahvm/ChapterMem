@@ -59,6 +59,8 @@ export type DiscussionEvent =
       evidence?: unknown[];
       details?: Record<string, unknown>;
       durationMs: number;
+      phase?: 'start' | 'update' | 'end';
+      source?: 'builtin' | 'mcp';
     }
   | {
       type: 'agent_error';
@@ -581,7 +583,11 @@ async function runDiscussionRoundStreamLocked(
             status: event.status,
             code: event.code ?? null,
             evidence: Array.isArray(event.evidence) ? event.evidence : [],
-            details: event.details ?? {},
+            details: {
+              ...(event.details ?? {}),
+              ...(event.phase ? { phase: event.phase } : {}),
+              ...(event.source ? { source: event.source } : {}),
+            },
             durationMs: event.durationMs,
           });
 
@@ -600,6 +606,14 @@ async function runDiscussionRoundStreamLocked(
             evidence: record.evidence,
             details: record.details,
             durationMs: record.durationMs,
+            phase:
+              record.details && record.details.phase === 'start'
+                ? 'start'
+                : record.details && record.details.phase === 'update'
+                  ? 'update'
+                  : 'end',
+            source:
+              record.details && record.details.source === 'mcp' ? 'mcp' : 'builtin',
           });
         }
       },

@@ -17,10 +17,13 @@ import {
   type DiscussionToolPolicy,
   type JsonObject,
   type JsonValue,
+  type ToolEventPhase,
   type ToolExecutionContext,
   type ToolExecutionResult,
   type ToolObservation,
+  type ToolRuntimeHooks,
   type ToolStatus,
+  type ToolSource,
 } from './ai/tool-runtime.ts';
 import { listMcpAgentTools } from './ai/mcp/adapter.ts';
 import {
@@ -92,6 +95,8 @@ export interface ToolEvent {
   toolCallId?: string;
   evidence?: DiscussionEvidence[];
   details?: Record<string, unknown>;
+  phase?: ToolEventPhase;
+  source?: ToolSource;
 }
 
 function addEvidence(
@@ -1226,6 +1231,7 @@ const AgentStateSchema = z.object({
   lastToolName: z.string(),
   repeatStopped: z.boolean(),
   budgetExhausted: z.boolean(),
+  batchTerminated: z.boolean(),
   finalReason: z.string(),
   finalAttempt: z.number(),
   finalText: z.string(),
@@ -1246,6 +1252,7 @@ interface AgentGraphDeps {
   repeatNoteAt: number;
   repeatStopAt: number;
   finalizationAttempts: number;
+  hooks?: ToolRuntimeHooks;
 }
 
 function pushToolEventAndTurn(
@@ -1264,6 +1271,51 @@ function pushToolEventAndTurn(
   ];
 }
 
+function emitToolProgress(input: {
+  slot: SlotState;
+  jobId: string;
+  generation: string;
+  phase: ToolEventPhase;
+  name: string;
+  toolCallId: string;
+  source: ToolSource;
+  args?: Record<string, unknown>;
+  partial?: ToolExecutionResult;
+}): void {
+  input.slot.toolEvents.push({
+    name: input.name,
+    summary: input.phase === 'start' ? `开始 ${input.name}` : `${input.name} 进行中`,
+    result: input.partial?.content ?? '',
+    ok: input.partial?.ok ?? true,
+    durationMs: 0,
+    status: input.partial?.status ?? 'ok',
+    toolCallId: input.toolCallId,
+    evidence: input.partial?.evidence ?? [],
+    details: {
+      ...(input.partial?.details ?? {}),
+      args: input.args ?? {},
+      phase: input.phase,
+      source: input.source,
+    },
+    phase: input.phase,
+    source: input.source,
+  });
+
+  send({
+    type: 'poll_result',
+    jobId: input.jobId,
+    generation: input.generation,
+    cursor: 0,
+    chunks: [],
+    status: 'running',
+    text: '',
+    error: null,
+    warning: null,
+    toolEvents: drainToolEvents(input.slot),
+    awaitingTool: true,
+  });
+}
+
 function buildAgentGraph(deps: AgentGraphDeps) {
   const {
     job,
@@ -1277,7 +1329,99 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     repeatNoteAt,
     repeatStopAt,
     finalizationAttempts,
+    hooks,
   } = deps;
+
+  const applyAfterHooks = async (input: {
+    tool: AgentTool;
+    toolName: string;
+    toolCallId: string;
+    args: Record<string, unknown>;
+    result: ToolExecutionResult;
+    observation: ToolObservation;
+    executionStarted: boolean;
+  }): Promise<ToolObservation> => {
+    let result = { ...input.result };
+    let isError = !result.ok;
+    let terminate = result.terminate === true;
+    const context = {
+      tool: input.tool,
+      toolName: input.toolName,
+      toolCallId: input.toolCallId,
+      args: input.args,
+      signal: controller.signal,
+    };
+
+    if (input.executionStarted && hooks?.afterToolCall) {
+      try {
+        const patched = await hooks.afterToolCall({
+          ...context,
+          result,
+          isError,
+          executionStarted: input.executionStarted,
+        });
+        if (patched.result) result = { ...result, ...patched.result };
+        if (patched.isError !== undefined) isError = patched.isError;
+        if (patched.terminate !== undefined) terminate = patched.terminate;
+      } catch (error) {
+        result = {
+          ...result,
+          ok: false,
+          status: 'error',
+          content: `afterToolCall hook 失败：${error instanceof Error ? error.message : String(error)}`,
+        };
+        isError = true;
+      }
+    }
+
+    if (hooks?.afterToolOutcome) {
+      try {
+        const patched = await hooks.afterToolOutcome({ ...context, result, isError, executionStarted: input.executionStarted });
+        if (patched.result) result = { ...result, ...patched.result };
+        if (patched.isError !== undefined) isError = patched.isError;
+        if (patched.terminate !== undefined) terminate = patched.terminate;
+      } catch (error) {
+        result = {
+          ...result,
+          ok: false,
+          status: 'error',
+          content: `afterToolOutcome hook 失败：${error instanceof Error ? error.message : String(error)}`,
+        };
+        isError = true;
+      }
+    }
+
+    return {
+      ...input.observation,
+      content: result.content,
+      summary: result.summary,
+      details: result.details ?? input.observation.details,
+      ok: result.ok && !isError,
+      isError,
+      status: result.status ?? (isError ? 'error' : 'ok'),
+      evidence: result.evidence ?? input.observation.evidence,
+      terminateVote: terminate,
+    };
+  };
+
+  const skipPendingToolCalls = (state: AgentState): { turns: unknown[]; pendingToolCalls: [] } => {
+    let turns = state.turns;
+    for (const [index, call] of state.pendingToolCalls.entries()) {
+      const skipped = immediateObservation({
+        index: state.totalToolCalls + index,
+        toolCallId: call.id,
+        name: normalizeToolName(call.function.name),
+        source: 'builtin',
+        message: '未执行：本轮工具调用提前结束，剩余调用已跳过。',
+        status: 'skipped',
+        code: 'tool_skipped',
+        errorKind: 'blocked',
+        details: { args: parseToolArguments(call.function.arguments).args },
+      });
+      turns = pushToolEventAndTurn({ ...state, turns }, slot, skipped);
+    }
+    return { turns, pendingToolCalls: [] };
+  };
 
   const finalizationSystemMessage = (reason: string, state: AgentState): string =>
     [
@@ -1381,27 +1525,58 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     const repeatCount = signature === state.lastSignature ? state.repeatCount + 1 : 1;
     const totalToolCalls = state.totalToolCalls + 1;
 
-    const blocked = (
+    const fallbackTool: AgentTool = {
+      name: toolName,
+      label: toolName,
+      description: '不可用工具',
+      parameters: { type: 'object', properties: {}, additionalProperties: true },
+      source: 'builtin',
+      execute: async ({ args }) => ({
+        content: `工具 ${toolName} 不可用`,
+        summary: `阻断 ${toolName}`,
+        ok: false,
+        status: 'blocked',
+        details: { args },
+      }),
+    };
+
+    const blocked = async (
       content: string,
       status: ToolStatus,
       code: string,
-    ): ToolObservation =>
-      immediateObservation({
+    ): Promise<ToolObservation> => {
+      const observation = immediateObservation({
         index: totalToolCalls - 1,
         toolCallId: call.id,
         name: toolName,
-        source: 'builtin',
+        source: toolByName.get(toolName)?.source ?? 'builtin',
         message: content,
         status,
         code,
         startedAt: started,
         details: { args },
       });
+      return applyAfterHooks({
+        tool: toolByName.get(toolName) ?? fallbackTool,
+        toolName,
+        toolCallId: call.id,
+        args,
+        result: {
+          content,
+          summary: `阻断 ${toolName}`,
+          ok: status === 'ok' || status === 'empty',
+          status,
+          details: { args },
+        },
+        observation,
+        executionStarted: false,
+      });
+    };
 
     if (state.repeatStopped) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `未执行：${toolName} 的重复调用已达到上限，本轮工具调用已终止。`,
           'blocked',
           'tool_repeat_limit',
@@ -1417,7 +1592,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (repeatCount >= repeatStopAt) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `未执行：工具「${toolName}」已用相同参数连续调用 ${repeatCount} 次；为避免死循环，本轮工具调用已终止。`,
           'blocked',
           'tool_repeat_limit',
@@ -1434,7 +1609,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (totalToolCalls > maxToolCalls) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `未执行：本次任务的工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
           'blocked',
           'tool_budget_exhausted',
@@ -1451,7 +1626,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (parsed.error) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `${parsed.error}；该工具调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
           'error',
           'invalid_tool_arguments',
@@ -1468,7 +1643,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (!tool) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `工具「${toolName}」不存在，或不在该智能体的工具白名单内；该调用未执行。`,
           'blocked',
           'tool_not_allowed',
@@ -1486,7 +1661,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (validationErrors.length > 0) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: blocked(
+        pendingToolResult: await blocked(
           `工具参数校验失败：${validationErrors.join('；')}。该调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
           'error',
           'invalid_tool_arguments',
@@ -1499,41 +1674,133 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       };
     }
 
+    let executionArgs = preparedArgs;
+    if (hooks?.beforeToolCall) {
+      try {
+        const before = await hooks.beforeToolCall({
+          tool,
+          toolName,
+          toolCallId: call.id,
+          args: executionArgs,
+          signal: controller.signal,
+        });
+        if (before.block) {
+          return {
+            pendingToolCalls: state.pendingToolCalls.slice(1),
+            pendingToolResult: await blocked(
+              before.reason || `工具「${toolName}」被 hook 阻断；该调用未执行。`,
+              'blocked',
+              'blocked',
+            ),
+            totalToolCalls,
+            repeatCount,
+            lastSignature: signature,
+            lastToolName: toolName,
+            phase: 'observe',
+          };
+        }
+        if (before.args) executionArgs = before.args;
+      } catch (error) {
+        return {
+          pendingToolCalls: state.pendingToolCalls.slice(1),
+          pendingToolResult: await blocked(
+            `beforeToolCall hook 失败：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+            'blocked',
+          ),
+          totalToolCalls,
+          repeatCount,
+          lastSignature: signature,
+          lastToolName: toolName,
+          phase: 'observe',
+        };
+      }
+    }
+
     if (slot.leased) endLease(slot, 'yielded', { keepSlot: true });
     slot.awaitingTool = true;
-    send({
-      type: 'poll_result',
+    emitToolProgress({
+      slot,
       jobId: job.jobId,
       generation: slot.generation,
-      cursor: 0,
-      chunks: [],
-      status: 'running',
-      text: '',
-      error: null,
-      warning: null,
-      toolEvents: drainToolEvents(slot),
-      awaitingTool: true,
+      phase: 'start',
+      name: toolName,
+      toolCallId: call.id,
+      source: tool.source,
+      args: executionArgs,
     });
 
     const evidenceLedger = [...state.evidenceLedger] as DiscussionEvidence[];
     let toolResult: ToolExecutionResult;
+    let executionStarted = false;
+    let partialResult: ToolExecutionResult | undefined;
+
     try {
+      executionStarted = true;
       toolResult = await tool.execute({
-        args: preparedArgs,
+        args: executionArgs,
         signal: controller.signal,
         toolCallId: call.id,
         evidence: evidenceLedger,
+        onUpdate: (partial) => {
+          partialResult = partial;
+          emitToolProgress({
+            slot,
+            jobId: job.jobId,
+            generation: slot.generation,
+            phase: 'update',
+            name: toolName,
+            toolCallId: call.id,
+            source: tool.source,
+            args: executionArgs,
+            partial,
+          });
+        },
       });
+
+      if (controller.signal.aborted) {
+        toolResult = {
+          ...toolResult,
+          ok: false,
+          status: 'interrupted',
+          content: `${toolResult.content}\n\n已中断：工具可能被部分执行。`.trim(),
+          details: {
+            ...(toolResult.details ?? {}),
+            status: 'interrupted',
+            reason: 'abort',
+            partialResult: partialResult?.details ?? null,
+          },
+        };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const interrupted = controller.signal.aborted;
+      toolResult = {
+        content: interrupted
+          ? `${partialResult?.content ?? ''}\n\n已中断：工具可能被部分执行。${message}`.trim()
+          : `工具执行失败：${message}`,
+        summary: interrupted ? `中断 ${toolName}` : `执行错误 ${toolName}`,
+        ok: false,
+        status: interrupted ? 'interrupted' : 'error',
+        details: {
+          status: interrupted ? 'interrupted' : 'error',
+          reason: interrupted ? 'abort' : 'tool-execution',
+          message,
+          partialResult: partialResult?.details ?? null,
+        },
+      };
     } finally {
       slot.awaitingTool = false;
     }
 
-    collectEvidence(toolName, preparedArgs, toolResult, {
-      signal: controller.signal,
-      toolCallId: call.id,
-      evidence: evidenceLedger,
-      policy,
-    });
+    if (toolResult.ok || toolResult.status === 'interrupted') {
+      collectEvidence(toolName, executionArgs, toolResult, {
+        signal: controller.signal,
+        toolCallId: call.id,
+        evidence: evidenceLedger,
+        policy,
+      });
+    }
 
     const warnings: string[] = [];
     if (repeatCount === repeatNoteAt) {
@@ -1546,16 +1813,29 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     const status: ToolStatus =
       warnings.length && (rawStatus === 'ok' || rawStatus === 'empty') ? 'warning' : rawStatus;
 
+    const observation = makeObservation({
+      index: totalToolCalls - 1,
+      toolCallId: call.id,
+      name: toolName,
+      source: tool.source,
+      result: { ...toolResult, status },
+      startedAt: started,
+      warnings,
+      errorKind: status === 'interrupted' ? 'aborted' : status === 'error' ? 'tool-execution' : undefined,
+      code: status === 'interrupted' ? 'tool_interrupted' : status === 'error' ? 'tool_execution_error' : undefined,
+      executionStarted,
+    });
+
     return {
       pendingToolCalls: state.pendingToolCalls.slice(1),
-      pendingToolResult: makeObservation({
-        index: totalToolCalls - 1,
+      pendingToolResult: await applyAfterHooks({
+        tool,
+        toolName,
         toolCallId: call.id,
-        name: toolName,
-        source: tool.source,
+        args: executionArgs,
         result: { ...toolResult, status },
-        startedAt: started,
-        warnings,
+        observation,
+        executionStarted,
       }),
       evidenceLedger,
       totalToolCalls,
@@ -1569,11 +1849,25 @@ function buildAgentGraph(deps: AgentGraphDeps) {
   const observeNode = (state: AgentState): Partial<AgentState> => {
     const observation = state.pendingToolResult as ToolObservation | null;
     const turns = observation ? pushToolEventAndTurn(state, slot, observation) : state.turns;
-    return { turns, pendingToolResult: null, phase: 'reflect' };
+    return {
+      turns,
+      pendingToolResult: null,
+      batchTerminated: state.batchTerminated || observation?.terminateVote === true,
+      phase: 'reflect',
+    };
   };
 
-  const reflectNode = (state: AgentState): Partial<AgentState> => {
-    if (slot.status !== 'running' || controller.signal.aborted) return { phase: 'end' };
+  const reflectNode = async (state: AgentState): Promise<Partial<AgentState>> => {
+    if (slot.status !== 'running' || controller.signal.aborted) {
+      return { ...skipPendingToolCalls(state), phase: 'end' };
+    }
+    if (state.batchTerminated) {
+      return {
+        ...skipPendingToolCalls(state),
+        phase: 'finalize',
+        finalReason: '工具批次已请求结束；请基于当前证据给出最终回答。',
+      };
+    }
     if (state.repeatStopped) {
       slot.resultText = '';
       slot.error =
@@ -1581,10 +1875,11 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         `相同参数连续调用 ${state.repeatCount} 次，已终止本轮工具调用。`;
       slot.status = 'error';
       maybeRelease(slot);
-      return { phase: 'end' };
+      return { ...skipPendingToolCalls(state), phase: 'end' };
     }
     if (state.budgetExhausted) {
       return {
+        ...skipPendingToolCalls(state),
         phase: 'finalize',
         finalReason: `工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
       };
@@ -1592,6 +1887,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (state.pendingToolCalls.length > 0) return { phase: 'act' };
     if (state.step >= maxRounds) {
       return {
+        ...skipPendingToolCalls(state),
         phase: 'finalize',
         finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
       };
@@ -1762,6 +2058,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       lastToolName: '',
       repeatStopped: false,
       budgetExhausted: false,
+      batchTerminated: false,
       finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
       finalAttempt: 0,
       finalText: '',

@@ -5,7 +5,16 @@ export type JsonObject = Record<string, JsonValue>;
 
 export type ToolSource = 'builtin' | 'mcp';
 export type ToolStatus = 'ok' | 'empty' | 'warning' | 'error' | 'blocked' | 'skipped' | 'interrupted';
-export type ToolPreExecutionErrorKind = 'argument-validation' | 'unknown-tool' | 'repeat-limit' | 'budget-exhausted' | 'blocked' | 'aborted';
+export type ToolPreExecutionErrorKind =
+  | 'argument-validation'
+  | 'unknown-tool'
+  | 'repeat-limit'
+  | 'budget-exhausted'
+  | 'blocked'
+  | 'aborted'
+  | 'tool-execution';
+
+export type ToolEventPhase = 'start' | 'update' | 'end';
 
 export interface ToolCallIntent {
   index: number;
@@ -66,6 +75,44 @@ export interface AgentTool {
   prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
   executionMode?: 'sequential' | 'parallel';
   repeatable?: boolean;
+}
+
+export interface BeforeToolCallContext {
+  tool: AgentTool;
+  toolName: string;
+  toolCallId: string;
+  args: Record<string, unknown>;
+  signal: AbortSignal;
+}
+
+export interface BeforeToolCallResult {
+  block?: boolean;
+  reason?: string;
+  args?: Record<string, unknown>;
+}
+
+export interface AfterToolCallContext extends BeforeToolCallContext {
+  result: ToolExecutionResult;
+  isError: boolean;
+  executionStarted: boolean;
+}
+
+export interface AfterToolCallResult {
+  result?: Partial<ToolExecutionResult>;
+  isError?: boolean;
+  terminate?: boolean;
+}
+
+export interface ToolRuntimeHooks {
+  beforeToolCall?: (
+    context: BeforeToolCallContext,
+  ) => BeforeToolCallResult | Promise<BeforeToolCallResult>;
+  afterToolCall?: (
+    context: AfterToolCallContext,
+  ) => AfterToolCallResult | Promise<AfterToolCallResult>;
+  afterToolOutcome?: (
+    context: AfterToolCallContext,
+  ) => AfterToolCallResult | Promise<AfterToolCallResult>;
 }
 
 export function makeObservation(input: {
@@ -165,6 +212,7 @@ export function toolObservationToEvent(observation: ToolObservation): {
   evidence?: DiscussionEvidence[];
   details?: Record<string, unknown>;
   source: ToolSource;
+  phase?: ToolEventPhase;
 } {
   const eventResult = observation.warnings.length
     ? `${observation.content}\n\n${observation.warnings.join('\n')}`
@@ -182,6 +230,7 @@ export function toolObservationToEvent(observation: ToolObservation): {
     evidence: observation.evidence,
     details: observation.details,
     source: observation.source,
+    phase: 'end',
   };
 }
 
