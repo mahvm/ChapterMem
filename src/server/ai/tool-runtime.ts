@@ -4,6 +4,20 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export type JsonObject = Record<string, JsonValue>;
 
 export type ToolSource = 'builtin' | 'mcp';
+export type ToolCapability =
+  | 'read'
+  | 'network-read'
+  | 'mcp-read'
+  | 'write'
+  | 'network-write'
+  | 'mcp-write';
+
+export const DEFAULT_ALLOWED_TOOL_CAPABILITIES: ToolCapability[] = [
+  'read',
+  'network-read',
+  'mcp-read',
+];
+
 export type ToolStatus = 'ok' | 'empty' | 'warning' | 'error' | 'blocked' | 'skipped' | 'interrupted';
 export type ToolPreExecutionErrorKind =
   | 'argument-validation'
@@ -71,6 +85,7 @@ export interface AgentTool {
   description: string;
   parameters: JsonObject;
   source: ToolSource;
+  capability: ToolCapability;
   execute: (input: ToolExecutionContext & { args: Record<string, unknown> }) => Promise<ToolExecutionResult>;
   prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
   executionMode?: 'sequential' | 'parallel';

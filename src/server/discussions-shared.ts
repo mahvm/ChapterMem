@@ -1,5 +1,14 @@
+export type ToolCapability =
+  | 'read'
+  | 'network-read'
+  | 'mcp-read'
+  | 'write'
+  | 'network-write'
+  | 'mcp-write';
+
 export interface DiscussionToolPolicy {
   allowlist: string[];
+  allowedCapabilities?: ToolCapability[];
   maxRounds: number;
   maxCalls: number;
   repeatNoteAt: number;
@@ -10,6 +19,7 @@ export interface DiscussionToolPolicy {
 
 export const DEFAULT_DISCUSSION_TOOL_POLICY: DiscussionToolPolicy = {
   allowlist: [],
+  allowedCapabilities: ['read', 'network-read', 'mcp-read'],
   maxRounds: 8,
   maxCalls: 20,
   repeatNoteAt: 3,

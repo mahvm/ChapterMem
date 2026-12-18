@@ -5,6 +5,8 @@ export interface McpToolFilterConfig {
   exclude?: string[];
 }
 
+export type McpToolCapability = 'read' | 'write' | 'auto';
+
 export interface McpServerConfig {
   id: string;
   name?: string;
@@ -18,6 +20,9 @@ export interface McpServerConfig {
   /** 旧字段，等价于 toolFilter.include */
   allowlist?: string[];
   toolFilter?: McpToolFilterConfig;
+  /** 远程工具能力声明；未声明时按 name 猜测，保守视为 mcp-read。 */
+  capabilities?: Record<string, McpToolCapability>;
+  defaultCapability?: McpToolCapability;
   connectionTimeoutMs: number;
   requestTimeoutMs: number;
   catalogTtlMs: number;
@@ -124,6 +129,11 @@ export function parseMcpServerConfigs(raw?: string): McpConfigParseResult {
         env: stringMap(row.env),
         prefix: String(row.prefix ?? `${serverId}_`),
         allowlist: stringList(row.allowlist),
+        capabilities: stringMap(row.capabilities) as Record<string, McpToolCapability> | undefined,
+        defaultCapability:
+          row.defaultCapability === 'read' || row.defaultCapability === 'write' || row.defaultCapability === 'auto'
+            ? row.defaultCapability
+            : undefined,
         toolFilter: row.toolFilter && typeof row.toolFilter === 'object'
           ? {
               include: stringList((row.toolFilter as Record<string, unknown>).include),
@@ -155,6 +165,11 @@ export function parseMcpServerConfigs(raw?: string): McpConfigParseResult {
       headers: stringMap(row.headers),
       prefix: String(row.prefix ?? `${serverId}_`),
       allowlist: stringList(row.allowlist),
+      capabilities: stringMap(row.capabilities) as Record<string, McpToolCapability> | undefined,
+      defaultCapability:
+        row.defaultCapability === 'read' || row.defaultCapability === 'write' || row.defaultCapability === 'auto'
+          ? row.defaultCapability
+          : undefined,
       toolFilter: row.toolFilter && typeof row.toolFilter === 'object'
         ? {
             include: stringList((row.toolFilter as Record<string, unknown>).include),

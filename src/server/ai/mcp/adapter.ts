@@ -1,6 +1,7 @@
 import type {
   AgentTool,
   JsonObject,
+  ToolCapability,
   ToolExecutionResult,
   ToolSource,
 } from '../tool-runtime.ts';
@@ -45,6 +46,16 @@ function toolAllowed(config: McpServerConfig, remoteName: string, exposedName: s
   );
 }
 
+function capabilityFor(config: McpServerConfig, remoteName: string): ToolCapability {
+  const declared = config.capabilities?.[remoteName] ?? config.defaultCapability ?? 'auto';
+  if (declared === 'write') return 'mcp-write';
+  if (declared === 'read') return 'mcp-read';
+  if (declared === 'auto' && /\b(write|create|update|delete|remove|put|post|send|submit|edit|set)\b/i.test(remoteName)) {
+    return 'mcp-write';
+  }
+  return 'mcp-read';
+}
+
 function executionDetails(config: McpServerConfig, kind: string, toolCallId: string): Record<string, unknown> {
   return {
     serverId: config.id,
@@ -75,6 +86,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: remote.description || `MCP 工具：${remote.name}`,
           parameters: metadata.inputSchema,
           source,
+          capability: capabilityFor(config, remote.name),
           executionMode: 'parallel',
           execute: async ({ args, signal, toolCallId }): Promise<ToolExecutionResult> => {
             const validationErrors = validateMcpArguments(metadata.inputSchema, args);
@@ -125,6 +137,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: '列出 MCP 服务暴露的资源。',
           parameters: emptyObjectSchema(),
           source,
+          capability: 'mcp-read',
           executionMode: 'parallel',
           execute: async ({ toolCallId }): Promise<ToolExecutionResult> => ({
             content: catalog.resources
@@ -147,6 +160,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: '按 URI 读取 MCP 资源内容。',
           parameters: stringSchema('uri'),
           source,
+          capability: 'mcp-read',
           executionMode: 'parallel',
           execute: async ({ args, signal, toolCallId }): Promise<ToolExecutionResult> => {
             const uri = String(args.uri ?? '').trim();
@@ -173,6 +187,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: '列出 MCP 服务暴露的提示词模板。',
           parameters: emptyObjectSchema(),
           source,
+          capability: 'mcp-read',
           executionMode: 'parallel',
           execute: async ({ toolCallId }): Promise<ToolExecutionResult> => ({
             content: catalog.prompts
@@ -195,6 +210,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: '按名称获取 MCP 提示词模板内容。',
           parameters: stringSchema('name'),
           source,
+          capability: 'mcp-read',
           executionMode: 'parallel',
           execute: async ({ args, signal, toolCallId }): Promise<ToolExecutionResult> => {
             const name = String(args.name ?? '').trim();
