@@ -3,19 +3,13 @@ import { streamChat, type ChatToolCall } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
 import type { AiCallContext } from './ai/client.ts';
 import type { ChatToolDefinition, ChatTurn } from './ai/types.ts';
+import type { ModelCallMeta, ModelMessageEnvelope } from './discussion-model-protocol.ts';
 
-export interface ModelThreadMeta {
-  jobId: string;
-  turnId: string;
-  phase: 'think' | 'finalize';
-  callId: string;
-  inputId: string;
-  outputId: string;
-}
+export type ModelThreadMeta = ModelCallMeta;
 
 interface ModelThreadRequest {
   type: 'stream';
-  requestId: string;
+  envelope: ModelMessageEnvelope;
   meta: ModelThreadMeta;
   options: {
     settings: AiSettings;
@@ -29,12 +23,24 @@ interface ModelThreadRequest {
 
 interface ModelThreadAbort {
   type: 'abort';
-  requestId: string;
+  envelope: ModelMessageEnvelope;
 }
 
 type ModelThreadIncoming = ModelThreadRequest | ModelThreadAbort;
 
 const controllers = new Map<string, AbortController>();
+let outboundSeq = 0;
+
+function envelope(requestId: string, direction: ModelMessageEnvelope['direction']): ModelMessageEnvelope {
+  outboundSeq += 1;
+  return {
+    messageId: `${requestId}:msg:${outboundSeq}`,
+    seq: outboundSeq,
+    requestId,
+    direction,
+    at: Date.now(),
+  };
+}
 
 function annotateToolCalls(calls: ChatToolCall[], meta: ModelThreadMeta): ChatToolCall[] {
   return calls.map((call, index) => ({
@@ -51,29 +57,30 @@ const port = parentPort;
 
 port.on('message', async (message: unknown) => {
   const input = message as ModelThreadIncoming;
-  if (!input || typeof input.type !== 'string') return;
+  if (!input || typeof input.type !== 'string' || !input.envelope?.requestId) return;
+
+  const requestId = input.envelope.requestId;
 
   if (input.type === 'abort') {
-    const controller = controllers.get(input.requestId);
+    const controller = controllers.get(requestId);
     if (controller && !controller.signal.aborted) controller.abort('worker-abort');
     return;
   }
 
   if (input.type !== 'stream') return;
 
-  const { requestId, meta, options } = input;
+  const { meta, options } = input;
   const controller = new AbortController();
   controllers.set(requestId, controller);
 
-  let seq = 0;
+  let deltaSeq = 0;
   let outputChars = 0;
 
   port.postMessage({
     type: 'input',
-    requestId,
+    envelope: envelope(requestId, 'model-to-parent'),
     meta,
     messageCount: options.messages.length,
-    at: Date.now(),
   });
 
   try {
@@ -87,26 +94,24 @@ port.on('message', async (message: unknown) => {
       context: options.context,
       recordCalls: false,
       onReasoning: (text) => {
-        seq += 1;
+        deltaSeq += 1;
         port.postMessage({
           type: 'delta',
-          requestId,
+          envelope: envelope(requestId, 'model-to-parent'),
+          deltaSeq,
           stream: 'reasoning',
-          seq,
           text,
-          at: Date.now(),
         });
       },
       onDelta: (text) => {
-        seq += 1;
+        deltaSeq += 1;
         outputChars += text.length;
         port.postMessage({
           type: 'delta',
-          requestId,
+          envelope: envelope(requestId, 'model-to-parent'),
+          deltaSeq,
           stream: 'text',
-          seq,
           text,
-          at: Date.now(),
         });
       },
     });
@@ -114,20 +119,18 @@ port.on('message', async (message: unknown) => {
     result.toolCalls = annotateToolCalls(result.toolCalls, meta);
     port.postMessage({
       type: 'done',
-      requestId,
+      envelope: envelope(requestId, 'model-to-parent'),
       meta,
       result,
       outputChars,
-      deltaSeq: seq,
-      at: Date.now(),
+      deltaSeq,
     });
   } catch (error) {
     port.postMessage({
       type: 'error',
-      requestId,
+      envelope: envelope(requestId, 'model-to-parent'),
       meta,
       error: error instanceof Error ? error.message : String(error),
-      at: Date.now(),
     });
   } finally {
     controllers.delete(requestId);

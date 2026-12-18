@@ -452,6 +452,9 @@ export type WorkerLifecycleEvent =
       turnId: string;
       phase: 'think' | 'finalize';
       messageCount: number;
+      messageId: string;
+      messageSeq: number;
+      direction: 'parent-to-model' | 'model-to-parent';
     }
   | {
       type: 'model_output';
@@ -463,6 +466,9 @@ export type WorkerLifecycleEvent =
       chars: number;
       toolCalls: number;
       seq: number;
+      messageId: string;
+      messageSeq: number;
+      direction: 'parent-to-model' | 'model-to-parent';
     }
   | {
       type: 'turn_end';
@@ -1535,7 +1541,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       },
       meta,
       {
-        onInput: (messageCount) => {
+        onInput: (messageCount, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_input',
             callId: meta.callId,
@@ -1543,30 +1549,37 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             turnId: meta.turnId,
             phase: meta.phase,
             messageCount,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
           });
         },
-        onReasoning: (piece, seq) => {
+        onReasoning: (piece, seq, envelope) => {
           if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
           logTiming(job.jobId, 'model_thread_reasoning', {
             callId: meta.callId,
             outputId: meta.outputId,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
             seq,
             chars: piece.length,
           });
           handleReasoning(slot, piece, controller);
         },
-        onDelta: (piece, seq) => {
+        onDelta: (piece, seq, envelope) => {
           if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
           stepText += piece;
           logTiming(job.jobId, 'model_thread_output', {
             callId: meta.callId,
             outputId: meta.outputId,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
             seq,
             chars: piece.length,
           });
           handleText(slot, piece, controller);
         },
-        onOutput: (info) => {
+        onOutput: (info, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_output',
             callId: meta.callId,
@@ -1577,6 +1590,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             chars: info.chars,
             toolCalls: info.toolCalls,
             seq: info.deltaSeq,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
           });
         },
       },
@@ -2110,7 +2126,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       },
       meta,
       {
-        onInput: (messageCount) => {
+        onInput: (messageCount, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_input',
             callId: meta.callId,
@@ -2118,31 +2134,38 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             turnId: meta.turnId,
             phase: meta.phase,
             messageCount,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
           });
         },
-        onReasoning: (piece, seq) => {
+        onReasoning: (piece, seq, envelope) => {
           if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
           logTiming(job.jobId, 'model_thread_reasoning', {
             callId: meta.callId,
             outputId: meta.outputId,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
             seq,
             chars: piece.length,
           });
           handleReasoning(slot, piece, controller);
         },
-        onDelta: (piece, seq) => {
+        onDelta: (piece, seq, envelope) => {
           if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
           collected += piece;
           logTiming(job.jobId, 'model_thread_output', {
             callId: meta.callId,
             outputId: meta.outputId,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
             seq,
             chars: piece.length,
           });
           const tail = `${state.finalText}${collected}`.slice(-6000);
           if (detectAssistantOutputLoop(tail)) controller.abort();
         },
-        onOutput: (info) => {
+        onOutput: (info, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_output',
             callId: meta.callId,
@@ -2153,6 +2176,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             chars: info.chars,
             toolCalls: info.toolCalls,
             seq: info.deltaSeq,
+            messageId: envelope.messageId,
+            messageSeq: envelope.seq,
+            direction: envelope.direction,
           });
         },
       },

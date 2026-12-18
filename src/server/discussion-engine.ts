@@ -45,6 +45,9 @@ export type DiscussionEvent =
       turnId: string;
       phase: 'think' | 'finalize';
       messageCount: number;
+      messageId: string;
+      messageSeq: number;
+      direction: 'parent-to-model' | 'model-to-parent';
     }
   | {
       type: 'model_output';
@@ -56,6 +59,9 @@ export type DiscussionEvent =
       chars: number;
       toolCalls: number;
       seq: number;
+      messageId: string;
+      messageSeq: number;
+      direction: 'parent-to-model' | 'model-to-parent';
     }
   | {
       type: 'turn_end';
@@ -612,6 +618,9 @@ async function runDiscussionRoundStreamLocked(
               turnId: event.turnId,
               phase: event.phase,
               messageCount: event.messageCount,
+              messageId: event.messageId,
+              messageSeq: event.messageSeq,
+              direction: event.direction,
             });
             continue;
           }
@@ -626,6 +635,9 @@ async function runDiscussionRoundStreamLocked(
               chars: event.chars,
               toolCalls: event.toolCalls,
               seq: event.seq,
+              messageId: event.messageId,
+              messageSeq: event.messageSeq,
+              direction: event.direction,
             });
             continue;
           }
