@@ -9,6 +9,7 @@ import {
   listAiCallScenes,
 } from '@/server/ai/records';
 import { getSettingsOverview } from '@/server/settings-overview';
+import { getMcpStatus, type McpStatus } from '@/server/ai/mcp/status.ts';
 import { WorkspaceShell } from '../workspace-shell';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -50,6 +51,7 @@ export default async function SettingsPage({
     tokenAgents,
     tokenScenes,
     tokenModels,
+    mcpStatus,
   ] = await Promise.all([
     getAiSettings(),
     getSettingsOverview(),
@@ -59,6 +61,7 @@ export default async function SettingsPage({
     listAiCallAgents(),
     listAiCallScenes(),
     listAiCallModels(),
+    getMcpStatus(),
   ]);
 
   return (
@@ -83,6 +86,7 @@ export default async function SettingsPage({
           taskThinking: settings.taskThinking,
         }}
         presets={PROVIDER_PRESETS}
+        mcpStatus={mcpStatus as McpStatus}
         overview={overview}
         tokenStats={{
           stats: tokenStats,

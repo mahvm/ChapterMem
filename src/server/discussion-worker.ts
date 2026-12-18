@@ -412,11 +412,9 @@ async function buildAgentTools(
     });
   }
 
-  const filteredBuiltins = allowed
-    ? builtinTools.filter((tool) => allowed.has(tool.name))
-    : builtinTools;
   const mcpTools = await listMcpAgentTools();
-  return [...filteredBuiltins, ...mcpTools];
+  const allTools = [...builtinTools, ...mcpTools];
+  return allowed ? allTools.filter((tool) => allowed.has(tool.name)) : allTools;
 }
 
 function toChatToolDefinitions(tools: AgentTool[]): ChatToolDefinition[] {

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { AiSettingsForm } from './AiSettingsForm';
+import type { McpStatus } from '@/server/ai/mcp/status.ts';
 import { ReadAloudSettings } from './ReadAloudSettings';
 import { WritingPreferencesForm } from './WritingPreferencesForm';
 
@@ -136,6 +137,7 @@ function InfoRow({ label, value }: { label: string; value: string | number }) {
 export function SettingsPanel({
   settings,
   presets,
+  mcpStatus,
   overview,
   tokenStats,
 }: {
@@ -149,6 +151,7 @@ export function SettingsPanel({
     taskThinking: boolean;
   };
   presets: Preset[];
+  mcpStatus: McpStatus;
   overview: Overview;
   tokenStats: TokenStats;
 }) {
@@ -256,7 +259,45 @@ export function SettingsPanel({
 
         {active === 'listening' && <ReadAloudSettings />}
 
-        {active === 'model' && <AiSettingsForm {...settings} presets={presets} />}
+        {active === 'model' && (
+          <div className="flex flex-col gap-4">
+            <AiSettingsForm {...settings} presets={presets} />
+            <div className="home-card p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-sm font-medium">MCP 服务状态</h3>
+                <span className="text-[11px] text-zinc-400">
+                  已配置 {mcpStatus.configured} 个
+                </span>
+              </div>
+              {mcpStatus.servers.length === 0 && mcpStatus.diagnostics.length === 0 ? (
+                <p className="text-xs text-zinc-400">
+                  未配置 MCP 服务。设置环境变量 CHAPTERMEM_MCP_SERVERS 后可自动发现知识库工具。
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {mcpStatus.servers.map((server) => (
+                    <div
+                      key={server.id}
+                      className="flex items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800"
+                    >
+                      <span className="font-medium">{server.name}</span>
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        {server.ok
+                          ? `${server.tools} 工具 · ${server.resources} 资源 · ${server.prompts} 提示词${server.stale ? ' · 缓存' : ''}`
+                          : `失败：${server.error ?? '未知错误'}`}
+                      </span>
+                    </div>
+                  ))}
+                  {mcpStatus.diagnostics.map((diagnostic, index) => (
+                    <p key={`${diagnostic.id}-${index}`} className="text-xs text-red-500">
+                      {diagnostic.id}：{diagnostic.message}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {active === 'tokens' && (
           <div className="flex flex-col gap-5">
