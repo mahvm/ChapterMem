@@ -299,8 +299,17 @@ function normalizeWorkerPolicy(policy?: DiscussionToolPolicy): DiscussionToolPol
         ))
     : DEFAULT_ALLOWED_TOOL_CAPABILITIES;
 
+  const allowedSources: ('builtin' | 'mcp')[] = Array.isArray(source.allowedSources)
+    ? source.allowedSources.filter((value): value is 'builtin' | 'mcp' => value === 'builtin' || value === 'mcp')
+    : ['builtin', 'mcp'];
+  const allowedOwners = Array.isArray(source.allowedOwners)
+    ? source.allowedOwners.map(String).filter(Boolean)
+    : undefined;
+
   return {
     allowlist: Array.isArray(source.allowlist) ? source.allowlist.map(String).filter(Boolean) : [],
+    allowedSources,
+    allowedOwners,
     allowedCapabilities,
     maxRounds: Math.max(2, Math.min(50, Math.floor(numberOr(source.maxRounds, 8)))),
     maxCalls: Math.max(4, Math.min(200, Math.floor(numberOr(source.maxCalls, 20)))),
@@ -322,6 +331,8 @@ async function buildAgentTools(
   policy: DiscussionToolPolicy,
 ): Promise<AgentTool[]> {
   const allowedNames = policy.allowlist.length > 0 ? new Set(policy.allowlist) : null;
+  const allowedSources = new Set(policy.allowedSources ?? ['builtin', 'mcp']);
+  const allowedOwners = policy.allowedOwners ? new Set(policy.allowedOwners) : null;
   const allowedCapabilities = new Set(policy.allowedCapabilities ?? DEFAULT_ALLOWED_TOOL_CAPABILITIES);
 
   const builtinTools = buildBuiltinAgentTools({
@@ -333,7 +344,9 @@ async function buildAgentTools(
   const merged = [...builtinTools, ...mcpTools];
 
   return merged.filter((tool) => {
-    if (allowedNames && !allowedNames.has(tool.name)) return false;
+    if (allowedNames && !allowedNames.has(tool.name) && !allowedNames.has(tool.toolId)) return false;
+    if (!allowedSources.has(tool.source)) return false;
+    if (allowedOwners && !allowedOwners.has(tool.owner)) return false;
     return allowedCapabilities.has(tool.capability);
   });
 }
@@ -1629,6 +1642,8 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       description: '不可用工具',
       parameters: { type: 'object', properties: {}, additionalProperties: true },
       source: 'builtin',
+      owner: 'core',
+      toolId: `builtin:core:${toolName}`,
       capability: 'read',
       execute: async ({ args }) => ({
         content: `工具 ${toolName} 不可用`,
@@ -1656,6 +1671,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         details: {
           args,
           toolCallNo,
+          toolSource: toolByName.get(toolName)?.source ?? 'builtin',
+          owner: toolByName.get(toolName)?.owner ?? 'core',
+          toolId: toolByName.get(toolName)?.toolId ?? `builtin:core:${toolName}`,
           capability: toolByName.get(toolName)?.capability ?? 'read',
           processId: slot.processId,
           threadId: modelActor(slot.processId).threadId,
@@ -1923,6 +1941,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       details: {
         ...(toolResult.details ?? {}),
         toolCallNo,
+        toolSource: tool.source,
+        owner: tool.owner,
+        toolId: tool.toolId,
         capability: tool.capability,
         processId: slot.processId,
         threadId: modelActor(slot.processId).threadId,

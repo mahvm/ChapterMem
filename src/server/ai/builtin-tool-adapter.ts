@@ -57,6 +57,8 @@ export function buildBuiltinAgentTools({
     {
       name: 'list_worker_files',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:list_worker_files',
       capability: 'read',
       label: '列出私有资料',
       description: '列出当前智能体自己的资料文件。',
@@ -66,6 +68,8 @@ export function buildBuiltinAgentTools({
     {
       name: 'read_worker_file',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:read_worker_file',
       capability: 'read',
       label: '读取私有资料',
       description: '读取当前智能体私有资料的一个片段。',
@@ -94,6 +98,8 @@ export function buildBuiltinAgentTools({
     {
       name: 'search_worker_files',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:search_worker_files',
       capability: 'read',
       label: '搜索私有资料',
       description: '在当前智能体私有资料中搜索关键词。',
@@ -112,6 +118,8 @@ export function buildBuiltinAgentTools({
     {
       name: 'search_discussion_history',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:search_discussion_history',
       capability: 'read',
       label: '搜索对话历史',
       description:
@@ -131,6 +139,8 @@ export function buildBuiltinAgentTools({
     {
       name: 'web_fetch',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:web_fetch',
       capability: 'network-read',
       label: '抓取网页',
       description: '读取一个网页 URL 的正文，用于查看搜索结果的具体内容。',
@@ -144,6 +154,8 @@ export function buildBuiltinAgentTools({
     tools.push({
       name: 'web_search',
       source: 'builtin',
+      owner: 'core',
+      toolId: 'builtin:core:web_search',
       capability: 'network-read',
       label: '联网搜索',
       description:

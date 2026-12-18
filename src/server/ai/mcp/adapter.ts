@@ -76,7 +76,7 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
       const used = new Set<string>();
 
       for (const remote of catalog.tools) {
-        const exposed = buildSafeToolName(config.name ?? config.id, remote.name, used, config.prefix);
+        const exposed = buildSafeToolName(config.id, remote.name, used, config.prefix);
         if (!toolAllowed(config, remote.name, exposed)) continue;
 
         const metadata = normalizeMcpToolMetadata(remote.inputSchema, remote.outputSchema);
@@ -86,6 +86,8 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           description: remote.description || `MCP 工具：${remote.name}`,
           parameters: metadata.inputSchema,
           source,
+          owner: config.id,
+          toolId: `mcp:${config.id}:${remote.name}`,
           capability: capabilityFor(config, remote.name),
           executionMode: 'parallel',
           execute: async ({ args, signal, toolCallId }): Promise<ToolExecutionResult> => {
@@ -130,9 +132,11 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
       }
 
       if (catalog.resources.length > 0) {
-        const listName = buildSafeToolName(config.name ?? config.id, 'resources_list', used, config.prefix);
+        const listName = buildSafeToolName(config.id, 'resources_list', used, config.prefix);
         tools.push({
           name: listName,
+          owner: config.id,
+          toolId: `mcp:${config.id}:resources_list`,
           label: `${config.name ?? config.id} · 资源列表`,
           description: '列出 MCP 服务暴露的资源。',
           parameters: emptyObjectSchema(),
@@ -153,9 +157,11 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           }),
         });
 
-        const readName = buildSafeToolName(config.name ?? config.id, 'resources_read', used, config.prefix);
+        const readName = buildSafeToolName(config.id, 'resources_read', used, config.prefix);
         tools.push({
           name: readName,
+          owner: config.id,
+          toolId: `mcp:${config.id}:resources_read`,
           label: `${config.name ?? config.id} · 读取资源`,
           description: '按 URI 读取 MCP 资源内容。',
           parameters: stringSchema('uri'),
@@ -180,9 +186,11 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
       }
 
       if (catalog.prompts.length > 0) {
-        const listName = buildSafeToolName(config.name ?? config.id, 'prompts_list', used, config.prefix);
+        const listName = buildSafeToolName(config.id, 'prompts_list', used, config.prefix);
         tools.push({
           name: listName,
+          owner: config.id,
+          toolId: `mcp:${config.id}:prompts_list`,
           label: `${config.name ?? config.id} · 提示词列表`,
           description: '列出 MCP 服务暴露的提示词模板。',
           parameters: emptyObjectSchema(),
@@ -203,9 +211,11 @@ export async function listMcpAgentTools(): Promise<AgentTool[]> {
           }),
         });
 
-        const getName = buildSafeToolName(config.name ?? config.id, 'prompts_get', used, config.prefix);
+        const getName = buildSafeToolName(config.id, 'prompts_get', used, config.prefix);
         tools.push({
           name: getName,
+          owner: config.id,
+          toolId: `mcp:${config.id}:prompts_get`,
           label: `${config.name ?? config.id} · 获取提示词`,
           description: '按名称获取 MCP 提示词模板内容。',
           parameters: stringSchema('name'),

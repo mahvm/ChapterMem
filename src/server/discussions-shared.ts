@@ -8,6 +8,8 @@ export type ToolCapability =
 
 export interface DiscussionToolPolicy {
   allowlist: string[];
+  allowedSources?: ('builtin' | 'mcp')[];
+  allowedOwners?: string[];
   allowedCapabilities?: ToolCapability[];
   maxRounds: number;
   maxCalls: number;
@@ -19,6 +21,7 @@ export interface DiscussionToolPolicy {
 
 export const DEFAULT_DISCUSSION_TOOL_POLICY: DiscussionToolPolicy = {
   allowlist: [],
+  allowedSources: ['builtin', 'mcp'],
   allowedCapabilities: ['read', 'network-read', 'mcp-read'],
   maxRounds: 8,
   maxCalls: 20,

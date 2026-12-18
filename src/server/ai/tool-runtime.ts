@@ -85,6 +85,8 @@ export interface AgentTool {
   description: string;
   parameters: JsonObject;
   source: ToolSource;
+  owner: string;
+  toolId: string;
   capability: ToolCapability;
   execute: (input: ToolExecutionContext & { args: Record<string, unknown> }) => Promise<ToolExecutionResult>;
   prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;

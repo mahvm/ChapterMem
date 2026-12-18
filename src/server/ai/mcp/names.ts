@@ -16,13 +16,11 @@ export function buildSafeToolName(
   serverName: string,
   remoteName: string,
   used: Set<string>,
-  prefix?: string,
+  _prefix?: string,
 ): string {
   const server = sanitizeToolFragment(serverName).slice(0, MAX_PREFIX_LENGTH);
   const remote = sanitizeToolFragment(remoteName).slice(0, MAX_TOOL_NAME_LENGTH - server.length - 2);
-  const base = prefix
-    ? `${sanitizeToolFragment(prefix).replace(/-$/u, '')}_${remote}`
-    : `${server}${TOOL_NAME_SEPARATOR}${remote}`;
+  const base = `${server}${TOOL_NAME_SEPARATOR}${remote}`;
 
   let candidate = base.slice(0, MAX_TOOL_NAME_LENGTH);
   let suffix = 2;
