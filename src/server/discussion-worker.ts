@@ -1230,6 +1230,7 @@ const AgentStateSchema = z.object({
   continuationRequired: z.boolean(),
   reflectionAttempt: z.number(),
   reflectionReason: z.string(),
+  internalReflection: z.string(),
   repetitionStopped: z.boolean(),
   finalReason: z.string(),
   finalAttempt: z.number(),
@@ -1594,6 +1595,19 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     slot.lifecycleEvents.push({ type: 'turn_start', turnIndex, turnId });
 
     const meta = nextModelMeta({ ...state, turnIndex, turnId }, 'think');
+    const callTurns = [...(state.turns as ChatTurn[])];
+    if (state.internalReflection.trim()) {
+      callTurns.push({
+        role: 'system',
+        content: [
+          '## Internal Reflection',
+          '这是上一轮完成度反思的内部反馈，仅用于指导你本次如何修正；不要把它当作用户讨论内容，不要在正文中复述它。',
+          `反馈：${state.internalReflection.trim()}`,
+          '请据此立即调用需要的工具，或给出完整最终结论。不要再次输出阶段汇报。',
+        ].join('\n'),
+      });
+    }
+
     let stepText = '';
     const streamStartedAt = Date.now();
     let firstReasoningMs: number | null = null;
@@ -1602,7 +1616,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     const result = await streamChatInThread(
       {
         settings: job.settings,
-        messages: state.turns as ChatTurn[],
+        messages: callTurns,
         signal: controller.signal,
         disableThinking: job.disableThinking,
         tools,
@@ -1713,6 +1727,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         lastOutputId: meta.outputId,
         lastStopReason: stopReason,
         continuationRequired,
+        internalReflection: '',
         phase: 'reflect',
       };
     }
@@ -1735,6 +1750,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       lastOutputId: meta.outputId,
       lastStopReason: stopReason,
       continuationRequired,
+      internalReflection: '',
       step: state.step + 1,
       phase: 'act',
     };
@@ -2197,22 +2213,20 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       if (!reflection.complete) {
         const canContinue =
           state.reflectionAttempt < 2 && state.step < maxRounds && !controller.signal.aborted;
-        slot.warning = `完成度反思：${reflection.reason}`;
+        const candidate = state.finalText.trim().slice(0, 2000);
+        const feedback = [
+          `上一轮候选正文：${candidate}`,
+          '完成度反思结论：这不是最终答案。',
+          `具体原因：${reflection.reason}`,
+          '下一步要求：如果仍有工具未验证或工具结果未返回，立即发起对应 tool_calls；如果工具都已验证完成，直接给出完整最终结论。不要再次输出“继续验证/还剩工具”这类阶段汇报。',
+        ].join('\n');
 
         if (canContinue) {
           return {
-            turns: [
-              ...(state.turns as ChatTurn[]),
-              {
-                role: 'system' as const,
-                content:
-                  `完成度反思判定上一条正文尚未结束：${reflection.reason}。` +
-                  '请不要把阶段汇报当最终答案；立即继续执行必要的工具验证，或直接给出完整最终结论。',
-              },
-            ],
             finalText: '',
             reflectionAttempt: state.reflectionAttempt + 1,
             reflectionReason: reflection.reason,
+            internalReflection: feedback,
             continuationRequired: true,
             step: state.step + 1,
             phase: 'think',
@@ -2223,6 +2237,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
           phase: 'finalize',
           finalReason: `上一条正文尚未完成：${reflection.reason}。请基于已有信息给出最终回答。`,
           continuationRequired: false,
+          internalReflection: '',
         };
       }
 
@@ -2233,6 +2248,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         phase: 'end',
         continuationRequired: false,
         reflectionReason: reflection.reason,
+        internalReflection: '',
       };
     }
 
@@ -2488,6 +2504,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       continuationRequired: false,
       reflectionAttempt: 0,
       reflectionReason: '',
+      internalReflection: '',
       repetitionStopped: false,
       repeatStopped: false,
       budgetExhausted: false,
