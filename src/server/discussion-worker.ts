@@ -2237,6 +2237,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     .addEdge(START, 'think')
     .addConditionalEdges('think', (state: AgentState) => state.phase, {
       act: 'act',
+      reflect: 'reflect',
       finalize: 'finalize',
       end: END,
     })

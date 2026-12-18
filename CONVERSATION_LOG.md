@@ -1627,3 +1627,8 @@ query="玄幻小说开篇钩子写法"
 ## 384 — 2026-12-18 15:53:02 CST
 
 嗯，对，补充进去吧。
+
+## 385 — 2026-12-18 16:06:24 CST
+
+嗯，为什么剧情讨论返回：调用失败：Branch condition returned unknown or null destination
+这个错误？
