@@ -8,13 +8,28 @@ import {
 } from './ai/client.ts';
 import type { AiSettings } from './ai/settings.ts';
 import {
+  immediateObservation,
+  makeObservation,
+  observationToTurnMessage,
+  toolObservationToEvent,
+  type AgentTool,
+  type DiscussionEvidence,
+  type DiscussionToolPolicy,
+  type JsonObject,
+  type JsonValue,
+  type ToolExecutionContext,
+  type ToolExecutionResult,
+  type ToolObservation,
+  type ToolStatus,
+} from './ai/tool-runtime.ts';
+import { listMcpAgentTools } from './ai/mcp/adapter.ts';
+import {
   listManifestFiles,
   readAgentChunk,
   readAgentFileRange,
   readAgentFileText,
   readAgentHistoryEvents,
 } from './agent-files.ts';
-import type { DiscussionEvidence, DiscussionToolPolicy } from './discussions.ts';
 
 export interface DiscussionSearchConfig {
   enabled: boolean;
@@ -64,7 +79,7 @@ export interface DiscussionWorkerJob {
   toolPolicy?: DiscussionToolPolicy;
 }
 
-export type ToolStatus = 'ok' | 'empty' | 'warning' | 'error' | 'blocked';
+export type { ToolStatus } from './ai/tool-runtime.ts';
 
 export interface ToolEvent {
   name: string;
@@ -78,23 +93,6 @@ export interface ToolEvent {
   evidence?: DiscussionEvidence[];
   details?: Record<string, unknown>;
 }
-
-interface ToolExecutionResult {
-  content: string;
-  summary: string;
-  ok: boolean;
-  status?: ToolStatus;
-  evidence?: DiscussionEvidence[];
-  details?: Record<string, unknown>;
-}
-
-interface ToolExecutionContext {
-  toolCallId: string;
-  evidence: DiscussionEvidence[];
-}
-
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
-type JsonObject = Record<string, JsonValue>;
 
 function addEvidence(
   ctx: ToolExecutionContext,
@@ -176,20 +174,6 @@ function validateJsonValue(
   }
 
   return [];
-}
-
-interface AgentTool {
-  name: string;
-  label: string;
-  description: string;
-  parameters: JsonObject;
-  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
-  execute: (input: {
-    args: Record<string, unknown>;
-    signal: AbortSignal;
-    toolCallId: string;
-    evidence: DiscussionEvidence[];
-  }) => Promise<ToolExecutionResult>;
 }
 
 function jsonSchema(type: 'object', properties: JsonObject, required: string[] = []): JsonObject {
@@ -317,11 +301,15 @@ function collectEvidence(
   return created;
 }
 
-function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy): AgentTool[] {
+async function buildAgentTools(
+  job: DiscussionWorkerJob,
+  policy: DiscussionToolPolicy,
+): Promise<AgentTool[]> {
   const allowed = policy.allowlist.length > 0 ? new Set(policy.allowlist) : null;
-  const toolList: AgentTool[] = [
+  const builtinTools: AgentTool[] = [
     {
       name: 'list_worker_files',
+      source: 'builtin',
       label: '列出私有资料',
       description: '列出当前智能体自己的资料文件。',
       parameters: jsonSchema('object', {}),
@@ -330,6 +318,7 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
     },
     {
       name: 'read_worker_file',
+      source: 'builtin',
       label: '读取私有资料',
       description: '读取当前智能体私有资料的一个片段。',
       parameters: jsonSchema(
@@ -354,6 +343,7 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
     },
     {
       name: 'search_worker_files',
+      source: 'builtin',
       label: '搜索私有资料',
       description: '在当前智能体私有资料中搜索关键词。',
       parameters: jsonSchema(
@@ -371,6 +361,7 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
     },
     {
       name: 'search_discussion_history',
+      source: 'builtin',
       label: '搜索对话历史',
       description:
         '在当前讨论的完整历史中搜索关键词。当前上下文只显示最近一段历史；用这个工具可以找回被截断的早先对话。',
@@ -389,6 +380,7 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
     },
     {
       name: 'web_fetch',
+      source: 'builtin',
       label: '抓取网页',
       description: '读取一个网页 URL 的正文，用于查看搜索结果的具体内容。',
       parameters: jsonSchema(
@@ -403,8 +395,9 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
   ];
 
   if (job.search.enabled && job.search.provider !== 'none') {
-    toolList.push({
-      name: 'web_search',
+    builtinTools.push({
+      name: 'web_search' as const,
+      source: 'builtin',
       label: '联网搜索',
       description:
         '联网搜索。返回标题、URL 和摘要；必要时可继续调用 web_fetch 读取 URL，或再次调用 web_search 换关键词验证。',
@@ -413,13 +406,17 @@ function buildAgentTools(job: DiscussionWorkerJob, policy: DiscussionToolPolicy)
         { query: { type: 'string', minLength: 1 } },
         ['query'],
       ),
-      prepareArguments: (args) => normalizeString(args, 'query'),
-      execute: async ({ args, signal }) =>
+      prepareArguments: (args: Record<string, unknown>) => normalizeString(args, 'query'),
+      execute: async ({ args, signal }: ToolExecutionContext & { args: Record<string, unknown> }) =>
         executeReadOnlyTool('web_search', args, job, signal, policy),
     });
   }
 
-  return allowed ? toolList.filter((tool) => allowed.has(tool.name)) : toolList;
+  const filteredBuiltins = allowed
+    ? builtinTools.filter((tool) => allowed.has(tool.name))
+    : builtinTools;
+  const mcpTools = await listMcpAgentTools();
+  return [...filteredBuiltins, ...mcpTools];
 }
 
 function toChatToolDefinitions(tools: AgentTool[]): ChatToolDefinition[] {
@@ -1253,54 +1250,20 @@ interface AgentGraphDeps {
   finalizationAttempts: number;
 }
 
-interface PendingToolResult {
-  call: ChatToolCall;
-  name: string;
-  args: Record<string, unknown>;
-  result: ToolExecutionResult;
-  started: number;
-  status: ToolStatus;
-  warnings: string[];
-  code?: string;
-}
-
 function pushToolEventAndTurn(
   state: AgentState,
   slot: SlotState,
-  input: PendingToolResult,
+  observation: ToolObservation,
 ): ChatTurn[] {
-  const eventResult = input.warnings.length
-    ? `${input.result.content}\n\n${input.warnings.join('\n')}`
-    : input.result.content;
-
-  slot.toolEvents.push({
-    name: input.name,
-    summary: `${summarizeArgs(input.args)}`.trim(),
-    result: eventResult.slice(0, 160),
-    ok: input.result.ok,
-    durationMs: Date.now() - input.started,
-    status: input.status,
-    code: input.code,
-    toolCallId: input.call.id,
-    evidence: input.result.evidence ?? [],
-    details: input.result.details ?? {},
-  });
-
-  return [...state.turns, {
-    role: 'tool',
-    tool_call_id: input.call.id,
-    content: JSON.stringify({
-      ok: input.result.ok,
-      status: input.status,
-      code: input.code ?? null,
-      name: input.name,
-      summary: input.result.summary,
-      content: input.result.content,
-      warnings: input.warnings,
-      evidence: (input.result.evidence ?? []).map((item) => item.id),
-      details: input.result.details ?? {},
-    }),
-  }];
+  slot.toolEvents.push(toolObservationToEvent(observation));
+  return [
+    ...state.turns,
+    {
+      role: 'tool',
+      tool_call_id: observation.toolCallId,
+      content: observationToTurnMessage(observation),
+    },
+  ];
 }
 
 function buildAgentGraph(deps: AgentGraphDeps) {
@@ -1424,20 +1387,18 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       content: string,
       status: ToolStatus,
       code: string,
-    ): PendingToolResult => ({
-      call,
-      name: toolName,
-      args,
-      started,
-      status,
-      code,
-      warnings: [],
-      result: {
-        ok: false,
-        summary: `阻断 ${toolName}`,
-        content,
-      },
-    });
+    ): ToolObservation =>
+      immediateObservation({
+        index: totalToolCalls - 1,
+        toolCallId: call.id,
+        name: toolName,
+        source: 'builtin',
+        message: content,
+        status,
+        code,
+        startedAt: started,
+        details: { args },
+      });
 
     if (state.repeatStopped) {
       return {
@@ -1570,6 +1531,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     }
 
     collectEvidence(toolName, preparedArgs, toolResult, {
+      signal: controller.signal,
       toolCallId: call.id,
       evidence: evidenceLedger,
       policy,
@@ -1588,15 +1550,15 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     return {
       pendingToolCalls: state.pendingToolCalls.slice(1),
-      pendingToolResult: {
-        call,
+      pendingToolResult: makeObservation({
+        index: totalToolCalls - 1,
+        toolCallId: call.id,
         name: toolName,
-        args,
-        result: toolResult,
-        started,
-        status,
+        source: tool.source,
+        result: { ...toolResult, status },
+        startedAt: started,
         warnings,
-      },
+      }),
       evidenceLedger,
       totalToolCalls,
       repeatCount,
@@ -1607,8 +1569,8 @@ function buildAgentGraph(deps: AgentGraphDeps) {
   };
 
   const observeNode = (state: AgentState): Partial<AgentState> => {
-    const result = state.pendingToolResult as PendingToolResult | null;
-    const turns = result ? pushToolEventAndTurn(state, slot, result) : state.turns;
+    const observation = state.pendingToolResult as ToolObservation | null;
+    const turns = observation ? pushToolEventAndTurn(state, slot, observation) : state.turns;
     return { turns, pendingToolResult: null, phase: 'reflect' };
   };
 
@@ -1749,7 +1711,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
     });
 
     const policy = normalizeWorkerPolicy(job.toolPolicy);
-    const agentTools = buildAgentTools(job, policy);
+    const agentTools = await buildAgentTools(job, policy);
     const tools = toChatToolDefinitions(agentTools);
     const toolByName = new Map(agentTools.map((tool) => [tool.name, tool]));
 
