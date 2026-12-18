@@ -1,8 +1,12 @@
 import { cache } from 'react';
 import { getDb, nowIso } from '../db.ts';
 import { writeSql } from '../db-writer.ts';
+import type { ProviderApi } from './types.ts';
+
+export type AiApiMode = ProviderApi | 'auto';
 
 export interface AiSettings {
+  api?: AiApiMode;
   baseUrl: string;
   model: string;
   apiKey: string | null;
@@ -66,6 +70,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 ];
 
 const DEFAULTS: AiSettings = {
+  api: 'auto',
   baseUrl: PROVIDER_PRESETS[0].baseUrl,
   model: PROVIDER_PRESETS[0].model,
   apiKey: null,
@@ -76,10 +81,22 @@ const DEFAULTS: AiSettings = {
   taskThinking: false,
 };
 
+function normalizeApiMode(value: unknown): AiApiMode {
+  if (
+    value === 'openai-completions' ||
+    value === 'anthropic-messages' ||
+    value === 'ollama-native'
+  ) {
+    return value;
+  }
+  return 'auto';
+}
+
 function ensureTable(): void {
   getDb().exec(`
     CREATE TABLE IF NOT EXISTS ai_settings (
       id             INTEGER PRIMARY KEY CHECK (id = 1),
+      api            TEXT NOT NULL DEFAULT 'auto',
       base_url       TEXT NOT NULL,
       model          TEXT NOT NULL,
       api_key        TEXT,
@@ -96,6 +113,9 @@ function ensureTable(): void {
   const columns = getDb().prepare('PRAGMA table_info(ai_settings)').all() as {
     name: string;
   }[];
+  if (!columns.some((c) => c.name === 'api')) {
+    getDb().exec("ALTER TABLE ai_settings ADD COLUMN api TEXT NOT NULL DEFAULT 'auto'");
+  }
   if (!columns.some((c) => c.name === 'max_output_tokens')) {
     getDb().exec(
       'ALTER TABLE ai_settings ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT -1',
@@ -125,6 +145,7 @@ export const getAiSettings = cache(async (): Promise<AiSettings> => {
   if (!row) return { ...DEFAULTS };
 
   return {
+    api: normalizeApiMode(row.api),
     baseUrl: String(row.base_url),
     model: String(row.model),
     apiKey: row.api_key === null ? null : String(row.api_key),
@@ -143,11 +164,12 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
   ensureTable();
   await writeSql(
     `INSERT INTO ai_settings
-       (id, base_url, model, api_key, context_budget,
+       (id, api, base_url, model, api_key, context_budget,
         model_context_limit, model_context_source,
         max_output_tokens, task_thinking, updated_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
+       api = excluded.api,
        base_url = excluded.base_url,
        model = excluded.model,
        api_key = excluded.api_key,
@@ -158,6 +180,7 @@ export async function saveAiSettings(input: AiSettings): Promise<void> {
        task_thinking = excluded.task_thinking,
        updated_at = excluded.updated_at`,
     [
+      normalizeApiMode(input.api),
       input.baseUrl,
       input.model,
       input.apiKey,

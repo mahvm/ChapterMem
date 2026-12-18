@@ -9,6 +9,13 @@ export async function saveAiSettingsAction(
   _prev: SettingsState,
   formData: FormData,
 ): Promise<SettingsState> {
+  const apiRaw = String(formData.get('api') ?? 'auto').trim();
+  const api =
+    apiRaw === 'openai-completions' ||
+    apiRaw === 'anthropic-messages' ||
+    apiRaw === 'ollama-native'
+      ? apiRaw
+      : 'auto';
   const baseUrl = String(formData.get('baseUrl') ?? '').trim();
   const model = String(formData.get('model') ?? '').trim();
   const apiKeyInput = String(formData.get('apiKey') ?? '').trim();
@@ -41,6 +48,7 @@ export async function saveAiSettingsAction(
   const apiKey = clearApiKey ? null : apiKeyInput || previous.apiKey;
 
   await saveAiSettings({
+    api,
     baseUrl,
     model,
     apiKey,

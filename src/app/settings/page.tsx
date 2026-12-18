@@ -74,6 +74,7 @@ export default async function SettingsPage({
 
       <SettingsPanel
         settings={{
+          api: settings.api ?? 'auto',
           baseUrl: settings.baseUrl,
           model: settings.model,
           hasApiKey: Boolean(settings.apiKey),

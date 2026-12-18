@@ -32,6 +32,7 @@ const inputClass =
   'w-full rounded-lg border border-zinc-200 bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800';
 
 export function AiSettingsForm({
+  api = 'auto',
   baseUrl,
   model,
   hasApiKey,
@@ -40,6 +41,7 @@ export function AiSettingsForm({
   taskThinking,
   presets,
 }: {
+  api?: 'auto' | 'openai-completions' | 'anthropic-messages' | 'ollama-native';
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
@@ -67,6 +69,16 @@ export function AiSettingsForm({
 
   return (
     <form action={action} className="flex flex-col gap-5">
+      <label className="flex flex-col gap-1.5">
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">模型 API 协议</span>
+        <select name="api" defaultValue={api} className={inputClass}>
+          <option value="auto">自动探测（兼容旧配置）</option>
+          <option value="openai-completions">OpenAI Completions（/v1/chat/completions）</option>
+          <option value="anthropic-messages">Anthropic Messages（/anthropic/v1/messages）</option>
+          <option value="ollama-native">Ollama Native（/api/chat）</option>
+        </select>
+      </label>
+
       <label className="flex flex-col gap-1.5">
         <span className="text-xs text-zinc-500 dark:text-zinc-400">服务商预设</span>
         <select

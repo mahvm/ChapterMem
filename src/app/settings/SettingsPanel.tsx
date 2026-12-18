@@ -140,6 +140,7 @@ export function SettingsPanel({
   tokenStats,
 }: {
   settings: {
+    api?: 'auto' | 'openai-completions' | 'anthropic-messages' | 'ollama-native';
     baseUrl: string;
     model: string;
     hasApiKey: boolean;
