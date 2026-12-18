@@ -242,6 +242,15 @@ export function DiscussionPanel({
 
           const type = String(event.type ?? '');
 
+          if (
+            type === 'round' ||
+            type === 'turn_start' ||
+            type === 'turn_end' ||
+            type === 'done'
+          ) {
+            continue;
+          }
+
           if (type === 'system' && typeof event.content === 'string') {
             addLocalMessage({
               id: nextLocalId(),

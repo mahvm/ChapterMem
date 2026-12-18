@@ -441,8 +441,6 @@ export interface WorkerOutputChunk {
 }
 
 export type WorkerLifecycleEvent =
-  | { type: 'agent_start' }
-  | { type: 'agent_end'; reason: 'done' | 'error' | 'stopped' }
   | { type: 'turn_start'; turnIndex: number; turnId: string }
   | {
       type: 'turn_end';
@@ -457,11 +455,9 @@ interface SlotState {
   generation: string;
   status: WorkerState;
   buffer: WorkerOutputChunk[];
-  pending: string[];
   resultText: string;
   error: string | null;
   leased: boolean;
-  released: boolean;
   leaseEnded: boolean;
   reasoningTail: string;
   textTail: string;
@@ -518,8 +514,7 @@ type WorkerOutgoing =
       toolEvents: ToolEvent[];
       lifecycleEvents: WorkerLifecycleEvent[];
       awaitingTool: boolean;
-    }
-  | { type: 'run_ack'; jobId: string; generation: string };
+    };
 
 const slots = new Map<string, SlotState>();
 const controllers = new Map<string, AbortController>();
@@ -689,8 +684,6 @@ function endLease(
   if (!slot.leased || slot.leaseEnded) return;
   slot.leaseEnded = true;
   slot.leased = false;
-
-  if (status !== 'yielded') slot.released = true;
 
   send({
     type: 'leased_end',
@@ -1497,12 +1490,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       onDelta: (piece) => {
         if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
         stepText += piece;
-        handleText(slot, piece, controller, () => {
-          slot.lifecycleEvents.push({
-            type: 'agent_end',
-            reason: 'error',
-          });
-        });
+        handleText(slot, piece, controller);
       },
       context: {
         scene: 'discussion',
@@ -2243,7 +2231,7 @@ function detectAssistantOutputLoop(tail: string): string | null {
   return null;
 }
 
-function handleText(slot: SlotState, piece: string, controller: AbortController, onStop?: () => void): void {
+function handleText(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
   emitWorkerText(slot, piece);
   slot.textTail = (slot.textTail + piece).slice(-6000);
@@ -2254,7 +2242,6 @@ function handleText(slot: SlotState, piece: string, controller: AbortController,
   slot.error = `检测到正文异常：${reason}，已停止该成员的模型请求；本轮其他成员继续`;
   slot.status = 'error';
   controller.abort();
-  onStop?.();
   maybeRelease(slot);
 }
 
@@ -2432,11 +2419,9 @@ process.on('message', (message: unknown) => {
       generation: input.job.owner?.generation ?? input.job.jobId,
       status: 'running',
       buffer: [],
-      pending: [],
       resultText: '',
       error: null,
       leased: false,
-      released: false,
       leaseEnded: false,
       reasoningTail: '',
       textTail: '',
@@ -2448,11 +2433,6 @@ process.on('message', (message: unknown) => {
     };
     slots.set(input.job.jobId, slot);
     void run(input.job, slot);
-    send({
-      type: 'run_ack',
-      jobId: input.job.jobId,
-      generation: input.job.owner?.generation ?? input.job.jobId,
-    });
     return;
   }
 
