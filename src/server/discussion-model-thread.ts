@@ -1,9 +1,12 @@
 import { parentPort } from 'node:worker_threads';
 import { streamChat, type ChatToolCall } from './ai/client.ts';
-import type { AiSettings } from './ai/settings.ts';
 import type { AiCallContext } from './ai/client.ts';
+import type { AiSettings } from './ai/settings.ts';
 import type { ChatToolDefinition, ChatTurn } from './ai/types.ts';
-import type { ModelCallMeta, ModelMessageEnvelope } from './discussion-model-protocol.ts';
+import type {
+  ModelCallMeta,
+  ModelMessageEnvelope,
+} from './ai/model-protocol.ts';
 
 export type ModelThreadMeta = ModelCallMeta;
 
@@ -31,13 +34,54 @@ type ModelThreadIncoming = ModelThreadRequest | ModelThreadAbort;
 const controllers = new Map<string, AbortController>();
 let outboundSeq = 0;
 
-function envelope(requestId: string, direction: ModelMessageEnvelope['direction']): ModelMessageEnvelope {
+function envelope(
+  meta: ModelCallMeta,
+  requestId: string,
+  kind: string,
+  direction: ModelMessageEnvelope['direction'],
+): ModelMessageEnvelope {
   outboundSeq += 1;
+  const source =
+    direction === 'thread-to-main'
+      ? {
+          processId: meta.processId,
+          threadId: meta.threadId,
+          agentId: meta.agentId,
+          role: meta.role,
+        }
+      : {
+          processId: meta.processId,
+          threadId: `${meta.processId}:main`,
+          agentId: `${meta.jobId}:worker-main`,
+          role: 'worker-main',
+        };
+  const target =
+    direction === 'thread-to-main'
+      ? {
+          processId: meta.processId,
+          threadId: `${meta.processId}:main`,
+          agentId: `${meta.jobId}:worker-main`,
+          role: 'worker-main',
+        }
+      : {
+          processId: meta.processId,
+          threadId: meta.threadId,
+          agentId: meta.agentId,
+          role: meta.role,
+        };
+
   return {
     messageId: `${requestId}:msg:${outboundSeq}`,
     seq: outboundSeq,
+    generation: meta.generation,
+    jobId: meta.jobId,
+    runId: meta.callId,
+    turnId: meta.turnId,
     requestId,
+    kind,
     direction,
+    source,
+    target,
     at: Date.now(),
   };
 }
@@ -78,7 +122,7 @@ port.on('message', async (message: unknown) => {
 
   port.postMessage({
     type: 'input',
-    envelope: envelope(requestId, 'model-to-parent'),
+    envelope: envelope(meta, requestId, 'model_input', 'thread-to-main'),
     meta,
     messageCount: options.messages.length,
   });
@@ -97,7 +141,7 @@ port.on('message', async (message: unknown) => {
         deltaSeq += 1;
         port.postMessage({
           type: 'delta',
-          envelope: envelope(requestId, 'model-to-parent'),
+          envelope: envelope(meta, requestId, 'reasoning_delta', 'thread-to-main'),
           deltaSeq,
           stream: 'reasoning',
           text,
@@ -108,7 +152,7 @@ port.on('message', async (message: unknown) => {
         outputChars += text.length;
         port.postMessage({
           type: 'delta',
-          envelope: envelope(requestId, 'model-to-parent'),
+          envelope: envelope(meta, requestId, 'text_delta', 'thread-to-main'),
           deltaSeq,
           stream: 'text',
           text,
@@ -119,7 +163,7 @@ port.on('message', async (message: unknown) => {
     result.toolCalls = annotateToolCalls(result.toolCalls, meta);
     port.postMessage({
       type: 'done',
-      envelope: envelope(requestId, 'model-to-parent'),
+      envelope: envelope(meta, requestId, 'model_output', 'thread-to-main'),
       meta,
       result,
       outputChars,
@@ -128,7 +172,7 @@ port.on('message', async (message: unknown) => {
   } catch (error) {
     port.postMessage({
       type: 'error',
-      envelope: envelope(requestId, 'model-to-parent'),
+      envelope: envelope(meta, requestId, 'model_error', 'thread-to-main'),
       meta,
       error: error instanceof Error ? error.message : String(error),
     });

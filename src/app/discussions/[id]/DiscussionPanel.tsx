@@ -243,6 +243,7 @@ export function DiscussionPanel({
           const type = String(event.type ?? '');
 
           if (
+            type === 'thread_agent_register' ||
             type === 'round' ||
             type === 'turn_start' ||
             type === 'turn_end' ||

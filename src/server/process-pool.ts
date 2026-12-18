@@ -10,8 +10,15 @@ import type {
 type WorkerState = 'idle' | 'running' | 'done' | 'error';
 type FinishStatus = 'done' | 'error';
 
+let processSeq = 0;
+function nextProcessId(): string {
+  processSeq += 1;
+  return `P${String(processSeq).padStart(6, '0')}`;
+}
+
 interface PollResult {
   type: 'poll_result';
+  processId?: string;
   jobId: string;
   generation: string;
   cursor: number;
@@ -27,6 +34,7 @@ interface PollResult {
 
 interface LeaseEnd {
   type: 'leased_end';
+  processId?: string;
   jobId: string;
   generation: string;
   status: 'done' | 'error' | 'yielded';
@@ -40,6 +48,7 @@ interface LeaseEnd {
 
 interface Slot {
   index: number;
+  processId: string;
   child: ChildProcess | null;
   current: RunningJob | null;
   handlers: PoolHandlers | null;
@@ -166,6 +175,7 @@ class DiscussionProcessPool {
     if (this.slots.length > 0) return;
     this.slots = Array.from({ length: poolSize() }, (_, index) => ({
       index,
+      processId: '',
       child: null,
       current: null,
       handlers: null,
@@ -178,6 +188,7 @@ class DiscussionProcessPool {
   private spawn(slot: Slot): ChildProcess {
     if (slot.child) return slot.child;
 
+    slot.processId = nextProcessId();
     const child = spawn(process.execPath, [WORKER_PATH], {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
       env: { ...process.env, CHAPTERMEM_NO_DB: '1' },
@@ -189,6 +200,7 @@ class DiscussionProcessPool {
         | (LeaseEnd & { type: 'leased_end' })
         | {
             type: 'leased_delta';
+            processId?: string;
             jobId: string;
             generation: string;
             chunk: WorkerOutputChunk;
@@ -199,6 +211,14 @@ class DiscussionProcessPool {
         typeof poll?.generation === 'string' &&
         expectedGeneration &&
         poll.generation !== expectedGeneration
+      ) {
+        return;
+      }
+
+      if (
+        typeof poll?.processId === 'string' &&
+        slot.processId &&
+        poll.processId !== slot.processId
       ) {
         return;
       }
@@ -366,9 +386,10 @@ class DiscussionProcessPool {
 
   private send(slot: Slot, message: Record<string, unknown>): void {
     const child = this.spawn(slot);
+    const payload = { ...message, processId: slot.processId };
     child.ref();
     child.channel?.ref();
-    child.send(message, (error: Error | null) => {
+    child.send(payload, (error: Error | null) => {
       if (error) this.rejectWaiter(slot, error);
     });
   }
@@ -384,7 +405,7 @@ class DiscussionProcessPool {
     slot.onFree = onFree;
     slot.waiter = null;
     job.startedAt = Date.now();
-    this.send(slot, { type: 'run', job: job.payload });
+    this.send(slot, { type: 'run', processId: slot.processId, job: job.payload });
   }
 
   private poll(slot: Slot, job: RunningJob): Promise<PollResult> {
@@ -403,6 +424,7 @@ class DiscussionProcessPool {
       slot.waiter = { jobId: job.id, resolve, reject, timer };
       this.send(slot, {
         type: 'poll',
+        processId: slot.processId,
         jobId: job.id,
         generation: job.generation,
         cursor: job.cursor,
@@ -457,6 +479,7 @@ class DiscussionProcessPool {
 
       this.send(slot, {
         type: 'grant',
+        processId: slot.processId,
         jobId: job.id,
         generation: job.generation,
         cursor: job.cursor,
@@ -470,7 +493,12 @@ class DiscussionProcessPool {
   private abort(slot: Slot, job: RunningJob): void {
     if (!slot.child || slot.child.exitCode !== null || slot.child.signalCode !== null) return;
     try {
-      slot.child.send({ type: 'abort', jobId: job.id, generation: job.generation });
+      slot.child.send({
+        type: 'abort',
+        processId: slot.processId,
+        jobId: job.id,
+        generation: job.generation,
+      });
     } catch {
       // 子进程可能已经退出
     }

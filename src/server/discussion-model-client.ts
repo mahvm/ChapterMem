@@ -9,9 +9,10 @@ import type {
 import type {
   ModelCallMeta,
   ModelMessageEnvelope,
-} from './discussion-model-protocol.ts';
+  ModelThreadRegistration,
+} from './ai/model-protocol.ts';
 
-export type { ModelCallMeta, ModelMessageEnvelope } from './discussion-model-protocol.ts';
+export type { ModelCallMeta, ModelMessageEnvelope } from './ai/model-protocol.ts';
 
 interface ModelStreamOptions {
   settings: AiSettings;
@@ -31,6 +32,7 @@ interface ModelStreamCallbacks {
     info: { stopReason: string; chars: number; toolCalls: number; deltaSeq: number },
     envelope: ModelMessageEnvelope,
   ) => void;
+  onRegister?: (registration: ModelThreadRegistration) => void;
 }
 
 interface PendingCall {
@@ -45,6 +47,7 @@ let worker: Worker | null = null;
 let requestSeq = 0;
 let outboundSeq = 0;
 const pending = new Map<string, PendingCall>();
+const registrations = new Set<string>();
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -56,13 +59,34 @@ function cleanup(requestId: string): void {
   pending.delete(requestId);
 }
 
-function outboundEnvelope(requestId: string): ModelMessageEnvelope {
+function outboundEnvelope(
+  meta: ModelCallMeta,
+  requestId: string,
+  kind: string,
+): ModelMessageEnvelope {
   outboundSeq += 1;
   return {
     messageId: `${requestId}:msg:${outboundSeq}`,
     seq: outboundSeq,
+    generation: meta.generation,
+    jobId: meta.jobId,
+    runId: meta.callId,
+    turnId: meta.turnId,
     requestId,
-    direction: 'parent-to-model',
+    kind,
+    direction: 'main-to-thread',
+    source: {
+      processId: meta.processId,
+      threadId: `${meta.processId}:main`,
+      agentId: `${meta.jobId}:worker-main`,
+      role: 'worker-main',
+    },
+    target: {
+      processId: meta.processId,
+      threadId: meta.threadId,
+      agentId: meta.agentId,
+      role: meta.role,
+    },
     at: Date.now(),
   };
 }
@@ -156,6 +180,22 @@ export async function streamChatInThread(
   callbacks: ModelStreamCallbacks = {},
 ): Promise<StreamResult> {
   const activeWorker = ensureWorker();
+
+  const registrationKey = `${meta.generation}:${meta.threadId}:${meta.agentId}`;
+  if (!registrations.has(registrationKey)) {
+    registrations.add(registrationKey);
+    callbacks.onRegister?.({
+      processId: meta.processId,
+      threadId: meta.threadId,
+      agentId: meta.agentId,
+      role: meta.role,
+      accepts: ['model_stream_request', 'abort'],
+      emits: ['model_input', 'text_delta', 'reasoning_delta', 'model_output', 'tool_call_intent', 'model_error'],
+      generation: meta.generation,
+      jobId: meta.jobId,
+    });
+  }
+
   requestSeq += 1;
   const requestId = `${meta.callId}:${requestSeq}`;
 
@@ -163,7 +203,7 @@ export async function streamChatInThread(
     const abortListener = () => {
       activeWorker.postMessage({
         type: 'abort',
-        envelope: outboundEnvelope(requestId),
+        envelope: outboundEnvelope(meta, requestId, 'abort'),
       });
     };
 
@@ -180,7 +220,7 @@ export async function streamChatInThread(
 
     activeWorker.postMessage({
       type: 'stream',
-      envelope: outboundEnvelope(requestId),
+      envelope: outboundEnvelope(meta, requestId, 'model_stream_request'),
       meta,
       options: {
         settings: options.settings,

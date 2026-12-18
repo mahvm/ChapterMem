@@ -27,6 +27,7 @@ import {
 const SKIP_PATTERN = /^[（(]?(本轮)?无补充[）)]?[。.!！]?$/;
 
 export type DiscussionEvent =
+  | { type: 'thread_agent_register'; registration: unknown }
   | { type: 'round'; roundNo: number }
   | { type: 'system'; content: string }
   | {
@@ -47,7 +48,12 @@ export type DiscussionEvent =
       messageCount: number;
       messageId: string;
       messageSeq: number;
-      direction: 'parent-to-model' | 'model-to-parent';
+      direction: 'main-to-thread' | 'thread-to-main' | 'thread-to-thread' | 'process-to-main';
+      processId: string;
+      generation: string;
+      kind: string;
+      source: unknown;
+      target?: unknown;
     }
   | {
       type: 'model_output';
@@ -61,7 +67,12 @@ export type DiscussionEvent =
       seq: number;
       messageId: string;
       messageSeq: number;
-      direction: 'parent-to-model' | 'model-to-parent';
+      direction: 'main-to-thread' | 'thread-to-main' | 'thread-to-thread' | 'process-to-main';
+      processId: string;
+      generation: string;
+      kind: string;
+      source: unknown;
+      target?: unknown;
     }
   | {
       type: 'turn_end';
@@ -575,6 +586,8 @@ async function runDiscussionRoundStreamLocked(
     }
   }
 
+  const threadAgents = new Map<string, unknown>();
+
   await discussionProcessPool.runBatch(
     jobs,
     {
@@ -606,6 +619,24 @@ async function runDiscussionRoundStreamLocked(
       },
       onLifecycleEvents: async (jobId, events) => {
         for (const event of events) {
+          if (event.type === 'thread_agent_register') {
+            const registration = event.registration as {
+              processId?: string;
+              threadId?: string;
+              agentId?: string;
+            };
+            if (registration?.processId && registration.threadId) {
+              threadAgents.set(
+                `${registration.processId}:${registration.threadId}:${registration.agentId ?? ''}`,
+                registration,
+              );
+            }
+            emit({
+              type: 'thread_agent_register',
+              registration: event.registration,
+            });
+            continue;
+          }
           if (event.type === 'turn_start') {
             emit({ type: 'turn_start', turnIndex: event.turnIndex, turnId: event.turnId });
             continue;
@@ -621,6 +652,11 @@ async function runDiscussionRoundStreamLocked(
               messageId: event.messageId,
               messageSeq: event.messageSeq,
               direction: event.direction,
+              processId: event.processId,
+              generation: event.generation,
+              kind: event.kind,
+              source: event.source,
+              target: event.target,
             });
             continue;
           }
@@ -638,6 +674,11 @@ async function runDiscussionRoundStreamLocked(
               messageId: event.messageId,
               messageSeq: event.messageSeq,
               direction: event.direction,
+              processId: event.processId,
+              generation: event.generation,
+              kind: event.kind,
+              source: event.source,
+              target: event.target,
             });
             continue;
           }

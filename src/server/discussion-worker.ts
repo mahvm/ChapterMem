@@ -9,6 +9,12 @@ import {
   streamChatInThread,
   type ModelCallMeta,
 } from './discussion-model-client.ts';
+import {
+  mainActor,
+  modelActor,
+  type ActorAddress,
+  type ThreadAgentRegistration,
+} from './agent-address.ts';
 import type { AiSettings } from './ai/settings.ts';
 import {
   immediateObservation,
@@ -444,6 +450,7 @@ export interface WorkerOutputChunk {
 }
 
 export type WorkerLifecycleEvent =
+  | { type: 'thread_agent_register'; registration: ThreadAgentRegistration }
   | { type: 'turn_start'; turnIndex: number; turnId: string }
   | {
       type: 'model_input';
@@ -454,7 +461,12 @@ export type WorkerLifecycleEvent =
       messageCount: number;
       messageId: string;
       messageSeq: number;
-      direction: 'parent-to-model' | 'model-to-parent';
+      direction: 'main-to-thread' | 'thread-to-main' | 'thread-to-thread' | 'process-to-main';
+      processId: string;
+      generation: string;
+      kind: string;
+      source: ActorAddress;
+      target?: ActorAddress;
     }
   | {
       type: 'model_output';
@@ -468,7 +480,12 @@ export type WorkerLifecycleEvent =
       seq: number;
       messageId: string;
       messageSeq: number;
-      direction: 'parent-to-model' | 'model-to-parent';
+      direction: 'main-to-thread' | 'thread-to-main' | 'thread-to-thread' | 'process-to-main';
+      processId: string;
+      generation: string;
+      kind: string;
+      source: ActorAddress;
+      target?: ActorAddress;
     }
   | {
       type: 'turn_end';
@@ -479,6 +496,7 @@ export type WorkerLifecycleEvent =
     };
 
 interface SlotState {
+  processId: string;
   jobId: string;
   generation: string;
   status: WorkerState;
@@ -497,10 +515,11 @@ interface SlotState {
 }
 
 type WorkerIncoming =
-  | { type: 'run'; job: DiscussionWorkerJob }
-  | { type: 'poll'; jobId: string; cursor: number; generation?: string }
+  | { type: 'run'; processId?: string; job: DiscussionWorkerJob }
+  | { type: 'poll'; processId?: string; jobId: string; cursor: number; generation?: string }
   | {
       type: 'grant';
+      processId?: string;
       jobId: string;
       cursor: number;
       generation?: string;
@@ -508,11 +527,12 @@ type WorkerIncoming =
       maxMs?: number;
       maxChunks?: number;
     }
-  | { type: 'abort'; jobId: string; generation?: string };
+  | { type: 'abort'; processId?: string; jobId: string; generation?: string };
 
 type WorkerOutgoing =
   | {
       type: 'poll_result';
+      processId: string;
       jobId: string;
       generation: string;
       cursor: number;
@@ -527,12 +547,14 @@ type WorkerOutgoing =
     }
   | {
       type: 'leased_delta';
+      processId: string;
       jobId: string;
       generation: string;
       chunk: WorkerOutputChunk;
     }
   | {
       type: 'leased_end';
+      processId: string;
       jobId: string;
       generation: string;
       status: 'done' | 'error' | 'yielded';
@@ -547,8 +569,16 @@ type WorkerOutgoing =
 const slots = new Map<string, SlotState>();
 const controllers = new Map<string, AbortController>();
 
-function send(message: WorkerOutgoing): void {
-  if (process.send) process.send(message);
+type WorkerOutgoingInput = WorkerOutgoing extends infer T
+  ? T extends WorkerOutgoing
+    ? Omit<T, 'processId'>
+    : never
+  : never;
+
+function send(message: WorkerOutgoingInput): void {
+  if (!process.send) return;
+  const slot = slots.get(message.jobId);
+  process.send({ ...message, processId: slot?.processId ?? 'P000000' });
 }
 
 function estimateTokens(text: string): number {
@@ -1477,10 +1507,16 @@ function buildAgentGraph(deps: AgentGraphDeps) {
   ): ModelCallMeta => {
     const seq = state.modelCallSeq + 1;
     const callId = `${job.jobId}:m:${seq}`;
+    const actor = modelActor(slot.processId);
     return {
       jobId: job.jobId,
+      generation: slot.generation,
+      processId: slot.processId,
       turnId: state.turnId,
       phase,
+      threadId: actor.threadId,
+      agentId: actor.agentId,
+      role: actor.role,
       callId,
       inputId: `${callId}:in`,
       outputId: `${callId}:out`,
@@ -1541,6 +1577,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       },
       meta,
       {
+        onRegister: (registration) => {
+          slot.lifecycleEvents.push({ type: 'thread_agent_register', registration });
+        },
         onInput: (messageCount, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_input',
@@ -1552,6 +1591,11 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             messageId: envelope.messageId,
             messageSeq: envelope.seq,
             direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
           });
         },
         onReasoning: (piece, seq, envelope) => {
@@ -1593,6 +1637,11 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             messageId: envelope.messageId,
             messageSeq: envelope.seq,
             direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
           });
         },
       },
@@ -1699,6 +1748,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         details: {
           args,
           toolCallNo,
+          processId: slot.processId,
+          threadId: modelActor(slot.processId).threadId,
+          agentId: modelActor(slot.processId).agentId,
           modelCallId: state.lastModelCallId,
           inputId: state.lastInputId,
           outputId: state.lastOutputId,
@@ -1962,6 +2014,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       details: {
         ...(toolResult.details ?? {}),
         toolCallNo,
+        processId: slot.processId,
+        threadId: modelActor(slot.processId).threadId,
+        agentId: modelActor(slot.processId).agentId,
         modelCallId: state.lastModelCallId,
         inputId: state.lastInputId,
         outputId: state.lastOutputId,
@@ -2126,6 +2181,9 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       },
       meta,
       {
+        onRegister: (registration) => {
+          slot.lifecycleEvents.push({ type: 'thread_agent_register', registration });
+        },
         onInput: (messageCount, envelope) => {
           slot.lifecycleEvents.push({
             type: 'model_input',
@@ -2137,6 +2195,11 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             messageId: envelope.messageId,
             messageSeq: envelope.seq,
             direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
           });
         },
         onReasoning: (piece, seq, envelope) => {
@@ -2179,6 +2242,11 @@ function buildAgentGraph(deps: AgentGraphDeps) {
             messageId: envelope.messageId,
             messageSeq: envelope.seq,
             direction: envelope.direction,
+            processId: envelope.source.processId,
+            generation: envelope.generation,
+            kind: envelope.kind,
+            source: envelope.source,
+            target: envelope.target,
           });
         },
       },
@@ -2608,6 +2676,7 @@ process.on('message', (message: unknown) => {
 
   if (input.type === 'run' && input.job) {
     const slot: SlotState = {
+      processId: String(input.processId ?? 'P000000'),
       jobId: input.job.jobId,
       generation: input.job.owner?.generation ?? input.job.jobId,
       status: 'running',
