@@ -1495,3 +1495,11 @@ query="玄幻小说开篇钩子写法"
 ## 351 — 2026-12-18 09:05:35 CST
 
 嗯，这个 ai/client.ts 里按接口类型手动分流太简陋了，你看看openclaw的设计，参考一下，这都是通用代码的。
+
+## 352 — 2026-12-18 09:26:45 CST
+
+嗯，这些ProviderPlugin 大 hook 表 auth profile / OAuth / fallback chain model catalog 自动发现 rate limit gate 复杂 telemetry为什么不实现？
+
+## 353 — 2026-12-18 09:32:38 CST
+
+嗯，model catalog 自动发现还是很有用的，帮我加上，用户不喜欢每次自己手输模型名称与链接。
