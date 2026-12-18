@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   DiscussionWorkerJob,
   ToolEvent,
+  WorkerLifecycleEvent,
   WorkerOutputChunk,
 } from './discussion-worker.ts';
 
@@ -20,6 +21,7 @@ interface PollResult {
   error: string | null;
   warning: string | null;
   toolEvents: ToolEvent[];
+  lifecycleEvents: WorkerLifecycleEvent[];
   awaitingTool: boolean;
 }
 
@@ -32,6 +34,7 @@ interface LeaseEnd {
   error: string | null;
   warning: string | null;
   toolEvents: ToolEvent[];
+  lifecycleEvents: WorkerLifecycleEvent[];
   awaitingTool: boolean;
 }
 
@@ -83,6 +86,7 @@ export interface PoolHandlers {
   onReasoning?: (jobId: string, text: string) => void | Promise<void>;
   onWarning?: (jobId: string, warning: string) => void | Promise<void>;
   onToolEvents?: (jobId: string, events: ToolEvent[]) => void | Promise<void>;
+  onLifecycleEvents?: (jobId: string, events: WorkerLifecycleEvent[]) => void | Promise<void>;
   onDone: (jobId: string, text: string) => void | Promise<void>;
   onError: (jobId: string, error: string) => void | Promise<void>;
 }
@@ -605,6 +609,10 @@ class DiscussionProcessPool {
           await safeHandler(() => handlers.onToolEvents?.(job.id, result.toolEvents));
         }
 
+        if (result.lifecycleEvents.length > 0) {
+          await safeHandler(() => handlers.onLifecycleEvents?.(job.id, result.lifecycleEvents));
+        }
+
         if (result.status === 'idle') {
           await this.finishJob(slot, job, 'error', result.error || '任务不存在');
           progressed = true;
@@ -661,6 +669,10 @@ class DiscussionProcessPool {
 
           if (ended.toolEvents.length > 0) {
             await safeHandler(() => handlers.onToolEvents?.(job.id, ended.toolEvents));
+          }
+
+          if (ended.lifecycleEvents.length > 0) {
+            await safeHandler(() => handlers.onLifecycleEvents?.(job.id, ended.lifecycleEvents));
           }
 
           if (ended.status === 'yielded') {

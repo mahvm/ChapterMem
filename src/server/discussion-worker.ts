@@ -440,6 +440,18 @@ export interface WorkerOutputChunk {
   text: string;
 }
 
+export type WorkerLifecycleEvent =
+  | { type: 'agent_start' }
+  | { type: 'agent_end'; reason: 'done' | 'error' | 'stopped' }
+  | { type: 'turn_start'; turnIndex: number; turnId: string }
+  | {
+      type: 'turn_end';
+      turnIndex: number;
+      turnId: string;
+      stopReason: string;
+      continuationRequired: boolean;
+    };
+
 interface SlotState {
   jobId: string;
   generation: string;
@@ -452,9 +464,11 @@ interface SlotState {
   released: boolean;
   leaseEnded: boolean;
   reasoningTail: string;
+  textTail: string;
   loopDetected: boolean;
   warning: string | null;
   toolEvents: ToolEvent[];
+  lifecycleEvents: WorkerLifecycleEvent[];
   awaitingTool: boolean;
 }
 
@@ -484,6 +498,7 @@ type WorkerOutgoing =
       error: string | null;
       warning: string | null;
       toolEvents: ToolEvent[];
+      lifecycleEvents: WorkerLifecycleEvent[];
       awaitingTool: boolean;
     }
   | {
@@ -501,6 +516,7 @@ type WorkerOutgoing =
       error: string | null;
       warning: string | null;
       toolEvents: ToolEvent[];
+      lifecycleEvents: WorkerLifecycleEvent[];
       awaitingTool: boolean;
     }
   | { type: 'run_ack'; jobId: string; generation: string };
@@ -685,6 +701,7 @@ function endLease(
     error: slot.error,
     warning: slot.warning,
     toolEvents: drainToolEvents(slot),
+    lifecycleEvents: drainLifecycleEvents(slot),
     awaitingTool: slot.awaitingTool,
   });
 
@@ -1232,6 +1249,11 @@ const AgentStateSchema = z.object({
   repeatStopped: z.boolean(),
   budgetExhausted: z.boolean(),
   batchTerminated: z.boolean(),
+  turnIndex: z.number(),
+  turnId: z.string(),
+  lastStopReason: z.enum(['stop', 'tool_use', 'length', 'incomplete', 'error', 'aborted']).nullable(),
+  continuationRequired: z.boolean(),
+  repetitionStopped: z.boolean(),
   finalReason: z.string(),
   finalAttempt: z.number(),
   finalText: z.string(),
@@ -1312,6 +1334,7 @@ function emitToolProgress(input: {
     error: null,
     warning: null,
     toolEvents: drainToolEvents(input.slot),
+    lifecycleEvents: drainLifecycleEvents(input.slot),
     awaitingTool: true,
   });
 }
@@ -1451,6 +1474,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       };
     }
 
+    const turnIndex = state.turnIndex + 1;
+    const turnId = `${job.jobId}:turn:${turnIndex}`;
+    slot.lifecycleEvents.push({ type: 'turn_start', turnIndex, turnId });
+
     let stepText = '';
     const streamStartedAt = Date.now();
     let firstReasoningMs: number | null = null;
@@ -1470,7 +1497,12 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       onDelta: (piece) => {
         if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
         stepText += piece;
-        emitWorkerText(slot, piece);
+        handleText(slot, piece, controller, () => {
+          slot.lifecycleEvents.push({
+            type: 'agent_end',
+            reason: 'error',
+          });
+        });
       },
       context: {
         scene: 'discussion',
@@ -1490,12 +1522,18 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     });
 
     const pendingToolCalls = result.toolCalls.filter((call) => call?.function?.name);
+    const stopReason = result.stopReason;
+    const continuationRequired = result.incomplete || result.truncated;
+
     if (pendingToolCalls.length === 0) {
-      const answer = (result.text || stepText).trim();
-      slot.resultText = answer;
-      slot.status = 'done';
-      maybeRelease(slot);
-      return { finalText: answer, phase: 'end' };
+      return {
+        finalText: (result.text || stepText).trim(),
+        turnIndex,
+        turnId,
+        lastStopReason: stopReason,
+        continuationRequired,
+        phase: 'reflect',
+      };
     }
 
     return {
@@ -1508,6 +1546,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         },
       ],
       pendingToolCalls,
+      turnIndex,
+      turnId,
+      lastStopReason: stopReason,
+      continuationRequired,
       step: state.step + 1,
       phase: 'act',
     };
@@ -1858,7 +1900,23 @@ function buildAgentGraph(deps: AgentGraphDeps) {
   };
 
   const reflectNode = async (state: AgentState): Promise<Partial<AgentState>> => {
+    slot.lifecycleEvents.push({
+      type: 'turn_end',
+      turnIndex: state.turnIndex,
+      turnId: state.turnId,
+      stopReason: state.lastStopReason ?? 'stop',
+      continuationRequired:
+        state.continuationRequired || state.pendingToolCalls.length > 0,
+    });
+
     if (slot.status !== 'running' || controller.signal.aborted) {
+      return { ...skipPendingToolCalls(state), phase: 'end' };
+    }
+
+    if (state.repetitionStopped) {
+      slot.resultText = '检测到正文重复输出，已停止本轮生成。';
+      slot.status = 'done';
+      maybeRelease(slot);
       return { ...skipPendingToolCalls(state), phase: 'end' };
     }
     if (state.batchTerminated) {
@@ -1885,14 +1943,41 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       };
     }
     if (state.pendingToolCalls.length > 0) return { phase: 'act' };
+
+    if (state.lastStopReason === 'length' || state.lastStopReason === 'incomplete') {
+      const reason =
+        state.lastStopReason === 'length'
+          ? '模型输出达到上限，可能被截断。'
+          : '模型输出流未正常结束。';
+      return {
+        phase: 'finalize',
+        finalReason: `${reason}请基于已生成内容给出简短、完整的可见回答；不要声称已验证未验证的信息。`,
+        continuationRequired: false,
+      };
+    }
+
+    if (state.continuationRequired && state.step < maxRounds) {
+      return { phase: 'think', continuationRequired: false };
+    }
+
     if (state.step >= maxRounds) {
       return {
         ...skipPendingToolCalls(state),
         phase: 'finalize',
         finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
+        continuationRequired: false,
       };
     }
-    return { phase: 'think' };
+
+    const answer = state.finalText.trim();
+    if (answer) {
+      slot.resultText = answer;
+      slot.status = 'done';
+      maybeRelease(slot);
+      return { phase: 'end', continuationRequired: false };
+    }
+
+    return { phase: 'finalize', finalReason: '模型未产生可见正文，请基于已有信息给出最终回答。' };
   };
 
   const finalizeNode = async (state: AgentState): Promise<Partial<AgentState>> => {
@@ -1921,6 +2006,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       onDelta: (piece) => {
         if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
         collected += piece;
+        const tail = `${state.finalText}${collected}`.slice(-6000);
+        if (detectAssistantOutputLoop(tail)) {
+          controller.abort();
+        }
       },
       context: {
         scene: 'discussion',
@@ -2056,6 +2145,11 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       repeatCount: 0,
       lastSignature: '',
       lastToolName: '',
+      turnIndex: 0,
+      turnId: `${job.jobId}:turn:0`,
+      lastStopReason: null,
+      continuationRequired: false,
+      repetitionStopped: false,
       repeatStopped: false,
       budgetExhausted: false,
       batchTerminated: false,
@@ -2132,6 +2226,38 @@ function detectReasoningLoop(tail: string): string | null {
   return detectSymbolLoop(tail) ?? detectRepeatedSentence(tail);
 }
 
+function detectAssistantOutputLoop(tail: string): string | null {
+  const normalized = normalizeSentence(tail);
+  if (normalized.length < 30) return null;
+
+  const counts = new Map<string, number>();
+  for (let size = 8; size <= 40; size += 4) {
+    for (let index = 0; index + size <= normalized.length; index += size) {
+      const chunk = normalized.slice(index, index + size);
+      counts.set(chunk, (counts.get(chunk) ?? 0) + 1);
+    }
+  }
+  for (const count of counts.values()) {
+    if (count >= 8) return '正文出现明显重复输出';
+  }
+  return null;
+}
+
+function handleText(slot: SlotState, piece: string, controller: AbortController, onStop?: () => void): void {
+  if (slot.status !== 'running' || slot.loopDetected) return;
+  emitWorkerText(slot, piece);
+  slot.textTail = (slot.textTail + piece).slice(-6000);
+  const reason = detectAssistantOutputLoop(slot.textTail);
+  if (!reason) return;
+
+  slot.loopDetected = true;
+  slot.error = `检测到正文异常：${reason}，已停止该成员的模型请求；本轮其他成员继续`;
+  slot.status = 'error';
+  controller.abort();
+  onStop?.();
+  maybeRelease(slot);
+}
+
 function handleReasoning(slot: SlotState, piece: string, controller: AbortController): void {
   if (slot.status !== 'running' || slot.loopDetected) return;
 
@@ -2154,6 +2280,12 @@ function drainToolEvents(slot: SlotState): ToolEvent[] {
   return events;
 }
 
+function drainLifecycleEvents(slot: SlotState): WorkerLifecycleEvent[] {
+  const events = slot.lifecycleEvents;
+  slot.lifecycleEvents = [];
+  return events;
+}
+
 function generationFor(jobId: string): string {
   const slot = slots.get(jobId);
   return slot?.generation ?? jobId;
@@ -2173,6 +2305,7 @@ function handlePoll(jobId: string, cursor: number, expectedGeneration?: string):
       error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
+      lifecycleEvents: [],
       awaitingTool: false,
     });
     return;
@@ -2192,6 +2325,7 @@ function handlePoll(jobId: string, cursor: number, expectedGeneration?: string):
     error: slot.error,
     warning,
     toolEvents: drainToolEvents(slot),
+    lifecycleEvents: drainLifecycleEvents(slot),
     awaitingTool: slot.awaitingTool,
   });
 }
@@ -2215,6 +2349,7 @@ function handleGrant(
       error: slot ? '任务代次不匹配' : '任务不存在',
       warning: null,
       toolEvents: [],
+      lifecycleEvents: [],
       awaitingTool: slot?.awaitingTool ?? false,
     });
     return;
@@ -2304,9 +2439,11 @@ process.on('message', (message: unknown) => {
       released: false,
       leaseEnded: false,
       reasoningTail: '',
+      textTail: '',
       loopDetected: false,
       warning: null,
       toolEvents: [],
+      lifecycleEvents: [],
       awaitingTool: false,
     };
     slots.set(input.job.jobId, slot);

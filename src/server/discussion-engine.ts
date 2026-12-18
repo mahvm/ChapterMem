@@ -37,6 +37,14 @@ export type DiscussionEvent =
     }
   | { type: 'agent_delta'; messageId: number; text: string }
   | { type: 'agent_reasoning'; messageId: number; text: string }
+  | { type: 'turn_start'; turnIndex: number; turnId: string }
+  | {
+      type: 'turn_end';
+      turnIndex: number;
+      turnId: string;
+      stopReason: string;
+      continuationRequired: boolean;
+    }
   | {
       type: 'agent_done';
       messageId: number;
@@ -522,6 +530,14 @@ async function runDiscussionRoundStreamLocked(
         content,
         status: aborted ? 'stopped' : 'error',
       });
+
+      if (aborted && member) {
+        const notice =
+          `成员「${member.agent.name}」上一轮已停止；已执行的工具可能部分生效，` +
+          '后续讨论不要假设它已经完成全部动作。';
+        await appendSystemNotice(sessionId, notice);
+        emit({ type: 'system', content: notice });
+      }
       return;
     }
 
@@ -564,6 +580,24 @@ async function runDiscussionRoundStreamLocked(
 
         await appendSystemNotice(sessionId, content);
         emit({ type: 'system', content });
+      },
+      onLifecycleEvents: async (jobId, events) => {
+        for (const event of events) {
+          if (event.type === 'turn_start') {
+            emit({ type: 'turn_start', turnIndex: event.turnIndex, turnId: event.turnId });
+            continue;
+          }
+          if (event.type === 'turn_end') {
+            emit({
+              type: 'turn_end',
+              turnIndex: event.turnIndex,
+              turnId: event.turnId,
+              stopReason: event.stopReason,
+              continuationRequired: event.continuationRequired,
+            });
+            continue;
+          }
+        }
       },
       onToolEvents: async (jobId, events) => {
         const member = memberByJob.get(jobId);
