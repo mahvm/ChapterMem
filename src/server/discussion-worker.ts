@@ -1,3 +1,5 @@
+import { END, START, StateGraph } from '@langchain/langgraph';
+import { z } from 'zod';
 import {
   streamChat,
   type ChatToolCall,
@@ -1217,449 +1219,598 @@ function logTiming(jobId: string, phase: string, fields: Record<string, unknown>
   console.log(`[worker-timing] job=${jobId} phase=${phase} ${JSON.stringify(fields)}`);
 }
 
-async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
-  const controller = new AbortController();
-  controllers.set(job.jobId, controller);
+const AgentStateSchema = z.object({
+  turns: z.array(z.any()),
+  pendingToolCalls: z.array(z.any()),
+  pendingToolResult: z.any(),
+  evidenceLedger: z.array(z.any()),
+  step: z.number(),
+  totalToolCalls: z.number(),
+  repeatCount: z.number(),
+  lastSignature: z.string(),
+  lastToolName: z.string(),
+  repeatStopped: z.boolean(),
+  budgetExhausted: z.boolean(),
+  finalReason: z.string(),
+  finalAttempt: z.number(),
+  finalText: z.string(),
+  phase: z.enum(['think', 'act', 'observe', 'reflect', 'finalize', 'end']),
+});
 
-  const buildStartedAt = Date.now();
-  const turns = await buildTurns(job);
-  logTiming(job.jobId, 'buildTurns', {
-    ms: Date.now() - buildStartedAt,
-    files: job.files.length,
-    pinned: job.pinnedMaterials?.length ?? 0,
-    historyChars: job.history.length,
+type AgentState = z.infer<typeof AgentStateSchema>;
+
+interface AgentGraphDeps {
+  job: DiscussionWorkerJob;
+  slot: SlotState;
+  controller: AbortController;
+  tools: ChatToolDefinition[];
+  toolByName: Map<string, AgentTool>;
+  policy: DiscussionToolPolicy;
+  maxRounds: number;
+  maxToolCalls: number;
+  repeatNoteAt: number;
+  repeatStopAt: number;
+  finalizationAttempts: number;
+}
+
+interface PendingToolResult {
+  call: ChatToolCall;
+  name: string;
+  args: Record<string, unknown>;
+  result: ToolExecutionResult;
+  started: number;
+  status: ToolStatus;
+  warnings: string[];
+  code?: string;
+}
+
+function pushToolEventAndTurn(
+  state: AgentState,
+  slot: SlotState,
+  input: PendingToolResult,
+): ChatTurn[] {
+  const eventResult = input.warnings.length
+    ? `${input.result.content}\n\n${input.warnings.join('\n')}`
+    : input.result.content;
+
+  slot.toolEvents.push({
+    name: input.name,
+    summary: `${summarizeArgs(input.args)}`.trim(),
+    result: eventResult.slice(0, 160),
+    ok: input.result.ok,
+    durationMs: Date.now() - input.started,
+    status: input.status,
+    code: input.code,
+    toolCallId: input.call.id,
+    evidence: input.result.evidence ?? [],
+    details: input.result.details ?? {},
   });
 
-  const policy = normalizeWorkerPolicy(job.toolPolicy);
-  const agentTools = buildAgentTools(job, policy);
-  const tools = toChatToolDefinitions(agentTools);
-  const toolByName = new Map(agentTools.map((tool) => [tool.name, tool]));
-  const evidenceLedger: DiscussionEvidence[] = [];
-
-  const maxRounds = policy.maxRounds;
-  const maxToolCalls = policy.maxCalls;
-  const repeatNoteAt = policy.repeatNoteAt;
-  const repeatStopAt = policy.repeatStopAt;
-  const finalizationAttempts = policy.finalizationAttempts;
-
-  const toolInstruction = [
-    '## Execution Bias',
-    '- 只做用户要求的一件事；在当前任务范围内复用已有授权。遵守用户指令、技能门槛、安全规则和工具策略。',
-    '- 工具可访问不等于用户授权。读取和核查保持只读；不要做未要求的外部、破坏性、不可逆或隐私敏感动作。',
-    '- 常规且可逆的细节自行决定；有重大未定选择时询问用户，同时继续做不依赖该选择的部分。',
-    '- 对弱查询、空结果或不可信结果，必须换不同查询词或不同来源重试。可变事实必须实时核查。',
-    '- 每次工具调用后判断是否新增证据。不要用完全相同的参数重复调用。',
-    '- 工具调用预算耗尽时，停止调用工具，基于已有证据给最终回答；明确区分已验证、未验证和无法确认。',
-    '- 工具执行失败且未成功重试时，不得宣称完成，必须说明失败和未完成部分。',
-    '- 最终判断必须基于证据。长任务中先给简短进度，然后继续执行。',
-    '- 工具通过标准 tool_calls 发起，结果会以 tool 消息返回。需要外部资料时调用 web_search；需要看某个结果详情时调用 web_fetch。',
-    '- 不要尝试写文件、删除、数据库修改等写操作；这些工具没有开放。',
-  ].join('\n');
-
-  turns.splice(1, 0, { role: 'system', content: toolInstruction });
-
-  let totalToolCalls = 0;
-  let lastSignature = '';
-  let lastToolName = '';
-  let repeatCount = 0;
-  let repeatStopped = false;
-  let budgetExhausted = false;
-
-  const pushToolResult = (input: {
-    call: ChatToolCall;
-    name: string;
-    args: Record<string, unknown>;
-    result: ToolExecutionResult;
-    started: number;
-    status: ToolStatus;
-    warnings: string[];
-    code?: string;
-  }) => {
-    const eventResult = input.warnings.length
-      ? `${input.result.content}\n\n${input.warnings.join('\n')}`
-      : input.result.content;
-
-    slot.toolEvents.push({
-      name: input.name,
-      summary: `${input.args && Object.keys(input.args).length ? summarizeArgs(input.args) : ''}`.trim(),
-      result: eventResult.slice(0, 160),
+  return [...state.turns, {
+    role: 'tool',
+    tool_call_id: input.call.id,
+    content: JSON.stringify({
       ok: input.result.ok,
-      durationMs: Date.now() - input.started,
       status: input.status,
-      code: input.code,
-      toolCallId: input.call.id,
-      evidence: input.result.evidence ?? [],
+      code: input.code ?? null,
+      name: input.name,
+      summary: input.result.summary,
+      content: input.result.content,
+      warnings: input.warnings,
+      evidence: (input.result.evidence ?? []).map((item) => item.id),
       details: input.result.details ?? {},
+    }),
+  }];
+}
+
+function buildAgentGraph(deps: AgentGraphDeps) {
+  const {
+    job,
+    slot,
+    controller,
+    tools,
+    toolByName,
+    policy,
+    maxRounds,
+    maxToolCalls,
+    repeatNoteAt,
+    repeatStopAt,
+    finalizationAttempts,
+  } = deps;
+
+  const finalizationSystemMessage = (reason: string, state: AgentState): string =>
+    [
+      '## Tool Finalization',
+      reason,
+      '- 禁止再调用任何工具。',
+      '- 仅基于 transcript 中已经存在的 tool 结果与可见正文回答。',
+      '- 不要重复已完成调用，不要从头开始；只说明当前已有的证据。',
+      '- 明确区分：已验证、仅初步发现、无法确认、工具失败且未成功重试。',
+      '- 工具失败且未成功重试时，不能宣称完成；证据不足就明确说明不足。',
+      state.evidenceLedger.length > 0
+        ? `【私有证据账本】\n${state.evidenceLedger
+            .map(
+              (item: DiscussionEvidence) =>
+                `[${item.id}] ${item.kind}｜${item.title}｜${item.ref}\n${item.snippet}`,
+            )
+            .join('\n\n')}\n引用证据时使用 [E编号]。`
+        : '私有证据账本为空；不得声称有外部证据。',
+    ].join('\n');
+
+  const thinkNode = async (state: AgentState): Promise<Partial<AgentState>> => {
+    if (slot.status !== 'running' || controller.signal.aborted) return { phase: 'end' };
+    if (state.step >= maxRounds) {
+      return {
+        phase: 'finalize',
+        finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
+      };
+    }
+
+    let stepText = '';
+    const streamStartedAt = Date.now();
+    let firstReasoningMs: number | null = null;
+    let firstTextMs: number | null = null;
+
+    const result = await streamChat({
+      settings: job.settings,
+      messages: state.turns as ChatTurn[],
+      signal: controller.signal,
+      disableThinking: job.disableThinking,
+      tools,
+      toolChoice: 'auto',
+      onReasoning: (piece) => {
+        if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+        handleReasoning(slot, piece, controller);
+      },
+      onDelta: (piece) => {
+        if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
+        stepText += piece;
+        emitWorkerText(slot, piece);
+      },
+      context: {
+        scene: 'discussion',
+        agentId: job.agent.id,
+        agentName: job.agent.name,
+      },
+      recordCalls: false,
     });
 
-    turns.push({
-      role: 'tool',
-      tool_call_id: input.call.id,
-      content: JSON.stringify({
-        ok: input.result.ok,
-        status: input.status,
-        code: input.code ?? null,
-        name: input.name,
-        summary: input.result.summary,
-        content: input.result.content,
-        warnings: input.warnings,
-        evidence: (input.result.evidence ?? []).map((item) => item.id),
-        details: input.result.details ?? {},
-      }),
+    logTiming(job.jobId, 'langgraph_think', {
+      step: state.step,
+      ms: Date.now() - streamStartedAt,
+      firstReasoningMs,
+      firstTextMs,
+      chars: stepText.length,
+      toolCalls: result.toolCalls.length,
     });
+
+    const pendingToolCalls = result.toolCalls.filter((call) => call?.function?.name);
+    if (pendingToolCalls.length === 0) {
+      const answer = (result.text || stepText).trim();
+      slot.resultText = answer;
+      slot.status = 'done';
+      maybeRelease(slot);
+      return { finalText: answer, phase: 'end' };
+    }
+
+    return {
+      turns: [
+        ...state.turns,
+        {
+          role: 'assistant',
+          content: result.text || stepText || '',
+          tool_calls: pendingToolCalls,
+        },
+      ],
+      pendingToolCalls,
+      step: state.step + 1,
+      phase: 'act',
+    };
   };
 
-  const finalize = async (reason: string): Promise<void> => {
-    turns.push({
-      role: 'system',
-      content: [
-        '## Tool Finalization',
-        reason,
-        '- 禁止再调用任何工具。',
-        '- 仅基于 transcript 中已经存在的 tool 结果与可见正文回答。',
-        '- 不要重复已完成调用，不要从头开始；只说明当前已有的证据。',
-        '- 明确区分：已验证、仅初步发现、无法确认、工具失败且未成功重试。',
-        '- 工具失败且未成功重试时，不能宣称完成；证据不足就明确说明不足。',
-        evidenceLedger.length > 0
-          ? `【私有证据账本】\n${evidenceLedger
-              .map((item) => `[${item.id}] ${item.kind}｜${item.title}｜${item.ref}\n${item.snippet}`)
-              .join('\n\n')}\n引用证据时使用 [E编号]。`
-          : '私有证据账本为空；不得声称有外部证据。',
-      ].join('\n'),
+  const actNode = async (state: AgentState): Promise<Partial<AgentState>> => {
+    const call = state.pendingToolCalls[0] as ChatToolCall | undefined;
+    if (!call) return { phase: 'reflect' };
+
+    const started = Date.now();
+    const toolName = normalizeToolName(call.function.name);
+    const parsed = parseToolArguments(call.function.arguments);
+    const args = parsed.args;
+    const signature = toolSignature(toolName, args);
+    const repeatCount = signature === state.lastSignature ? state.repeatCount + 1 : 1;
+    const totalToolCalls = state.totalToolCalls + 1;
+
+    const blocked = (
+      content: string,
+      status: ToolStatus,
+      code: string,
+    ): PendingToolResult => ({
+      call,
+      name: toolName,
+      args,
+      started,
+      status,
+      code,
+      warnings: [],
+      result: {
+        ok: false,
+        summary: `阻断 ${toolName}`,
+        content,
+      },
     });
 
-    for (let attempt = 0; attempt < finalizationAttempts; attempt += 1) {
-      if (slot.status !== 'running' || controller.signal.aborted) return;
+    if (state.repeatStopped) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `未执行：${toolName} 的重复调用已达到上限，本轮工具调用已终止。`,
+          'blocked',
+          'tool_repeat_limit',
+        ),
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
 
-      let collected = '';
-      const streamStartedAt = Date.now();
-      let firstReasoningMs: number | null = null;
-      let firstTextMs: number | null = null;
-      const result = await streamChat({
-        settings: job.settings,
-        messages: turns,
+    if (repeatCount >= repeatStopAt) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `未执行：工具「${toolName}」已用相同参数连续调用 ${repeatCount} 次；为避免死循环，本轮工具调用已终止。`,
+          'blocked',
+          'tool_repeat_limit',
+        ),
+        repeatStopped: true,
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
+
+    if (totalToolCalls > maxToolCalls) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `未执行：本次任务的工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
+          'blocked',
+          'tool_budget_exhausted',
+        ),
+        budgetExhausted: true,
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
+
+    if (parsed.error) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `${parsed.error}；该工具调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
+          'error',
+          'invalid_tool_arguments',
+        ),
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
+
+    const tool = toolByName.get(toolName);
+    if (!tool) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `工具「${toolName}」不存在，或不在该智能体的工具白名单内；该调用未执行。`,
+          'blocked',
+          'tool_not_allowed',
+        ),
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
+
+    const preparedArgs = tool.prepareArguments ? tool.prepareArguments(args) : args;
+    const validationErrors = validateJsonValue(tool.parameters, preparedArgs, '');
+    if (validationErrors.length > 0) {
+      return {
+        pendingToolCalls: state.pendingToolCalls.slice(1),
+        pendingToolResult: blocked(
+          `工具参数校验失败：${validationErrors.join('；')}。该调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
+          'error',
+          'invalid_tool_arguments',
+        ),
+        totalToolCalls,
+        repeatCount,
+        lastSignature: signature,
+        lastToolName: toolName,
+        phase: 'observe',
+      };
+    }
+
+    if (slot.leased) endLease(slot, 'yielded', { keepSlot: true });
+    slot.awaitingTool = true;
+    send({
+      type: 'poll_result',
+      jobId: job.jobId,
+      generation: slot.generation,
+      cursor: 0,
+      chunks: [],
+      status: 'running',
+      text: '',
+      error: null,
+      warning: null,
+      toolEvents: drainToolEvents(slot),
+      awaitingTool: true,
+    });
+
+    const evidenceLedger = [...state.evidenceLedger] as DiscussionEvidence[];
+    let toolResult: ToolExecutionResult;
+    try {
+      toolResult = await tool.execute({
+        args: preparedArgs,
         signal: controller.signal,
-        disableThinking: job.disableThinking,
-        onReasoning: (piece) => {
-          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
-          handleReasoning(slot, piece, controller);
-        },
-        onDelta: (piece) => {
-          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
-          collected += piece;
-        },
-        context: {
-          scene: 'discussion',
-          agentId: job.agent.id,
-          agentName: job.agent.name,
-        },
-        recordCalls: false,
+        toolCallId: call.id,
+        evidence: evidenceLedger,
       });
-      logTiming(job.jobId, 'finalizeStream', {
-        attempt,
-        ms: Date.now() - streamStartedAt,
-        firstReasoningMs,
-        firstTextMs,
-        chars: collected.length,
-      });
+    } finally {
+      slot.awaitingTool = false;
+    }
 
-      const answer = (collected || result.text || '').trim();
-      if (answer) {
-        emitWorkerText(slot, answer);
-        slot.resultText = answer;
-        slot.status = 'done';
-        maybeRelease(slot);
-        return;
-      }
+    collectEvidence(toolName, preparedArgs, toolResult, {
+      toolCallId: call.id,
+      evidence: evidenceLedger,
+      policy,
+    });
 
+    const warnings: string[] = [];
+    if (repeatCount === repeatNoteAt) {
+      warnings.push(
+        `重复调用提醒：你已用相同参数连续调用「${toolName}」${repeatCount} 次。继续重复不太可能有帮助；请换参数、换工具，或基于现有证据回答。`,
+      );
+    }
+
+    const rawStatus = toolStatusFor(toolName, toolResult);
+    const status: ToolStatus =
+      warnings.length && (rawStatus === 'ok' || rawStatus === 'empty') ? 'warning' : rawStatus;
+
+    return {
+      pendingToolCalls: state.pendingToolCalls.slice(1),
+      pendingToolResult: {
+        call,
+        name: toolName,
+        args,
+        result: toolResult,
+        started,
+        status,
+        warnings,
+      },
+      evidenceLedger,
+      totalToolCalls,
+      repeatCount,
+      lastSignature: signature,
+      lastToolName: toolName,
+      phase: 'observe',
+    };
+  };
+
+  const observeNode = (state: AgentState): Partial<AgentState> => {
+    const result = state.pendingToolResult as PendingToolResult | null;
+    const turns = result ? pushToolEventAndTurn(state, slot, result) : state.turns;
+    return { turns, pendingToolResult: null, phase: 'reflect' };
+  };
+
+  const reflectNode = (state: AgentState): Partial<AgentState> => {
+    if (slot.status !== 'running' || controller.signal.aborted) return { phase: 'end' };
+    if (state.repeatStopped) {
+      slot.resultText = '';
+      slot.error =
+        `tool_repeat_limit：工具「${state.lastToolName}」` +
+        `相同参数连续调用 ${state.repeatCount} 次，已终止本轮工具调用。`;
+      slot.status = 'error';
+      maybeRelease(slot);
+      return { phase: 'end' };
+    }
+    if (state.budgetExhausted) {
+      return {
+        phase: 'finalize',
+        finalReason: `工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
+      };
+    }
+    if (state.pendingToolCalls.length > 0) return { phase: 'act' };
+    if (state.step >= maxRounds) {
+      return {
+        phase: 'finalize',
+        finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
+      };
+    }
+    return { phase: 'think' };
+  };
+
+  const finalizeNode = async (state: AgentState): Promise<Partial<AgentState>> => {
+    if (slot.status !== 'running' || controller.signal.aborted) return { phase: 'end' };
+
+    const turns = [...state.turns] as ChatTurn[];
+    if (state.finalAttempt === 0) {
+      turns.push({ role: 'system', content: finalizationSystemMessage(state.finalReason, state) });
+    }
+
+    const attempt = state.finalAttempt + 1;
+    let collected = '';
+    const streamStartedAt = Date.now();
+    let firstReasoningMs: number | null = null;
+    let firstTextMs: number | null = null;
+
+    const result = await streamChat({
+      settings: job.settings,
+      messages: turns,
+      signal: controller.signal,
+      disableThinking: job.disableThinking,
+      onReasoning: (piece) => {
+        if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
+        handleReasoning(slot, piece, controller);
+      },
+      onDelta: (piece) => {
+        if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
+        collected += piece;
+      },
+      context: {
+        scene: 'discussion',
+        agentId: job.agent.id,
+        agentName: job.agent.name,
+      },
+      recordCalls: false,
+    });
+
+    logTiming(job.jobId, 'langgraph_finalize', {
+      attempt,
+      ms: Date.now() - streamStartedAt,
+      firstReasoningMs,
+      firstTextMs,
+      chars: collected.length,
+    });
+
+    const answer = (collected || result.text || '').trim();
+    if (answer) {
+      emitWorkerText(slot, answer);
+      slot.resultText = answer;
+      slot.status = 'done';
+      maybeRelease(slot);
+      return { turns, finalText: answer, finalAttempt: attempt, phase: 'end' };
+    }
+
+    if (attempt < finalizationAttempts) {
       turns.push({
         role: 'system',
         content:
           '上一次最终化没有产生可见回答。请直接给出一段简短、可见的最终答复；' +
           '不要调用工具，不要只输出思考或空白。',
       });
+      return { turns, finalAttempt: attempt, phase: 'finalize' };
     }
 
-    slot.error = `${reason}：最终化未产生可见回答`;
+    slot.error = `${state.finalReason}：最终化未产生可见回答`;
     slot.status = 'error';
     maybeRelease(slot);
+    return { turns, finalAttempt: attempt, phase: 'end' };
   };
 
+  return new StateGraph(AgentStateSchema)
+    .addNode('think', thinkNode)
+    .addNode('act', actNode)
+    .addNode('observe', observeNode)
+    .addNode('reflect', reflectNode)
+    .addNode('finalize', finalizeNode)
+    .addEdge(START, 'think')
+    .addConditionalEdges('think', (state: AgentState) => state.phase, {
+      act: 'act',
+      finalize: 'finalize',
+      end: END,
+    })
+    .addEdge('act', 'observe')
+    .addEdge('observe', 'reflect')
+    .addConditionalEdges('reflect', (state: AgentState) => state.phase, {
+      think: 'think',
+      act: 'act',
+      finalize: 'finalize',
+      end: END,
+    })
+    .addConditionalEdges('finalize', (state: AgentState) => state.phase, {
+      finalize: 'finalize',
+      end: END,
+    })
+    .compile();
+}
+
+async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
+  const controller = new AbortController();
+  controllers.set(job.jobId, controller);
+
   try {
-    for (let step = 0; step < maxRounds; step += 1) {
-      if (slot.status !== 'running') return;
+    const buildStartedAt = Date.now();
+    const turns = await buildTurns(job);
+    logTiming(job.jobId, 'buildTurns', {
+      ms: Date.now() - buildStartedAt,
+      files: job.files.length,
+      pinned: job.pinnedMaterials?.length ?? 0,
+      historyChars: job.history.length,
+    });
 
-      let stepText = '';
-      const streamStartedAt = Date.now();
-      let firstReasoningMs: number | null = null;
-      let firstTextMs: number | null = null;
+    const policy = normalizeWorkerPolicy(job.toolPolicy);
+    const agentTools = buildAgentTools(job, policy);
+    const tools = toChatToolDefinitions(agentTools);
+    const toolByName = new Map(agentTools.map((tool) => [tool.name, tool]));
 
-      const result = await streamChat({
-        settings: job.settings,
-        messages: turns,
-        signal: controller.signal,
-        disableThinking: job.disableThinking,
-        tools,
-        toolChoice: 'auto',
-        onReasoning: (piece) => {
-          if (firstReasoningMs === null) firstReasoningMs = Date.now() - streamStartedAt;
-          handleReasoning(slot, piece, controller);
-        },
-        onDelta: (piece) => {
-          if (firstTextMs === null) firstTextMs = Date.now() - streamStartedAt;
-          stepText += piece;
-          emitWorkerText(slot, piece);
-        },
-        context: {
-          scene: 'discussion',
-          agentId: job.agent.id,
-          agentName: job.agent.name,
-        },
-        recordCalls: false,
-      });
+    const maxRounds = policy.maxRounds;
+    const maxToolCalls = policy.maxCalls;
+    const repeatNoteAt = policy.repeatNoteAt;
+    const repeatStopAt = policy.repeatStopAt;
+    const finalizationAttempts = policy.finalizationAttempts;
 
-      logTiming(job.jobId, 'streamChat', {
-        step,
-        ms: Date.now() - streamStartedAt,
-        firstReasoningMs,
-        firstTextMs,
-        chars: stepText.length,
-        toolCalls: (result.toolCalls ?? []).length,
-      });
+    turns.splice(1, 0, {
+      role: 'system',
+      content: [
+        '## Execution Bias',
+        '- 只做用户要求的一件事；在当前任务范围内复用已有授权。遵守用户指令、技能门槛、安全规则和工具策略。',
+        '- 工具可访问不等于用户授权。读取和核查保持只读；不要做未要求的外部、破坏性、不可逆或隐私敏感动作。',
+        '- 常规且可逆的细节自行决定；有重大未定选择时询问用户，同时继续做不依赖该选择的部分。',
+        '- 对弱查询、空结果或不可信结果，必须换不同查询词或不同来源重试。可变事实必须实时核查。',
+        '- 每次工具调用后判断是否新增证据。不要用完全相同的参数重复调用。',
+        '- 工具调用预算耗尽时，停止调用工具，基于已有证据给最终回答；明确区分已验证、未验证和无法确认。',
+        '- 工具执行失败且未成功重试时，不得宣称完成，必须说明失败和未完成部分。',
+        '- 最终判断必须基于证据。长任务中先给简短进度，然后继续执行。',
+        '- 工具通过标准 tool_calls 发起，结果会以 tool 消息返回。需要外部资料时调用 web_search；需要看某个结果详情时调用 web_fetch。',
+        '- 不要尝试写文件、删除、数据库修改等写操作；这些工具没有开放。',
+      ].join('\n'),
+    });
 
-      const toolCalls: ChatToolCall[] = (result.toolCalls ?? []).filter(
-        (call) => call?.function?.name,
-      );
+    const graph = buildAgentGraph({
+      job,
+      slot,
+      controller,
+      tools,
+      toolByName,
+      policy,
+      maxRounds,
+      maxToolCalls,
+      repeatNoteAt,
+      repeatStopAt,
+      finalizationAttempts,
+    });
 
-      if (toolCalls.length === 0) {
-        const answer = (result.text || stepText).trim();
-        slot.resultText = answer;
-        slot.status = 'done';
-        maybeRelease(slot);
-        return;
-      }
+    const initialState: AgentState = {
+      turns,
+      pendingToolCalls: [],
+      pendingToolResult: null,
+      evidenceLedger: [],
+      step: 0,
+      totalToolCalls: 0,
+      repeatCount: 0,
+      lastSignature: '',
+      lastToolName: '',
+      repeatStopped: false,
+      budgetExhausted: false,
+      finalReason: `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
+      finalAttempt: 0,
+      finalText: '',
+      phase: 'think',
+    };
 
-      turns.push({
-        role: 'assistant',
-        content: result.text || stepText || '',
-        tool_calls: toolCalls,
-      });
-
-      for (const call of toolCalls) {
-        const started = Date.now();
-        const toolName = normalizeToolName(call.function.name);
-        const parsed = parseToolArguments(call.function.arguments);
-        const args = parsed.args;
-        const signature = toolSignature(toolName, args);
-
-        if (signature === lastSignature) repeatCount += 1;
-        else {
-          lastSignature = signature;
-          lastToolName = toolName;
-          repeatCount = 1;
-        }
-
-        totalToolCalls += 1;
-
-        if (repeatStopped) {
-          pushToolResult({
-            call,
-            name: toolName,
-            args,
-            started,
-            result: {
-              ok: false,
-              summary: `阻断 ${toolName}`,
-              content: `未执行：${toolName} 的重复调用已达到上限，本轮工具调用已终止。`,
-            },
-            status: 'blocked',
-            warnings: [],
-            code: 'tool_repeat_limit',
-          });
-          continue;
-        }
-
-        if (repeatCount >= repeatStopAt) {
-          repeatStopped = true;
-          pushToolResult({
-            call,
-            name: toolName,
-            args,
-            started,
-            result: {
-              ok: false,
-              summary: `阻断 ${toolName}`,
-              content:
-                `未执行：工具「${toolName}」已用相同参数连续调用 ${repeatCount} 次；` +
-                '为避免死循环，本轮工具调用已终止。',
-            },
-            status: 'blocked',
-            warnings: [],
-            code: 'tool_repeat_limit',
-          });
-          continue;
-        }
-
-        if (totalToolCalls > maxToolCalls) {
-          budgetExhausted = true;
-          pushToolResult({
-            call,
-            name: toolName,
-            args,
-            started,
-            result: {
-              ok: false,
-              summary: `阻断 ${toolName}`,
-              content:
-                `未执行：本次任务的工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
-            },
-            status: 'blocked',
-            warnings: [],
-            code: 'tool_budget_exhausted',
-          });
-          continue;
-        }
-
-        if (parsed.error) {
-          pushToolResult({
-            call,
-            name: toolName,
-            args,
-            started,
-            result: {
-              ok: false,
-              summary: `参数错误 ${toolName}`,
-              content:
-                `${parsed.error}；该工具调用未执行。请修正参数后重试，` +
-                '或基于已有证据给出可见回答。',
-            },
-            status: 'error',
-            warnings: [],
-            code: 'invalid_tool_arguments',
-          });
-          continue;
-        }
-
-        const tool = toolByName.get(toolName);
-        if (!tool) {
-          pushToolResult({
-            call,
-            name: toolName,
-            args,
-            started,
-            result: {
-              ok: false,
-              summary: `工具不可用 ${toolName}`,
-              content: `工具「${toolName}」不存在，或不在该智能体的工具白名单内；该调用未执行。`,
-            },
-            status: 'blocked',
-            warnings: [],
-            code: 'tool_not_allowed',
-          });
-          continue;
-        }
-
-        const preparedArgs = tool.prepareArguments ? tool.prepareArguments(args) : args;
-        const validationErrors = validateJsonValue(tool.parameters, preparedArgs, '');
-        if (validationErrors.length > 0) {
-          pushToolResult({
-            call,
-            name: toolName,
-            args: preparedArgs,
-            started,
-            result: {
-              ok: false,
-              summary: `参数错误 ${toolName}`,
-              content:
-                `工具参数校验失败：${validationErrors.join('；')}。该调用未执行。请修正参数后重试，` +
-                '或基于已有证据给出可见回答。',
-            },
-            status: 'error',
-            warnings: [],
-            code: 'invalid_tool_arguments',
-          });
-          continue;
-        }
-
-        if (slot.leased) {
-          endLease(slot, 'yielded', { keepSlot: true });
-        }
-        slot.awaitingTool = true;
-        send({
-          type: 'poll_result',
-          jobId: job.jobId,
-          generation: slot.generation,
-          cursor: 0,
-          chunks: [],
-          status: 'running',
-          text: '',
-          error: null,
-          warning: null,
-          toolEvents: drainToolEvents(slot),
-          awaitingTool: true,
-        });
-
-        let toolResult: ToolExecutionResult;
-        try {
-          toolResult = await tool.execute({
-            args: preparedArgs,
-            signal: controller.signal,
-            toolCallId: call.id,
-            evidence: evidenceLedger,
-          });
-        } finally {
-          slot.awaitingTool = false;
-        }
-
-        collectEvidence(toolName, preparedArgs, toolResult, {
-          toolCallId: call.id,
-          evidence: evidenceLedger,
-          policy,
-        });
-
-        const warnings: string[] = [];
-        if (repeatCount === repeatNoteAt) {
-          warnings.push(
-            `重复调用提醒：你已用相同参数连续调用「${toolName}」${repeatCount} 次。` +
-              '继续重复不太可能有帮助；请换参数、换工具，或基于现有证据回答。',
-          );
-        }
-
-        const status = toolStatusFor(toolName, toolResult);
-        pushToolResult({
-          call,
-          name: toolName,
-          args,
-          result: toolResult,
-          started,
-          status:
-            warnings.length && (status === 'ok' || status === 'empty')
-              ? 'warning'
-              : status,
-          warnings,
-        });
-      }
-
-      if (repeatStopped) {
-        slot.resultText = '';
-        slot.error =
-          `tool_repeat_limit：工具「${lastToolName}」` +
-          `相同参数连续调用 ${repeatCount} 次，已终止本轮工具调用。`;
-        slot.status = 'error';
-        maybeRelease(slot);
-        return;
-      }
-
-      if (budgetExhausted) break;
-    }
-
-    if (slot.status !== 'running') return;
-
-    await finalize(
-      budgetExhausted
-        ? `工具调用预算已用尽（上限 ${maxToolCalls} 次）。`
-        : `工具轮次已达到上限（上限 ${maxRounds} 轮）。`,
-    );
+    await graph.invoke(initialState, {
+      recursionLimit: maxRounds * 4 + maxToolCalls * 4 + finalizationAttempts * 2 + 20,
+    });
   } catch (err) {
     if (slot.status === 'done' || slot.status === 'error') return;
     slot.error = err instanceof Error ? err.message : String(err);
