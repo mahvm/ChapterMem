@@ -3,7 +3,7 @@
 import { useActionState, useEffect, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import {
-  saveAiSettingsAction,
+  saveDefaultAgentSettingsAction,
   type SettingsState,
 } from './settings-actions';
 
@@ -64,7 +64,7 @@ export function AiSettingsForm({
   presets: Preset[];
 }) {
   const [state, action] = useActionState<SettingsState, FormData>(
-    saveAiSettingsAction,
+    saveDefaultAgentSettingsAction,
     null,
   );
   const [presetId, setPresetId] = useState('');

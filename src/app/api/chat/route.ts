@@ -1,7 +1,7 @@
 import { appendMessage, getSession, renameSession } from '@/server/chat';
 import { buildContext } from '@/server/ai/context';
 import { streamChat, streamChatWithFiles } from '@/server/ai/client';
-import { getAiSettings } from '@/server/ai/settings';
+import { getDefaultAgentSettings } from '@/server/discussions';
 import { ensureProviderFileIds } from '@/server/chat-files';
 
 type Body = {
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
   const session = await getSession(sessionId);
   if (!session) return new Response('会话不存在', { status: 404 });
 
-  const settings = await getAiSettings();
+  const settings = await getDefaultAgentSettings();
 
   await appendMessage({ sessionId, role: 'user', content, status: 'done' });
 

@@ -1,11 +1,15 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { getAiSettings, saveAiSettings } from '@/server/ai/settings';
+import {
+  getDefaultAgentSettings,
+  saveDefaultAgentSettings,
+  setDefaultAgentId,
+} from '@/server/discussions';
 
 export type SettingsState = { error?: string; ok?: boolean } | null;
 
-export async function saveAiSettingsAction(
+export async function saveDefaultAgentSettingsAction(
   _prev: SettingsState,
   formData: FormData,
 ): Promise<SettingsState> {
@@ -44,15 +48,17 @@ export async function saveAiSettingsAction(
     return { error: '单次输出上限需为 -1 或 1–1000000' };
   }
 
-  const previous = await getAiSettings();
+  const previous = await getDefaultAgentSettings();
   const apiKey = clearApiKey ? null : apiKeyInput || previous.apiKey;
 
-  await saveAiSettings({
+  await saveDefaultAgentSettings({
     api,
     baseUrl,
     model,
     apiKey,
     contextBudget: Math.floor(contextBudget),
+    modelContextLimit: previous.modelContextLimit,
+    modelContextSource: previous.modelContextSource,
     maxOutputTokens: Math.floor(maxOutputTokens),
     taskThinking,
   });
@@ -61,4 +67,12 @@ export async function saveAiSettingsAction(
   revalidatePath('/chat');
   revalidatePath('/discussions');
   return { ok: true };
+}
+
+export async function setDefaultAgentAction(formData: FormData): Promise<void> {
+  const agentId = String(formData.get('agentId') ?? '').trim();
+  if (!agentId) return;
+  await setDefaultAgentId(agentId);
+  revalidatePath('/settings');
+  revalidatePath('/chat');
 }

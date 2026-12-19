@@ -1,5 +1,10 @@
 import { connection } from 'next/server';
-import { getAiSettings, PROVIDER_PRESETS } from '@/server/ai/settings';
+import { PROVIDER_PRESETS } from '@/server/ai/settings';
+import {
+  getDefaultAgentId,
+  getDefaultAgentSettings,
+  listAgents,
+} from '@/server/discussions';
 import {
   getAiCallAgentStats,
   getAiCallStats,
@@ -52,8 +57,10 @@ export default async function SettingsPage({
     tokenScenes,
     tokenModels,
     mcpStatus,
+    defaultAgentId,
+    agents,
   ] = await Promise.all([
-    getAiSettings(),
+    getDefaultAgentSettings(),
     getSettingsOverview(),
     getAiCallStats(tokenFilters),
     getAiCallAgentStats(tokenFilters),
@@ -62,6 +69,8 @@ export default async function SettingsPage({
     listAiCallScenes(),
     listAiCallModels(),
     getMcpStatus(),
+    getDefaultAgentId(),
+    listAgents(),
   ]);
 
   return (
@@ -86,6 +95,8 @@ export default async function SettingsPage({
           taskThinking: settings.taskThinking,
         }}
         presets={PROVIDER_PRESETS}
+        agents={agents}
+        defaultAgentId={defaultAgentId}
         mcpStatus={mcpStatus as McpStatus}
         overview={overview}
         tokenStats={{

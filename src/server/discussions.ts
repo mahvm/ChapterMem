@@ -16,7 +16,7 @@ import {
   removeAgentDirectory,
   removeAgentFileFromDirectory,
 } from './agent-files.ts';
-import type { AiSettings } from './ai/settings.ts';
+import type { AiApiMode, AiSettings } from './ai/settings.ts';
 import { resolveEffectiveContext } from './ai/model-context.ts';
 import {
   DEFAULT_DISCUSSION_TOOL_POLICY,
@@ -32,6 +32,7 @@ export interface DiscussionAgent {
   name: string;
   description: string;
   skills: string;
+  api: AiApiMode;
   baseUrl: string;
   model: string;
   apiKey: string | null;
@@ -155,14 +156,129 @@ export interface DiscussionMention {
 
 let ensured = false;
 
+export const DEFAULT_AGENT_META_KEY = 'default_agent_id';
+
+type DefaultAgentSource = {
+  api: AiApiMode;
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+  contextBudget: number;
+  modelContextLimit: number | null;
+  modelContextSource: 'manual' | 'known' | 'probe';
+  maxOutputTokens: number;
+  thinking: boolean;
+};
+
+const DEFAULT_AGENT_FALLBACK: DefaultAgentSource = {
+  api: 'auto',
+  baseUrl: 'http://127.0.0.1:11434/v1',
+  model: 'qwen2.5:7b',
+  apiKey: null,
+  contextBudget: 24000,
+  modelContextLimit: null,
+  modelContextSource: 'manual',
+  maxOutputTokens: -1,
+  thinking: false,
+};
+
+function migrateAiSettingsToDefaultAgent(): void {
+  const db = getDb();
+  const tableExists = (name: string): boolean =>
+    Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+  const meta = db
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get(DEFAULT_AGENT_META_KEY) as { value: string } | undefined;
+  const currentId = meta?.value ?? '';
+  const currentExists = currentId
+    ? Boolean(db.prepare('SELECT id FROM agent_setting WHERE id = ?').get(currentId))
+    : false;
+
+  if (!currentExists) {
+    let source: DefaultAgentSource = { ...DEFAULT_AGENT_FALLBACK };
+    if (tableExists('ai_settings')) {
+      const row = db.prepare('SELECT * FROM ai_settings WHERE id = 1').get() as
+        | Record<string, unknown>
+        | undefined;
+      if (row) {
+        source = {
+          api: normalizeApiMode(row.api),
+          baseUrl: String(row.base_url ?? DEFAULT_AGENT_FALLBACK.baseUrl),
+          model: String(row.model ?? DEFAULT_AGENT_FALLBACK.model),
+          apiKey:
+            row.api_key === null || row.api_key === undefined ? null : String(row.api_key),
+          contextBudget: Number(row.context_budget ?? DEFAULT_AGENT_FALLBACK.contextBudget),
+          modelContextLimit:
+            row.model_context_limit === null || row.model_context_limit === undefined
+              ? null
+              : Number(row.model_context_limit),
+          modelContextSource: String(row.model_context_source ?? 'manual') as 'manual' | 'known' | 'probe',
+          maxOutputTokens: Number(row.max_output_tokens ?? -1),
+          thinking: Number(row.task_thinking ?? 0) === 1,
+        };
+      }
+    }
+
+    const id = randomBytes(8).toString('hex');
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO agent_setting
+         (id, name, description, skills, api, base_url, model, api_key,
+          context_budget, model_context_limit, model_context_source,
+          max_output_tokens, thinking, search_enabled, search_provider,
+          search_endpoint, search_api_key, search_max_results,
+          pinned_materials_json, tool_policy_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', '', NULL, 5, '[]', ?, ?, ?)`,
+    ).run(
+      id,
+      '默认问答智能体',
+      '普通问答与内部任务使用的默认智能体',
+      '',
+      source.api,
+      source.baseUrl,
+      source.model,
+      source.apiKey,
+      source.contextBudget,
+      source.modelContextLimit,
+      source.modelContextSource,
+      source.maxOutputTokens,
+      source.thinking ? 1 : 0,
+      JSON.stringify(DEFAULT_DISCUSSION_TOOL_POLICY),
+      now,
+      now,
+    );
+    db.prepare(
+      'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    ).run(DEFAULT_AGENT_META_KEY, id);
+  }
+
+  if (tableExists('ai_settings')) {
+    db.exec('DROP TABLE ai_settings');
+  }
+}
+
 export function ensureDiscussionTables(): void {
   if (ensured) return;
+
+  const tableExists = (name: string): boolean =>
+    Boolean(
+      getDb()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(name),
+    );
+
+  if (tableExists('discussion_agents') && !tableExists('agent_setting')) {
+    getDb().exec('ALTER TABLE discussion_agents RENAME TO agent_setting');
+  }
+
   getDb().exec(`
-    CREATE TABLE IF NOT EXISTS discussion_agents (
+    CREATE TABLE IF NOT EXISTS agent_setting (
       id                TEXT PRIMARY KEY CHECK (length(id) = 16),
       name              TEXT NOT NULL,
       description       TEXT NOT NULL DEFAULT '',
       skills            TEXT NOT NULL DEFAULT '',
+      api               TEXT NOT NULL DEFAULT 'auto',
       base_url          TEXT NOT NULL,
       model             TEXT NOT NULL,
       api_key           TEXT,
@@ -192,7 +308,7 @@ export function ensureDiscussionTables(): void {
 
     CREATE TABLE IF NOT EXISTS discussion_members (
       session_id TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
-      agent_id   TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      agent_id   TEXT NOT NULL REFERENCES agent_setting(id) ON DELETE CASCADE,
       muted      INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (session_id, agent_id)
@@ -211,7 +327,7 @@ export function ensureDiscussionTables(): void {
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id    TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
       round_id      TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
-      agent_id      TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
+      agent_id      TEXT REFERENCES agent_setting(id) ON DELETE SET NULL,
       role          TEXT NOT NULL CHECK (role IN ('user', 'agent', 'system')),
       content       TEXT NOT NULL DEFAULT '',
       reasoning     TEXT,
@@ -240,8 +356,8 @@ export function ensureDiscussionTables(): void {
       session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
       round_id       TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
       from_message_id INTEGER REFERENCES discussion_messages(id) ON DELETE CASCADE,
-      from_agent_id  TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
-      to_agent_id    TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      from_agent_id  TEXT REFERENCES agent_setting(id) ON DELETE SET NULL,
+      to_agent_id    TEXT NOT NULL REFERENCES agent_setting(id) ON DELETE CASCADE,
       source         TEXT NOT NULL CHECK (source IN ('user', 'agent')),
       priority       INTEGER NOT NULL DEFAULT 1,
       status         TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'canceled')),
@@ -250,7 +366,7 @@ export function ensureDiscussionTables(): void {
 
     CREATE TABLE IF NOT EXISTS discussion_agent_files (
       id         TEXT PRIMARY KEY CHECK (length(id) = 16),
-      agent_id   TEXT NOT NULL REFERENCES discussion_agents(id) ON DELETE CASCADE,
+      agent_id   TEXT NOT NULL REFERENCES agent_setting(id) ON DELETE CASCADE,
       name       TEXT NOT NULL,
       chars      INTEGER NOT NULL DEFAULT 0,
       size       INTEGER NOT NULL DEFAULT 0,
@@ -267,7 +383,7 @@ export function ensureDiscussionTables(): void {
       session_id  TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
       round_id    TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
       round_no    INTEGER NOT NULL,
-      agent_id    TEXT REFERENCES discussion_agents(id) ON DELETE SET NULL,
+      agent_id    TEXT REFERENCES agent_setting(id) ON DELETE SET NULL,
       agent_name  TEXT NOT NULL,
       tool_name   TEXT NOT NULL,
       summary     TEXT NOT NULL DEFAULT '',
@@ -320,50 +436,54 @@ export function ensureDiscussionTables(): void {
   }
 
   const agentColumns = getDb()
-    .prepare('PRAGMA table_info(discussion_agents)')
+    .prepare('PRAGMA table_info(agent_setting)')
     .all() as { name: string }[];
   const addAgentColumn = (name: string, ddl: string) => {
     if (!agentColumns.some((column) => column.name === name)) getDb().exec(ddl);
   };
   addAgentColumn(
+    'api',
+    "ALTER TABLE agent_setting ADD COLUMN api TEXT NOT NULL DEFAULT 'auto'",
+  );
+  addAgentColumn(
     'skills',
-    "ALTER TABLE discussion_agents ADD COLUMN skills TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE agent_setting ADD COLUMN skills TEXT NOT NULL DEFAULT ''",
   );
   addAgentColumn(
     'search_enabled',
-    'ALTER TABLE discussion_agents ADD COLUMN search_enabled INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE agent_setting ADD COLUMN search_enabled INTEGER NOT NULL DEFAULT 0',
   );
   addAgentColumn(
     'search_provider',
-    "ALTER TABLE discussion_agents ADD COLUMN search_provider TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE agent_setting ADD COLUMN search_provider TEXT NOT NULL DEFAULT 'none'",
   );
   addAgentColumn(
     'search_endpoint',
-    "ALTER TABLE discussion_agents ADD COLUMN search_endpoint TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE agent_setting ADD COLUMN search_endpoint TEXT NOT NULL DEFAULT ''",
   );
   addAgentColumn(
     'search_api_key',
-    'ALTER TABLE discussion_agents ADD COLUMN search_api_key TEXT',
+    'ALTER TABLE agent_setting ADD COLUMN search_api_key TEXT',
   );
   addAgentColumn(
     'search_max_results',
-    'ALTER TABLE discussion_agents ADD COLUMN search_max_results INTEGER NOT NULL DEFAULT 5',
+    'ALTER TABLE agent_setting ADD COLUMN search_max_results INTEGER NOT NULL DEFAULT 5',
   );
   addAgentColumn(
     'tool_policy_json',
-    "ALTER TABLE discussion_agents ADD COLUMN tool_policy_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE agent_setting ADD COLUMN tool_policy_json TEXT NOT NULL DEFAULT '{}'",
   );
   addAgentColumn(
     'pinned_materials_json',
-    "ALTER TABLE discussion_agents ADD COLUMN pinned_materials_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE agent_setting ADD COLUMN pinned_materials_json TEXT NOT NULL DEFAULT '[]'",
   );
   addAgentColumn(
     'model_context_limit',
-    'ALTER TABLE discussion_agents ADD COLUMN model_context_limit INTEGER',
+    'ALTER TABLE agent_setting ADD COLUMN model_context_limit INTEGER',
   );
   addAgentColumn(
     'model_context_source',
-    "ALTER TABLE discussion_agents ADD COLUMN model_context_source TEXT NOT NULL DEFAULT 'manual'",
+    "ALTER TABLE agent_setting ADD COLUMN model_context_source TEXT NOT NULL DEFAULT 'manual'",
   );
 
   const toolColumns = getDb()
@@ -409,6 +529,8 @@ export function ensureDiscussionTables(): void {
       ON discussion_messages (round_id, agent_id)
      WHERE role = 'agent' AND round_id IS NOT NULL AND agent_id IS NOT NULL
   `);
+
+  migrateAiSettingsToDefaultAgent();
 
   ensured = true;
 }
@@ -487,12 +609,24 @@ function parsePinnedMaterials(value: unknown): DiscussionPinnedMaterial[] {
   });
 }
 
+function normalizeApiMode(value: unknown): AiApiMode {
+  if (
+    value === 'openai-completions' ||
+    value === 'anthropic-messages' ||
+    value === 'ollama-native'
+  ) {
+    return value;
+  }
+  return 'auto';
+}
+
 function toAgent(r: Record<string, unknown>): DiscussionAgent {
   return {
     id: String(r.id),
     name: String(r.name),
     description: String(r.description ?? ''),
     skills: String(r.skills ?? ''),
+    api: normalizeApiMode(r.api),
     baseUrl: String(r.base_url),
     model: String(r.model),
     apiKey: r.api_key === null || r.api_key === undefined ? null : String(r.api_key),
@@ -601,6 +735,7 @@ export function agentSettings(agent: DiscussionAgent): AiSettings {
   );
 
   return {
+    api: agent.api,
     baseUrl: agent.baseUrl,
     model: agent.model,
     apiKey: agent.apiKey,
@@ -612,10 +747,101 @@ export function agentSettings(agent: DiscussionAgent): AiSettings {
   };
 }
 
+export function getDefaultAgentId(): string {
+  ensureDiscussionTables();
+  const row = getDb()
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get(DEFAULT_AGENT_META_KEY) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+
+export async function setDefaultAgentId(id: string): Promise<void> {
+  ensureDiscussionTables();
+  const agent = await getAgent(id);
+  if (!agent) throw new Error('默认智能体不存在');
+  await writeSql(
+    'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    [DEFAULT_AGENT_META_KEY, id],
+  );
+}
+
+export async function getDefaultAgentSettings(): Promise<AiSettings> {
+  ensureDiscussionTables();
+  const agent = await getAgent(getDefaultAgentId());
+  if (agent) return agentSettings(agent);
+
+  const row = getDb()
+    .prepare('SELECT * FROM agent_setting ORDER BY created_at ASC LIMIT 1')
+    .get() as Record<string, unknown> | undefined;
+  if (row) return agentSettings(toAgent(row));
+
+  return {
+    api: 'auto',
+    baseUrl: DEFAULT_AGENT_FALLBACK.baseUrl,
+    model: DEFAULT_AGENT_FALLBACK.model,
+    apiKey: null,
+    contextBudget: DEFAULT_AGENT_FALLBACK.contextBudget,
+    maxOutputTokens: DEFAULT_AGENT_FALLBACK.maxOutputTokens,
+    taskThinking: false,
+  };
+}
+
+export async function saveDefaultAgentSettings(input: AiSettings): Promise<void> {
+  ensureDiscussionTables();
+  let id = getDefaultAgentId();
+  let agent = id ? await getAgent(id) : null;
+
+  if (!agent) {
+    agent = await createAgent({
+      name: '默认问答智能体',
+      description: '普通问答与内部任务使用的默认智能体',
+      api: input.api,
+      baseUrl: input.baseUrl,
+      model: input.model,
+      apiKey: input.apiKey,
+      contextBudget: input.contextBudget,
+      modelContextLimit: input.modelContextLimit,
+      modelContextSource: input.modelContextSource,
+      maxOutputTokens: input.maxOutputTokens,
+      thinking: input.taskThinking,
+      searchEnabled: false,
+      searchProvider: 'none',
+      searchEndpoint: '',
+      searchApiKey: null,
+      searchMaxResults: 5,
+    });
+    id = agent.id;
+    await setDefaultAgentId(id);
+    return;
+  }
+
+  await updateAgent(id, {
+    name: agent.name,
+    description: agent.description,
+    skills: agent.skills,
+    api: input.api,
+    baseUrl: input.baseUrl,
+    model: input.model,
+    apiKey: input.apiKey,
+    contextBudget: input.contextBudget,
+    modelContextLimit: input.modelContextLimit,
+    modelContextSource: input.modelContextSource,
+    maxOutputTokens: input.maxOutputTokens,
+    thinking: input.taskThinking,
+    searchEnabled: agent.searchEnabled,
+    searchProvider: agent.searchProvider,
+    searchEndpoint: agent.searchEndpoint,
+    searchApiKey: agent.searchApiKey,
+    searchMaxResults: agent.searchMaxResults,
+    pinnedMaterials: agent.pinnedMaterials,
+    toolPolicy: agent.toolPolicy,
+  });
+}
+
 export async function listAgents(): Promise<DiscussionAgent[]> {
   ensureDiscussionTables();
   const rows = getDb()
-    .prepare('SELECT * FROM discussion_agents ORDER BY created_at DESC')
+    .prepare('SELECT * FROM agent_setting ORDER BY created_at DESC')
     .all() as Record<string, unknown>[];
   return rows.map(toAgent);
 }
@@ -623,7 +849,7 @@ export async function listAgents(): Promise<DiscussionAgent[]> {
 export async function getAgent(id: string): Promise<DiscussionAgent | null> {
   ensureDiscussionTables();
   const row = getDb()
-    .prepare('SELECT * FROM discussion_agents WHERE id = ?')
+    .prepare('SELECT * FROM agent_setting WHERE id = ?')
     .get(id) as Record<string, unknown> | undefined;
   return row ? toAgent(row) : null;
 }
@@ -632,6 +858,7 @@ export async function createAgent(input: {
   name: string;
   description: string;
   skills?: string;
+  api?: AiApiMode;
   baseUrl: string;
   model: string;
   apiKey: string | null;
@@ -655,18 +882,19 @@ export async function createAgent(input: {
   await ensureAgentDirectory(id);
 
   await writeSql(
-    `INSERT INTO discussion_agents
-       (id, name, description, skills, base_url, model, api_key,
+    `INSERT INTO agent_setting
+       (id, name, description, skills, api, base_url, model, api_key,
         context_budget, model_context_limit, model_context_source,
         max_output_tokens, thinking,
         search_enabled, search_provider, search_endpoint, search_api_key, search_max_results,
         pinned_materials_json, tool_policy_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.name,
       input.description,
       input.skills ?? '',
+      normalizeApiMode(input.api),
       input.baseUrl,
       input.model,
       input.apiKey,
@@ -696,6 +924,7 @@ export async function updateAgent(
     name: string;
     description: string;
     skills?: string;
+    api?: AiApiMode;
     baseUrl: string;
     model: string;
     apiKey: string | null;
@@ -714,9 +943,11 @@ export async function updateAgent(
   },
 ): Promise<void> {
   ensureDiscussionTables();
+  const current = await getAgent(id);
+  const api = input.api === undefined ? (current?.api ?? 'auto') : normalizeApiMode(input.api);
   await writeSql(
-    `UPDATE discussion_agents
-        SET name = ?, description = ?, skills = ?, base_url = ?, model = ?, api_key = ?,
+    `UPDATE agent_setting
+        SET name = ?, description = ?, skills = ?, api = ?, base_url = ?, model = ?, api_key = ?,
             context_budget = ?, model_context_limit = ?, model_context_source = ?,
             max_output_tokens = ?, thinking = ?,
             search_enabled = ?, search_provider = ?, search_endpoint = ?,
@@ -728,6 +959,7 @@ export async function updateAgent(
       input.name,
       input.description,
       input.skills ?? '',
+      api,
       input.baseUrl,
       input.model,
       input.apiKey,
@@ -751,7 +983,10 @@ export async function updateAgent(
 
 export async function deleteAgent(id: string): Promise<void> {
   ensureDiscussionTables();
-  await writeSql('DELETE FROM discussion_agents WHERE id = ?', [id]);
+  if (id === getDefaultAgentId()) {
+    throw new Error('默认智能体不能删除；请先把另一个智能体设为默认。');
+  }
+  await writeSql('DELETE FROM agent_setting WHERE id = ?', [id]);
   await removeAgentDirectory(id);
 }
 
@@ -777,7 +1012,7 @@ export async function createDiscussion(title: string): Promise<DiscussionSession
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
   const agents = getDb()
-    .prepare('SELECT id FROM discussion_agents ORDER BY created_at ASC')
+    .prepare('SELECT id FROM agent_setting ORDER BY created_at ASC')
     .all() as { id: string }[];
 
   const statements: { sql: string; params: (string | number | null)[] }[] = [
@@ -819,7 +1054,7 @@ export async function listMembers(sessionId: string): Promise<DiscussionMember[]
     .prepare(
       `SELECT a.*, m.muted, m.sort_order
          FROM discussion_members m
-         JOIN discussion_agents a ON a.id = m.agent_id
+         JOIN agent_setting a ON a.id = m.agent_id
         WHERE m.session_id = ?
         ORDER BY m.sort_order ASC, a.created_at ASC`,
     )
@@ -886,7 +1121,7 @@ export async function listMessages(sessionId: string): Promise<DiscussionMessage
     .prepare(
       `SELECT m.*, a.name AS agent_name
          FROM discussion_messages m
-         LEFT JOIN discussion_agents a ON a.id = m.agent_id
+         LEFT JOIN agent_setting a ON a.id = m.agent_id
         WHERE m.session_id = ?
         ORDER BY m.id ASC`,
     )
@@ -1236,7 +1471,7 @@ export async function updateMessage(id: number, patch: {
     .prepare(
       `SELECT m.*, a.name AS agent_name
          FROM discussion_messages m
-         LEFT JOIN discussion_agents a ON a.id = m.agent_id
+         LEFT JOIN agent_setting a ON a.id = m.agent_id
         WHERE m.id = ?`,
     )
     .get(id) as Record<string, unknown> | undefined;

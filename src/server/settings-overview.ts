@@ -39,7 +39,7 @@ export async function getSettingsOverview(): Promise<SettingsOverview> {
     compressedChapters: count('SELECT COUNT(*) n FROM chapters WHERE body_compressed IS NOT NULL'),
     writingEvents: count('SELECT COUNT(*) n FROM writing_events'),
     aiSettingsConfigured:
-      count('SELECT COUNT(*) n FROM ai_settings WHERE id = 1 AND length(model) > 0') > 0,
+      count('SELECT COUNT(*) n FROM agent_setting WHERE length(model) > 0') > 0,
     dbSize,
     dbSizeLabel: formatBytes(dbSize),
   };

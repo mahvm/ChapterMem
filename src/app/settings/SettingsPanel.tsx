@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { AiSettingsForm } from './AiSettingsForm';
+import { setDefaultAgentAction } from './settings-actions';
+import type { DiscussionAgent } from '@/server/discussions';
 import type { McpStatus } from '@/server/ai/mcp/status.ts';
 import { ReadAloudSettings } from './ReadAloudSettings';
 import { WritingPreferencesForm } from './WritingPreferencesForm';
@@ -112,7 +114,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: 'AI 设置',
     items: [
-      { id: 'model', label: '模型管理', description: '接口、模型与上下文' },
+      { id: 'model', label: '默认智能体', description: '问答默认使用的智能体' },
       { id: 'tokens', label: 'Token 统计', description: '调用记录与用量' },
     ],
   },
@@ -137,6 +139,8 @@ function InfoRow({ label, value }: { label: string; value: string | number }) {
 export function SettingsPanel({
   settings,
   presets,
+  agents,
+  defaultAgentId,
   mcpStatus,
   overview,
   tokenStats,
@@ -151,6 +155,8 @@ export function SettingsPanel({
     taskThinking: boolean;
   };
   presets: Preset[];
+  agents: DiscussionAgent[];
+  defaultAgentId: string;
   mcpStatus: McpStatus;
   overview: Overview;
   tokenStats: TokenStats;
@@ -261,6 +267,34 @@ export function SettingsPanel({
 
         {active === 'model' && (
           <div className="flex flex-col gap-4">
+            <form action={setDefaultAgentAction} className="home-card flex flex-col gap-2 p-4">
+              <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                默认智能体
+              </div>
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                普通问答和内部任务会使用这个智能体的模型配置。
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  name="agentId"
+                  defaultValue={defaultAgentId}
+                  className="min-w-64 rounded-lg border border-zinc-200 bg-transparent px-3 py-2 text-xs outline-none focus:border-zinc-400 dark:border-zinc-800"
+                >
+                  {agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.name} · {agent.model}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="rounded-lg border border-zinc-200 px-3 py-2 text-xs text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  设为默认
+                </button>
+              </div>
+            </form>
+
             <AiSettingsForm {...settings} presets={presets} />
             <div className="home-card p-4">
               <div className="mb-2 flex items-center justify-between">

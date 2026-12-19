@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { connection } from 'next/server';
-import { getAiSettings } from '@/server/ai/settings';
+import { getDefaultAgentSettings } from '@/server/discussions';
 import {
   countVisibleMessages,
   getRecentMessages,
@@ -21,7 +21,7 @@ export default async function ChatPage({ searchParams }: Props) {
   await connection();
 
   const { sid } = await searchParams;
-  const [sessions, settings] = await Promise.all([listSessions(), getAiSettings()]);
+  const [sessions, settings] = await Promise.all([listSessions(), getDefaultAgentSettings()]);
 
   const activeId = sid ?? sessions[0]?.id ?? null;
   const active = activeId ? await getSession(activeId) : null;
