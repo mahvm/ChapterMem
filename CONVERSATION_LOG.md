@@ -1720,4 +1720,8 @@ query="玄幻小说开篇钩子写法"
 
 ## 407 — 2026-12-19 10:51:55 CST
 
-嗯，你这工具调用咋新开了一个回复显示？ @image:/home/mhy/.local/share/CodeBuddyExtension/Data/62c9fd00-5782-4b1a-8beb-c64d1ade0815/VSCode/62c9fd00-5782-4b1a-8beb-c64d1ade0815/history/6ab70d9f43c3673665c9e6de715557f5/8e6e772b5b114f8f99563556d450daf8/assets/image.9201d58fb5.png  ，你看看openclaw这些 @image:/home/mhy/.local/share/CodeBuddyExtension/Data/62c9fd00-5782-4b1a-8beb-c64d1ade0815/VSCode/62c9fd00-5782-4b1a-8beb-c64d1ade0815/history/6ab70d9f43c3673665c9e6de715557f5/8e6e772b5b114f8f99563556d450daf8/assets/image.5b13d92682.png
+嗯，你这工具调用咋新开了一个回复显示？   ，你看看openclaw这些 
+
+## 408 — 2026-12-19 10:58:45 CST
+
+嗯，你这些工具调用显示不能折叠吗？占了好多空间。跟思考过程一样，思考时自动打开思考过程显示窗口，思考结束，自动折叠。

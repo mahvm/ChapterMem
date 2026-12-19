@@ -67,6 +67,66 @@ type ToolContextBlock = DiscussionToolCall & {
   phases: string[];
 };
 
+function ToolContextDetails({ call, active }: { call: ToolContextBlock; active: boolean }) {
+  const [open, setOpen] = useState(active);
+
+  useEffect(() => {
+    setOpen(active);
+  }, [active]);
+
+  const detail = call.details ?? {};
+  const toolId = String(detail.toolId ?? call.toolName);
+  const capability = String(detail.capability ?? '');
+  const processId = String(detail.processId ?? '');
+  const threadId = String(detail.threadId ?? '');
+  const statusLabel = active
+    ? call.status === 'ok'
+      ? '执行中'
+      : call.status
+    : call.status;
+
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="mb-2 rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/50"
+    >
+      <summary className="cursor-pointer text-zinc-500 dark:text-zinc-400">
+        <span className="font-mono text-sky-700 dark:text-sky-400">{call.toolName}</span>
+        <span className="ml-2">{statusLabel}</span>
+        <span className="ml-2 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+          {call.toolCallId}
+        </span>
+        {call.summary && <span className="ml-2 text-zinc-400 dark:text-zinc-500">· {call.summary}</span>}
+      </summary>
+
+      <div className="mt-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+        {call.result && (
+          <div
+            className="line-clamp-4 whitespace-pre-wrap leading-5 text-zinc-500 dark:text-zinc-400"
+            title={call.result}
+          >
+            {call.result}
+          </div>
+        )}
+        {(toolId || capability || processId || threadId) && (
+          <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-zinc-400 dark:text-zinc-500">
+            {toolId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{toolId}</span>}
+            {capability && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{capability}</span>}
+            {processId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{processId}</span>}
+            {threadId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{threadId}</span>}
+          </div>
+        )}
+        {call.evidence.length > 0 && (
+          <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+            证据 {call.evidence.length} 条
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function toolCallKey(call: DiscussionToolCall): string {
   const details = call.details ?? {};
   return String(details.toolCallId ?? details.toolCallNo ?? `db:${call.id}`);
@@ -656,61 +716,13 @@ export function DiscussionPanel({
   }
 
   function renderToolContextBlock(call: ToolContextBlock) {
-    const detail = call.details ?? {};
-    const toolId = String(detail.toolId ?? call.toolName);
-    const capability = String(detail.capability ?? '');
-    const processId = String(detail.processId ?? '');
-    const threadId = String(detail.threadId ?? '');
-
+    const active = !call.phases.includes('end');
     return (
-      <div
+      <ToolContextDetails
         key={`tool-${call.toolCallId}`}
-        className="mb-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/60"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-mono text-[11px] text-sky-700 dark:text-sky-400">
-            {call.toolName}
-          </span>
-          <span className="flex items-center gap-1.5 text-[10px] text-zinc-400 dark:text-zinc-500">
-            <span
-              className={`rounded px-1 py-0.5 ${
-                call.ok
-                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
-                  : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
-              }`}
-            >
-              {call.status}
-            </span>
-            <span className="font-mono">{call.toolCallId}</span>
-          </span>
-        </div>
-        {call.summary && (
-          <div className="mt-1 truncate text-zinc-600 dark:text-zinc-300" title={call.summary}>
-            {call.summary}
-          </div>
-        )}
-        {call.result && (
-          <div
-            className="mt-1 line-clamp-3 whitespace-pre-wrap leading-5 text-zinc-500 dark:text-zinc-400"
-            title={call.result}
-          >
-            {call.result}
-          </div>
-        )}
-        {(toolId || capability || processId || threadId) && (
-          <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-zinc-400 dark:text-zinc-500">
-            {toolId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{toolId}</span>}
-            {capability && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{capability}</span>}
-            {processId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{processId}</span>}
-            {threadId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{threadId}</span>}
-          </div>
-        )}
-        {call.evidence.length > 0 && (
-          <div className="mt-2 border-t border-zinc-200 pt-1 dark:border-zinc-800">
-            证据 {call.evidence.length} 条
-          </div>
-        )}
-      </div>
+        call={call}
+        active={active}
+      />
     );
   }
 
