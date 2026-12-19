@@ -1277,7 +1277,7 @@ function pushToolEventAndTurn(
 ): ChatTurn[] {
   writePrivateToolCall(slot, observation);
   const endEvent = toolObservationToEvent(observation);
-  writePrivateToolEvent(slot, endEvent, slot.toolEvents.length + 1);
+  writePrivateToolEvent(slot, endEvent);
   slot.toolEvents.push(endEvent);
   return [
     ...state.turns,
@@ -1318,8 +1318,7 @@ function emitToolProgress(input: {
     phase: input.phase,
     source: input.source,
   };
-  const seq = input.slot.toolEvents.length + 1;
-  writePrivateToolEvent(input.slot, event, seq);
+  writePrivateToolEvent(input.slot, event);
   input.slot.toolEvents.push(event);
 
   send({
@@ -2542,14 +2541,12 @@ function writePrivateLifecycleEvents(slot: SlotState, events: WorkerLifecycleEve
 function writePrivateToolEvent(
   slot: SlotState,
   event: ToolEvent,
-  seq: number,
 ): void {
   if (!slot.agentId || !event.toolCallId) return;
   appendAgentToolEvent({
     agentId: slot.agentId,
     toolCallId: event.toolCallId,
     runId: slot.jobId,
-    seq,
     phase: event.phase ?? 'end',
     summary: event.summary,
     resultExcerpt: event.result.slice(0, 4000),

@@ -184,6 +184,42 @@ export function getAgentPrivateDb(agentId: string): DatabaseSync {
       ON agent_memories (agent_id, status, importance DESC);
   `);
 
+  const missingEnds = db
+    .prepare(
+      `SELECT c.tool_call_id, c.run_id, c.tool_name, c.result_text,
+              c.status, c.ok, c.details_json, c.ended_at, c.started_at
+         FROM agent_tool_calls c
+        WHERE NOT EXISTS (
+          SELECT 1 FROM agent_tool_events e
+           WHERE e.tool_call_id = c.tool_call_id AND e.phase = 'end'
+        )`,
+    )
+    .all() as Record<string, unknown>[];
+  const nextSeq = db.prepare(
+    'SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM agent_tool_events WHERE tool_call_id = ?',
+  );
+  const insertEvent = db.prepare(
+    `INSERT INTO agent_tool_events
+       (tool_call_id, run_id, seq, phase, summary, result_excerpt,
+        status, ok, details_json, created_at)
+     VALUES (?, ?, ?, 'end', ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const row of missingEnds) {
+    const toolCallId = String(row.tool_call_id);
+    const seq = Number((nextSeq.get(toolCallId) as { seq: number }).seq) || 1;
+    insertEvent.run(
+      toolCallId,
+      row.run_id === null || row.run_id === undefined ? null : String(row.run_id),
+      seq,
+      `完成 ${String(row.tool_name ?? '')}`.trim(),
+      String(row.result_text ?? '').slice(0, 4000),
+      String(row.status ?? 'ok'),
+      Number(row.ok ?? 1) === 1 ? 1 : 0,
+      String(row.details_json ?? '{}'),
+      String(row.ended_at ?? row.started_at ?? nowIso()),
+    );
+  }
+
   dbCache.set(agentId, db);
   return db;
 }
@@ -367,15 +403,18 @@ export function appendAgentToolEvent(input: {
   agentId: string;
   toolCallId: string;
   runId?: string | null;
-  seq: number;
   phase: string;
   summary?: string;
   resultExcerpt?: string;
   status?: string;
   ok?: boolean;
   details?: Record<string, unknown>;
-}): void {
+}): number {
   const db = getAgentPrivateDb(input.agentId);
+  const row = db
+    .prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM agent_tool_events WHERE tool_call_id = ?')
+    .get(input.toolCallId) as { seq: number };
+  const seq = Number(row.seq) || 1;
   db.prepare(
     `INSERT INTO agent_tool_events
        (tool_call_id, run_id, seq, phase, summary, result_excerpt,
@@ -385,7 +424,7 @@ export function appendAgentToolEvent(input: {
   ).run(
     input.toolCallId,
     input.runId ?? null,
-    input.seq,
+    seq,
     input.phase,
     input.summary ?? '',
     input.resultExcerpt ?? '',
@@ -394,6 +433,7 @@ export function appendAgentToolEvent(input: {
     json(input.details ?? {}),
     nowIso(),
   );
+  return seq;
 }
 
 export function appendAgentReflection(input: {
