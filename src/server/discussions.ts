@@ -7,7 +7,9 @@ import {
 } from './db-writer.ts';
 import { decodeTextFile } from './chat-files.ts';
 import {
+  appendAgentMessageReasoning,
   appendAgentToolCall,
+  listAgentMessageReasoning,
   listPrivateToolCalls,
 } from './agent-private-db.ts';
 import {
@@ -160,6 +162,36 @@ export interface DiscussionMention {
 }
 
 let ensured = false;
+
+function migrateMessageReasoningToPrivateDbs(): void {
+  const db = getDb();
+  const columns = db.prepare('PRAGMA table_info(discussion_messages)').all() as { name: string }[];
+  if (!columns.some((column) => column.name === 'reasoning')) return;
+
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, round_id, agent_id, reasoning, created_at
+         FROM discussion_messages
+        WHERE reasoning IS NOT NULL AND reasoning <> ''`,
+    )
+    .all() as Record<string, unknown>[];
+
+  for (const row of rows) {
+    const agentId = row.agent_id === null || row.agent_id === undefined ? '' : String(row.agent_id);
+    const reasoning = String(row.reasoning ?? '');
+    if (!/^[0-9a-f]{16}$/.test(agentId) || !reasoning) continue;
+    appendAgentMessageReasoning({
+      agentId,
+      messageId: Number(row.id),
+      sessionId: row.session_id === null || row.session_id === undefined ? null : String(row.session_id),
+      roundId: row.round_id === null || row.round_id === undefined ? null : String(row.round_id),
+      reasoning,
+      createdAt: String(row.created_at ?? ''),
+    });
+  }
+
+  db.exec('ALTER TABLE discussion_messages DROP COLUMN reasoning');
+}
 
 function migrateLegacyToolCallsToPrivateDbs(): void {
   const db = getDb();
@@ -352,7 +384,6 @@ export function ensureDiscussionTables(): void {
       agent_id      TEXT REFERENCES agent_setting(id) ON DELETE SET NULL,
       role          TEXT NOT NULL CHECK (role IN ('user', 'agent', 'system')),
       content       TEXT NOT NULL DEFAULT '',
-      reasoning     TEXT,
       mentions_json TEXT,
       status        TEXT NOT NULL DEFAULT 'done'
                     CHECK (status IN ('streaming', 'done', 'stopped', 'error')),
@@ -426,9 +457,6 @@ export function ensureDiscussionTables(): void {
   const messageColumns = getDb()
     .prepare('PRAGMA table_info(discussion_messages)')
     .all() as { name: string }[];
-  if (!messageColumns.some((column) => column.name === 'reasoning')) {
-    getDb().exec('ALTER TABLE discussion_messages ADD COLUMN reasoning TEXT');
-  }
   if (!messageColumns.some((column) => column.name === 'status')) {
     getDb().exec(
       `ALTER TABLE discussion_messages
@@ -519,6 +547,7 @@ export function ensureDiscussionTables(): void {
      WHERE role = 'agent' AND round_id IS NOT NULL AND agent_id IS NOT NULL
   `);
 
+  migrateMessageReasoningToPrivateDbs();
   migrateLegacyToolCallsToPrivateDbs();
   migrateLegacyAiSettings();
 
@@ -672,10 +701,7 @@ function toMessage(r: Record<string, unknown>): DiscussionMessage {
     agentName: r.agent_name === null || r.agent_name === undefined ? null : String(r.agent_name),
     role: String(r.role) as DiscussionRole,
     content: String(r.content),
-    reasoning:
-      r.reasoning === null || r.reasoning === undefined
-        ? null
-        : String(r.reasoning),
+    reasoning: null,
     mentions,
     status: (String(r.status ?? 'done') as DiscussionMessage['status']),
     createdAt: String(r.created_at),
@@ -1022,7 +1048,24 @@ export async function listMessages(sessionId: string): Promise<DiscussionMessage
         ORDER BY m.id ASC`,
     )
     .all(sessionId) as Record<string, unknown>[];
-  return rows.map(toMessage);
+  const messages = rows.map(toMessage);
+
+  const idsByAgent = new Map<string, number[]>();
+  for (const message of messages) {
+    if (!message.agentId || !/^[0-9a-f]{16}$/.test(message.agentId)) continue;
+    const ids = idsByAgent.get(message.agentId) ?? [];
+    ids.push(message.id);
+    idsByAgent.set(message.agentId, ids);
+  }
+
+  for (const [agentId, ids] of idsByAgent) {
+    const reasons = listAgentMessageReasoning({ agentId, sessionId, messageIds: ids });
+    for (const message of messages) {
+      if (message.agentId === agentId) message.reasoning = reasons.get(message.id) ?? null;
+    }
+  }
+
+  return messages;
 }
 
 export async function listMessageActivities(
@@ -1262,7 +1305,6 @@ export async function appendMessage(input: {
   agentId: string | null;
   role: DiscussionRole;
   content: string;
-  reasoning?: string | null;
   mentions?: string[];
   status?: DiscussionMessage['status'];
   agentName?: string;
@@ -1271,15 +1313,14 @@ export async function appendMessage(input: {
   const createdAt = nowIso();
   const id = await writeSqlInsert(
     `INSERT INTO discussion_messages
-       (session_id, round_id, agent_id, role, content, reasoning, mentions_json, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (session_id, round_id, agent_id, role, content, mentions_json, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.sessionId,
       input.roundId,
       input.agentId,
       input.role,
       input.content,
-      input.reasoning ?? null,
       input.mentions ? JSON.stringify(input.mentions) : null,
       input.status ?? 'done',
       createdAt,
@@ -1318,7 +1359,6 @@ export async function findAgentMessage(
 
 export async function updateMessage(id: number, patch: {
   content?: string;
-  reasoning?: string | null;
   mentions?: string[];
   status?: DiscussionMessage['status'];
 }): Promise<void> {
@@ -1329,10 +1369,6 @@ export async function updateMessage(id: number, patch: {
   if (patch.content !== undefined) {
     fields.push('content = ?');
     values.push(patch.content);
-  }
-  if (patch.reasoning !== undefined) {
-    fields.push('reasoning = ?');
-    values.push(patch.reasoning);
   }
   if (patch.mentions !== undefined) {
     fields.push('mentions_json = ?');

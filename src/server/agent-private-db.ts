@@ -131,6 +131,19 @@ export function getAgentPrivateDb(agentId: string): DatabaseSync {
       UNIQUE (tool_call_id, seq)
     );
 
+    CREATE TABLE IF NOT EXISTS agent_message_reasoning (
+      message_id       INTEGER PRIMARY KEY,
+      session_id       TEXT,
+      round_id         TEXT,
+      agent_id         TEXT NOT NULL,
+      reasoning        TEXT NOT NULL DEFAULT '',
+      created_at       TEXT NOT NULL,
+      updated_at       TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_message_reasoning_session
+      ON agent_message_reasoning (session_id, message_id);
+
     CREATE TABLE IF NOT EXISTS agent_reflections (
       id               INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id           TEXT NOT NULL,
@@ -434,6 +447,60 @@ export function appendAgentToolEvent(input: {
     nowIso(),
   );
   return seq;
+}
+
+export function appendAgentMessageReasoning(input: {
+  agentId: string;
+  messageId: number;
+  sessionId?: string | null;
+  roundId?: string | null;
+  reasoning: string;
+  createdAt?: string;
+}): void {
+  if (!input.reasoning) return;
+  const db = getAgentPrivateDb(input.agentId);
+  const now = input.createdAt ?? nowIso();
+  db.prepare(
+    `INSERT INTO agent_message_reasoning
+       (message_id, session_id, round_id, agent_id, reasoning, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(message_id) DO UPDATE SET
+       session_id = excluded.session_id,
+       round_id = excluded.round_id,
+       reasoning = excluded.reasoning,
+       updated_at = excluded.updated_at`,
+  ).run(
+    input.messageId,
+    input.sessionId ?? null,
+    input.roundId ?? null,
+    input.agentId,
+    input.reasoning,
+    now,
+    nowIso(),
+  );
+}
+
+export function listAgentMessageReasoning(input: {
+  agentId: string;
+  sessionId?: string;
+  messageIds?: number[];
+}): Map<number, string> {
+  const db = getAgentPrivateDb(input.agentId);
+  const conditions: string[] = [];
+  const args: (string | number)[] = [];
+  if (input.sessionId) {
+    conditions.push('session_id = ?');
+    args.push(input.sessionId);
+  }
+  if (input.messageIds && input.messageIds.length > 0) {
+    conditions.push(`message_id IN (${input.messageIds.map(() => '?').join(', ')})`);
+    args.push(...input.messageIds);
+  }
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = db
+    .prepare(`SELECT message_id, reasoning FROM agent_message_reasoning ${where}`)
+    .all(...args) as { message_id: number; reasoning: string }[];
+  return new Map(rows.map((row) => [Number(row.message_id), String(row.reasoning ?? '')]));
 }
 
 export function appendAgentReflection(input: {
