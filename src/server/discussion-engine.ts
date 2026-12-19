@@ -5,7 +5,6 @@ import {
   appendMessage,
   appendMessageActivity,
   appendSystemNotice,
-  appendToolCall,
   agentSettings,
   buildAgentPrompt,
   createRound,
@@ -315,6 +314,7 @@ async function buildWorkerJob(
     owner: {
       sessionId: context.sessionId,
       roundId: context.roundId,
+      roundNo: context.roundNo,
       agentId: member.agent.id,
       generation: `${context.roundId}:${member.agent.id}`,
     },
@@ -432,6 +432,7 @@ async function runDiscussionRoundStreamLocked(
   const activitySeqByJob = new Map<string, number>();
   const pendingTextByJob = new Map<string, string>();
   const activityToolCallIdsByJob = new Map<string, Set<string>>();
+  let localToolCallId = -1;
   const startingByJob = new Map<string, Promise<number | undefined>>();
 
   async function appendTextActivity(jobId: string, text: string): Promise<void> {
@@ -739,7 +740,16 @@ async function runDiscussionRoundStreamLocked(
         activityToolCallIdsByJob.set(jobId, seen);
 
         for (const event of events) {
-          const record = await appendToolCall({
+          const toolCallId = String(event.toolCallId ?? `local:${localToolCallId}`);
+          const phase = String(event.phase ?? 'end');
+          const details = {
+            ...(event.details ?? {}),
+            ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+            ...(event.phase ? { phase: event.phase } : {}),
+            ...(event.source ? { source: event.source } : {}),
+          };
+          const record = {
+            id: localToolCallId--,
             sessionId,
             roundId: context.roundId,
             roundNo: context.roundNo,
@@ -749,20 +759,14 @@ async function runDiscussionRoundStreamLocked(
             summary: event.summary,
             result: event.result,
             ok: event.ok,
-            status: event.status,
+            status: String(event.status ?? 'ok'),
             code: event.code ?? null,
             evidence: Array.isArray(event.evidence) ? event.evidence : [],
-            details: {
-              ...(event.details ?? {}),
-              ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
-              ...(event.phase ? { phase: event.phase } : {}),
-              ...(event.source ? { source: event.source } : {}),
-            },
+            details,
             durationMs: event.durationMs,
-          });
+            createdAt: new Date().toISOString(),
+          };
 
-          const toolCallId = String(record.details?.toolCallId ?? `db:${record.id}`);
-          const phase = String(record.details?.phase ?? 'end');
           if (phase === 'end' && !seen.has(toolCallId)) {
             seen.add(toolCallId);
             const messageId = messageByJob.get(jobId);
@@ -774,8 +778,8 @@ async function runDiscussionRoundStreamLocked(
                 messageId,
                 seq,
                 kind: 'tool',
+                agentId: record.agentId,
                 toolCallId,
-                toolCallDbId: record.id,
               });
               activitySeqByJob.set(jobId, seq);
               emit({ type: 'message_activity', activity });

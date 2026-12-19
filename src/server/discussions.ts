@@ -7,6 +7,10 @@ import {
 } from './db-writer.ts';
 import { decodeTextFile } from './chat-files.ts';
 import {
+  appendAgentToolCall,
+  listPrivateToolCalls,
+} from './agent-private-db.ts';
+import {
   addAgentFileToDirectory,
   appendAgentHistoryEvents,
   deleteAgentHistory,
@@ -92,6 +96,7 @@ export interface DiscussionMessageActivity {
   seq: number;
   kind: DiscussionMessageActivityKind;
   text: string;
+  agentId: string | null;
   toolCallId: string | null;
   toolCallDbId: number | null;
   createdAt: string;
@@ -155,6 +160,65 @@ export interface DiscussionMention {
 }
 
 let ensured = false;
+
+function migrateLegacyToolCallsToPrivateDbs(): void {
+  const db = getDb();
+  const exists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'discussion_tool_calls'")
+    .get();
+  if (!exists) return;
+
+  const rows = db.prepare('SELECT * FROM discussion_tool_calls ORDER BY id ASC').all() as Record<string, unknown>[];
+  for (const row of rows) {
+    const agentId = row.agent_id === null || row.agent_id === undefined ? '' : String(row.agent_id);
+    if (!/^[0-9a-f]{16}$/.test(agentId)) continue;
+    const details = parseJsonRecord(row.detail_json, {});
+    const evidence = parseJsonArray(row.evidence_json);
+    const toolCallId = String(details.toolCallId ?? `db:${String(row.id)}`);
+
+    appendAgentToolCall({
+      agentId,
+      agentName: String(row.agent_name ?? ''),
+      toolCallId,
+      toolCallNo:
+        typeof details.toolCallNo === 'string'
+          ? details.toolCallNo
+          : String(details.toolCallNo ?? toolCallId),
+      sessionId: String(row.session_id ?? ''),
+      roundId: row.round_id === null || row.round_id === undefined ? null : String(row.round_id),
+      roundNo: Number(row.round_no ?? 0),
+      toolName: String(row.tool_name ?? ''),
+      source: typeof details.source === 'string' ? details.source : null,
+      owner: typeof details.owner === 'string' ? details.owner : null,
+      toolId: typeof details.toolId === 'string' ? details.toolId : null,
+      capability: typeof details.capability === 'string' ? details.capability : null,
+      args:
+        typeof details.args === 'object' && details.args !== null
+          ? details.args as Record<string, unknown>
+          : {},
+      result: String(row.result ?? ''),
+      status: String(row.status ?? 'ok'),
+      ok: Number(row.ok ?? 1) === 1,
+      code: row.code === null || row.code === undefined ? null : String(row.code),
+      evidence,
+      details,
+      startedAt: String(row.created_at ?? ''),
+      endedAt: String(row.created_at ?? ''),
+      durationMs: Number(row.duration_ms ?? 0),
+    });
+  }
+
+  db.exec(`
+    UPDATE discussion_message_activities
+       SET agent_id = COALESCE(
+         agent_id,
+         (SELECT agent_id FROM discussion_tool_calls
+           WHERE discussion_tool_calls.id = discussion_message_activities.tool_call_db_id)
+       )
+     WHERE kind = 'tool' AND agent_id IS NULL;
+  `);
+  db.exec('DROP TABLE discussion_tool_calls');
+}
 
 function migrateLegacyAiSettings(): void {
   const db = getDb();
@@ -303,6 +367,7 @@ export function ensureDiscussionTables(): void {
       seq            INTEGER NOT NULL,
       kind           TEXT NOT NULL CHECK (kind IN ('text', 'tool')),
       text           TEXT NOT NULL DEFAULT '',
+      agent_id       TEXT,
       tool_call_id   TEXT,
       tool_call_db_id INTEGER,
       created_at     TEXT NOT NULL,
@@ -336,25 +401,6 @@ export function ensureDiscussionTables(): void {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS discussion_tool_calls (
-      id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id  TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
-      round_id    TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
-      round_no    INTEGER NOT NULL,
-      agent_id    TEXT REFERENCES agent_setting(id) ON DELETE SET NULL,
-      agent_name  TEXT NOT NULL,
-      tool_name   TEXT NOT NULL,
-      summary     TEXT NOT NULL DEFAULT '',
-      result      TEXT NOT NULL DEFAULT '',
-      ok          INTEGER NOT NULL DEFAULT 1,
-      status      TEXT NOT NULL DEFAULT 'ok',
-      code        TEXT,
-      evidence_json TEXT NOT NULL DEFAULT '[]',
-      detail_json   TEXT NOT NULL DEFAULT '{}',
-      duration_ms INTEGER NOT NULL DEFAULT 0,
-      created_at  TEXT NOT NULL
-    );
-
     CREATE INDEX IF NOT EXISTS idx_discussion_messages_session
       ON discussion_messages (session_id, id);
     CREATE INDEX IF NOT EXISTS idx_discussion_message_activities_message
@@ -363,8 +409,6 @@ export function ensureDiscussionTables(): void {
       ON discussion_mentions (session_id, status, id);
     CREATE INDEX IF NOT EXISTS idx_discussion_agent_files_agent
       ON discussion_agent_files (agent_id, created_at);
-    CREATE INDEX IF NOT EXISTS idx_discussion_tool_calls_session
-      ON discussion_tool_calls (session_id, round_no, id);
   `);
 
   const fileColumns = getDb()
@@ -444,25 +488,12 @@ export function ensureDiscussionTables(): void {
     "ALTER TABLE agent_setting ADD COLUMN model_context_source TEXT NOT NULL DEFAULT 'manual'",
   );
 
-  const toolColumns = getDb()
-    .prepare('PRAGMA table_info(discussion_tool_calls)')
+  const activityColumns = getDb()
+    .prepare('PRAGMA table_info(discussion_message_activities)')
     .all() as { name: string }[];
-  const addToolColumn = (name: string, ddl: string) => {
-    if (!toolColumns.some((column) => column.name === name)) getDb().exec(ddl);
-  };
-  addToolColumn(
-    'status',
-    "ALTER TABLE discussion_tool_calls ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'",
-  );
-  addToolColumn('code', 'ALTER TABLE discussion_tool_calls ADD COLUMN code TEXT');
-  addToolColumn(
-    'evidence_json',
-    "ALTER TABLE discussion_tool_calls ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '[]'",
-  );
-  addToolColumn(
-    'detail_json',
-    "ALTER TABLE discussion_tool_calls ADD COLUMN detail_json TEXT NOT NULL DEFAULT '{}'",
-  );
+  if (!activityColumns.some((column) => column.name === 'agent_id')) {
+    getDb().exec('ALTER TABLE discussion_message_activities ADD COLUMN agent_id TEXT');
+  }
 
   // 一个 worker 在同一轮只允许一条正文消息；先清理历史重复，再建唯一索引兜底
   getDb().exec(`
@@ -488,6 +519,7 @@ export function ensureDiscussionTables(): void {
      WHERE role = 'agent' AND round_id IS NOT NULL AND agent_id IS NOT NULL
   `);
 
+  migrateLegacyToolCallsToPrivateDbs();
   migrateLegacyAiSettings();
 
   ensured = true;
@@ -1012,6 +1044,8 @@ export async function listMessageActivities(
     seq: Number(r.seq),
     kind: String(r.kind) as DiscussionMessageActivityKind,
     text: String(r.text ?? ''),
+    agentId:
+      r.agent_id === null || r.agent_id === undefined ? null : String(r.agent_id),
     toolCallId: r.tool_call_id === null || r.tool_call_id === undefined ? null : String(r.tool_call_id),
     toolCallDbId:
       r.tool_call_db_id === null || r.tool_call_db_id === undefined
@@ -1028,6 +1062,7 @@ export async function appendMessageActivity(input: {
   seq: number;
   kind: DiscussionMessageActivityKind;
   text?: string;
+  agentId?: string | null;
   toolCallId?: string | null;
   toolCallDbId?: number | null;
 }): Promise<DiscussionMessageActivity> {
@@ -1035,8 +1070,8 @@ export async function appendMessageActivity(input: {
   const createdAt = nowIso();
   const id = await writeSqlInsert(
     `INSERT INTO discussion_message_activities
-       (session_id, round_id, message_id, seq, kind, text, tool_call_id, tool_call_db_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (session_id, round_id, message_id, seq, kind, text, agent_id, tool_call_id, tool_call_db_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.sessionId,
       input.roundId,
@@ -1044,6 +1079,7 @@ export async function appendMessageActivity(input: {
       input.seq,
       input.kind,
       input.text ?? '',
+      input.agentId ?? null,
       input.toolCallId ?? null,
       input.toolCallDbId ?? null,
       createdAt,
@@ -1057,6 +1093,7 @@ export async function appendMessageActivity(input: {
     seq: input.seq,
     kind: input.kind,
     text: input.text ?? '',
+    agentId: input.agentId ?? null,
     toolCallId: input.toolCallId ?? null,
     toolCallDbId: input.toolCallDbId ?? null,
     createdAt,
@@ -1087,79 +1124,61 @@ function toToolCall(r: Record<string, unknown>): DiscussionToolCall {
   };
 }
 
-export async function listToolCalls(sessionId: string): Promise<DiscussionToolCall[]> {
-  ensureDiscussionTables();
-  const rows = getDb()
-    .prepare(
-      `SELECT * FROM discussion_tool_calls
-        WHERE session_id = ?
-        ORDER BY round_no ASC, id ASC`,
-    )
-    .all(sessionId) as Record<string, unknown>[];
-  return rows.map(toToolCall);
+function toPrivateToolCall(r: Record<string, unknown>): DiscussionToolCall {
+  const details = parseJsonRecord(r.details_json, {});
+  const toolCallId = String(r.tool_call_id ?? details.toolCallId ?? '');
+  return {
+    id: Number(r.id),
+    sessionId: String(r.session_id ?? ''),
+    roundId: r.round_id === null || r.round_id === undefined ? null : String(r.round_id),
+    roundNo: Number(r.round_no ?? 0),
+    agentId: r.agent_id === null || r.agent_id === undefined ? null : String(r.agent_id),
+    agentName: String(r.agent_name ?? '未知成员'),
+    toolName: String(r.tool_name ?? ''),
+    summary: String(details.summary ?? ''),
+    result: String(r.result_text ?? ''),
+    ok: Number(r.ok ?? 1) === 1,
+    status: String(r.status ?? 'ok'),
+    code: r.code === null || r.code === undefined ? null : String(r.code),
+    evidence: parseJsonArray(r.evidence_json).filter(
+      (item): item is DiscussionEvidence =>
+        typeof item === 'object' && item !== null && typeof (item as DiscussionEvidence).id === 'string',
+    ),
+    details: {
+      ...details,
+      toolCallId,
+    },
+    durationMs: Number(r.duration_ms ?? 0),
+    createdAt: String(r.ended_at ?? r.started_at ?? ''),
+  };
 }
 
-export async function appendToolCall(input: {
-  sessionId: string;
-  roundId: string;
-  roundNo: number;
-  agentId: string | null;
-  agentName: string;
-  toolName: string;
-  summary: string;
-  result: string;
-  ok: boolean;
-  status?: string;
-  code?: string | null;
-  evidence?: DiscussionEvidence[];
-  details?: Record<string, unknown>;
-  durationMs: number;
-}): Promise<DiscussionToolCall> {
+export async function listToolCalls(sessionId: string): Promise<DiscussionToolCall[]> {
   ensureDiscussionTables();
-  const now = nowIso();
-  const id = await writeSqlInsert(
-    `INSERT INTO discussion_tool_calls
-       (session_id, round_id, round_no, agent_id, agent_name,
-        tool_name, summary, result, ok, status, code,
-        evidence_json, detail_json, duration_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      input.sessionId,
-      input.roundId,
-      input.roundNo,
-      input.agentId,
-      input.agentName,
-      input.toolName,
-      input.summary,
-      input.result,
-      input.ok ? 1 : 0,
-      input.status ?? 'ok',
-      input.code ?? null,
-      JSON.stringify(input.evidence ?? []),
-      JSON.stringify(input.details ?? {}),
-      input.durationMs,
-      now,
-    ],
-  );
+  const db = getDb();
+  const ids = new Set<string>();
+  for (const row of db
+    .prepare(
+      `SELECT agent_id AS agentId
+         FROM discussion_messages
+        WHERE session_id = ? AND agent_id IS NOT NULL
+        UNION
+       SELECT agent_id AS agentId
+         FROM discussion_message_activities
+        WHERE session_id = ? AND agent_id IS NOT NULL`,
+    )
+    .all(sessionId, sessionId) as { agentId: string }[]) {
+    if (/^[0-9a-f]{16}$/.test(row.agentId)) ids.add(row.agentId);
+  }
 
-  return {
-    id,
-    sessionId: input.sessionId,
-    roundId: input.roundId,
-    roundNo: input.roundNo,
-    agentId: input.agentId,
-    agentName: input.agentName,
-    toolName: input.toolName,
-    summary: input.summary,
-    result: input.result,
-    ok: input.ok,
-    status: input.status ?? 'ok',
-    code: input.code ?? null,
-    evidence: input.evidence ?? [],
-    details: input.details ?? {},
-    durationMs: input.durationMs,
-    createdAt: now,
-  };
+  const rows: DiscussionToolCall[] = [];
+  for (const agentId of ids) {
+    rows.push(
+      ...listPrivateToolCalls({ agentId, sessionId }).map(toPrivateToolCall),
+    );
+  }
+
+  return rows.sort((a, b) => a.roundNo - b.roundNo || a.id - b.id);
 }
 
 export async function createRound(input: {
