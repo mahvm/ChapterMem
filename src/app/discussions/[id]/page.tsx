@@ -6,6 +6,7 @@ import {
   listAgentFiles,
   listAgents,
   listMembers,
+  listMessageActivities,
   listMessages,
   listToolCalls,
 } from '@/server/discussions';
@@ -27,10 +28,11 @@ export default async function DiscussionPage({ params }: Props) {
   const session = await getDiscussion(id);
   if (!session) notFound();
 
-  const [members, messages, toolCalls, allAgents] = await Promise.all([
+  const [members, messages, toolCalls, messageActivities, allAgents] = await Promise.all([
     listMembers(id),
     listMessages(id),
     listToolCalls(id),
+    listMessageActivities(id),
     listAgents(),
   ]);
 
@@ -69,6 +71,7 @@ export default async function DiscussionPage({ params }: Props) {
         members={members}
         messages={messages}
         toolCalls={toolCalls}
+        messageActivities={messageActivities}
         filesByAgent={filesByAgent}
         allAgents={allAgents}
       />

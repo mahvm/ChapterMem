@@ -81,6 +81,21 @@ export interface DiscussionMessage {
   createdAt: string;
 }
 
+export type DiscussionMessageActivityKind = 'text' | 'tool';
+
+export interface DiscussionMessageActivity {
+  id: number;
+  sessionId: string;
+  roundId: string | null;
+  messageId: number;
+  seq: number;
+  kind: DiscussionMessageActivityKind;
+  text: string;
+  toolCallId: string | null;
+  toolCallDbId: number | null;
+  createdAt: string;
+}
+
 export interface DiscussionAgentFile {
   id: string;
   agentId: string;
@@ -206,6 +221,20 @@ export function ensureDiscussionTables(): void {
       created_at    TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS discussion_message_activities (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
+      round_id       TEXT REFERENCES discussion_rounds(id) ON DELETE CASCADE,
+      message_id     INTEGER NOT NULL REFERENCES discussion_messages(id) ON DELETE CASCADE,
+      seq            INTEGER NOT NULL,
+      kind           TEXT NOT NULL CHECK (kind IN ('text', 'tool')),
+      text           TEXT NOT NULL DEFAULT '',
+      tool_call_id   TEXT,
+      tool_call_db_id INTEGER,
+      created_at     TEXT NOT NULL,
+      UNIQUE (message_id, seq)
+    );
+
     CREATE TABLE IF NOT EXISTS discussion_mentions (
       id             INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id     TEXT NOT NULL REFERENCES discussion_sessions(id) ON DELETE CASCADE,
@@ -254,6 +283,8 @@ export function ensureDiscussionTables(): void {
 
     CREATE INDEX IF NOT EXISTS idx_discussion_messages_session
       ON discussion_messages (session_id, id);
+    CREATE INDEX IF NOT EXISTS idx_discussion_message_activities_message
+      ON discussion_message_activities (message_id, seq);
     CREATE INDEX IF NOT EXISTS idx_discussion_mentions_pending
       ON discussion_mentions (session_id, status, id);
     CREATE INDEX IF NOT EXISTS idx_discussion_agent_files_agent
@@ -861,6 +892,76 @@ export async function listMessages(sessionId: string): Promise<DiscussionMessage
     )
     .all(sessionId) as Record<string, unknown>[];
   return rows.map(toMessage);
+}
+
+export async function listMessageActivities(
+  sessionId: string,
+): Promise<DiscussionMessageActivity[]> {
+  ensureDiscussionTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM discussion_message_activities
+        WHERE session_id = ?
+        ORDER BY message_id ASC, seq ASC`,
+    )
+    .all(sessionId) as Record<string, unknown>[];
+  return rows.map((r) => ({
+    id: Number(r.id),
+    sessionId: String(r.session_id),
+    roundId: r.round_id === null || r.round_id === undefined ? null : String(r.round_id),
+    messageId: Number(r.message_id),
+    seq: Number(r.seq),
+    kind: String(r.kind) as DiscussionMessageActivityKind,
+    text: String(r.text ?? ''),
+    toolCallId: r.tool_call_id === null || r.tool_call_id === undefined ? null : String(r.tool_call_id),
+    toolCallDbId:
+      r.tool_call_db_id === null || r.tool_call_db_id === undefined
+        ? null
+        : Number(r.tool_call_db_id),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export async function appendMessageActivity(input: {
+  sessionId: string;
+  roundId: string;
+  messageId: number;
+  seq: number;
+  kind: DiscussionMessageActivityKind;
+  text?: string;
+  toolCallId?: string | null;
+  toolCallDbId?: number | null;
+}): Promise<DiscussionMessageActivity> {
+  ensureDiscussionTables();
+  const createdAt = nowIso();
+  const id = await writeSqlInsert(
+    `INSERT INTO discussion_message_activities
+       (session_id, round_id, message_id, seq, kind, text, tool_call_id, tool_call_db_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.sessionId,
+      input.roundId,
+      input.messageId,
+      input.seq,
+      input.kind,
+      input.text ?? '',
+      input.toolCallId ?? null,
+      input.toolCallDbId ?? null,
+      createdAt,
+    ],
+  );
+  return {
+    id,
+    sessionId: input.sessionId,
+    roundId: input.roundId,
+    messageId: input.messageId,
+    seq: input.seq,
+    kind: input.kind,
+    text: input.text ?? '',
+    toolCallId: input.toolCallId ?? null,
+    toolCallDbId: input.toolCallDbId ?? null,
+    createdAt,
+  };
 }
 
 function toToolCall(r: Record<string, unknown>): DiscussionToolCall {

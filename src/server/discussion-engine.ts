@@ -3,6 +3,7 @@ import { discussionProcessPool } from './process-pool.ts';
 import type { DiscussionWorkerJob } from './discussion-worker.ts';
 import {
   appendMessage,
+  appendMessageActivity,
   appendSystemNotice,
   appendToolCall,
   agentSettings,
@@ -22,6 +23,7 @@ import {
   updateMessage,
   type DiscussionMember,
   type DiscussionMessage,
+  type DiscussionMessageActivity,
 } from './discussions.ts';
 
 const SKIP_PATTERN = /^[（(]?(本轮)?无补充[）)]?[。.!！]?$/;
@@ -38,6 +40,7 @@ export type DiscussionEvent =
     }
   | { type: 'agent_delta'; messageId: number; text: string }
   | { type: 'agent_reasoning'; messageId: number; text: string }
+  | { type: 'message_activity'; activity: DiscussionMessageActivity }
   | { type: 'turn_start'; turnIndex: number; turnId: string }
   | {
       type: 'model_input';
@@ -426,7 +429,36 @@ async function runDiscussionRoundStreamLocked(
   const memberByJob = new Map<string, DiscussionMember>();
   const messageByJob = new Map<string, number>();
   const reasoningByJob = new Map<string, string>();
+  const activitySeqByJob = new Map<string, number>();
+  const pendingTextByJob = new Map<string, string>();
+  const activityToolCallIdsByJob = new Map<string, Set<string>>();
   const startingByJob = new Map<string, Promise<number | undefined>>();
+
+  async function appendTextActivity(jobId: string, text: string): Promise<void> {
+    const clean = text.trim();
+    if (!clean) return;
+    const messageId = messageByJob.get(jobId);
+    if (messageId === undefined) return;
+
+    const seq = (activitySeqByJob.get(jobId) ?? 0) + 1;
+    const activity = await appendMessageActivity({
+      sessionId,
+      roundId: context.roundId,
+      messageId,
+      seq,
+      kind: 'text',
+      text: clean,
+    });
+    activitySeqByJob.set(jobId, seq);
+    emit({ type: 'message_activity', activity });
+  }
+
+  async function flushPendingText(jobId: string): Promise<void> {
+    const text = pendingTextByJob.get(jobId) ?? '';
+    if (!text.trim()) return;
+    pendingTextByJob.set(jobId, '');
+    await appendTextActivity(jobId, text);
+  }
 
   async function ensureStarted(jobId: string): Promise<number | undefined> {
     const existing = messageByJob.get(jobId);
@@ -507,6 +539,8 @@ async function runDiscussionRoundStreamLocked(
     const mentions = parseAgentMentions(content, context.members).filter(
       (id) => id !== member.agent.id,
     );
+
+    await flushPendingText(jobId);
 
     const reasoning = reasoningByJob.get(jobId) ?? '';
     await updateMessage(messageId, {
@@ -597,6 +631,7 @@ async function runDiscussionRoundStreamLocked(
       onDelta: async (jobId, text) => {
         const messageId = await ensureStarted(jobId);
         if (messageId !== undefined) {
+          pendingTextByJob.set(jobId, `${pendingTextByJob.get(jobId) ?? ''}${text}`.slice(-50000));
           emit({ type: 'agent_delta', messageId, text });
         }
       },
@@ -697,6 +732,11 @@ async function runDiscussionRoundStreamLocked(
       onToolEvents: async (jobId, events) => {
         const member = memberByJob.get(jobId);
         const name = member?.agent.name ?? '某成员';
+        await ensureStarted(jobId);
+        await flushPendingText(jobId);
+
+        const seen = activityToolCallIdsByJob.get(jobId) ?? new Set<string>();
+        activityToolCallIdsByJob.set(jobId, seen);
 
         for (const event of events) {
           const record = await appendToolCall({
@@ -720,6 +760,27 @@ async function runDiscussionRoundStreamLocked(
             },
             durationMs: event.durationMs,
           });
+
+          const toolCallId = String(record.details?.toolCallId ?? `db:${record.id}`);
+          const phase = String(record.details?.phase ?? 'end');
+          if (phase === 'end' && !seen.has(toolCallId)) {
+            seen.add(toolCallId);
+            const messageId = messageByJob.get(jobId);
+            if (messageId !== undefined) {
+              const seq = (activitySeqByJob.get(jobId) ?? 0) + 1;
+              const activity = await appendMessageActivity({
+                sessionId,
+                roundId: context.roundId,
+                messageId,
+                seq,
+                kind: 'tool',
+                toolCallId,
+                toolCallDbId: record.id,
+              });
+              activitySeqByJob.set(jobId, seq);
+              emit({ type: 'message_activity', activity });
+            }
+          }
 
           emit({
             type: 'tool_call',

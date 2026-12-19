@@ -12,6 +12,7 @@ import type {
   DiscussionAgentFile,
   DiscussionMember,
   DiscussionMessage,
+  DiscussionMessageActivity,
   DiscussionToolCall,
 } from '@/server/discussions';
 
@@ -176,6 +177,7 @@ export function DiscussionPanel({
   members,
   messages,
   toolCalls,
+  messageActivities,
   filesByAgent,
   allAgents,
 }: {
@@ -183,6 +185,7 @@ export function DiscussionPanel({
   members: DiscussionMember[];
   messages: DiscussionMessage[];
   toolCalls: DiscussionToolCall[];
+  messageActivities: DiscussionMessageActivity[];
   filesByAgent: Record<string, DiscussionAgentFile[]>;
   allAgents: DiscussionAgent[];
 }) {
@@ -194,6 +197,7 @@ export function DiscussionPanel({
   const [stoppingAgents, setStoppingAgents] = useState<string[]>([]);
   const [localMessages, setLocalMessages] = useState<DiscussionMessage[]>(messages);
   const [localToolCalls, setLocalToolCalls] = useState<DiscussionToolCall[]>(toolCalls);
+  const [localActivities, setLocalActivities] = useState<DiscussionMessageActivity[]>(messageActivities);
   const [showMobileMembers, setShowMobileMembers] = useState(false);
   const [showMobileTools, setShowMobileTools] = useState(false);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
@@ -215,6 +219,16 @@ export function DiscussionPanel({
   useEffect(() => {
     setLocalToolCalls(toolCalls);
   }, [toolCalls]);
+
+  useEffect(() => {
+    setLocalActivities((current) => {
+      const hasStreaming = current.some((item) => {
+        const message = messages.find((candidate) => candidate.id === item.messageId);
+        return message?.status === 'streaming';
+      });
+      return hasStreaming ? current : messageActivities;
+    });
+  }, [messageActivities, messages]);
 
   const toolContextBlocks = useMemo(() => coalesceToolCalls(localToolCalls), [localToolCalls]);
   const toolBlocksByMessage = useMemo(() => {
@@ -239,6 +253,25 @@ export function DiscussionPanel({
 
     return map;
   }, [localMessages, toolContextBlocks]);
+
+  const activitiesByMessage = useMemo(() => {
+    const map = new Map<number, DiscussionMessageActivity[]>();
+    for (const activity of [...localActivities].sort((a, b) => a.seq - b.seq || a.id - b.id)) {
+      const list = map.get(activity.messageId) ?? [];
+      list.push(activity);
+      map.set(activity.messageId, list);
+    }
+    return map;
+  }, [localActivities]);
+
+  const toolBlockByActivity = useMemo(() => {
+    const map = new Map<string, ToolContextBlock>();
+    for (const block of toolContextBlocks) {
+      map.set(block.toolCallId, block);
+      map.set(`db:${block.id}`, block);
+    }
+    return map;
+  }, [toolContextBlocks]);
 
   useEffect(() => {
     if (!followRef.current) return;
@@ -417,6 +450,18 @@ export function DiscussionPanel({
               status: 'streaming',
               createdAt: new Date().toISOString(),
             });
+            continue;
+          }
+
+          if (type === 'message_activity' && event.activity) {
+            const activity = event.activity as DiscussionMessageActivity;
+            setLocalActivities((list) =>
+              list.some(
+                (item) => item.messageId === activity.messageId && item.seq === activity.seq,
+              )
+                ? list
+                : [...list, activity],
+            );
             continue;
           }
 
@@ -1021,22 +1066,50 @@ export function DiscussionPanel({
                       />
                     ) : null}
 
-                    {(toolBlocksByMessage.get(message.id) ?? []).map(renderToolContextBlock)}
+                    {(activitiesByMessage.get(message.id) ?? []).length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        {(activitiesByMessage.get(message.id) ?? []).map((activity) => {
+                          if (activity.kind === 'text') {
+                            return (
+                              <div
+                                key={`activity-${activity.id}`}
+                                className="whitespace-pre-wrap text-sm leading-7 text-zinc-800 dark:text-zinc-100"
+                              >
+                                {renderContent(activity.text)}
+                              </div>
+                            );
+                          }
 
-                    <div
-                      className={`rounded-xl rounded-tl-sm border px-3.5 py-2.5 text-sm leading-7 shadow-sm ${
-                        message.status === 'error'
-                          ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'
-                          : message.status === 'stopped'
-                            ? 'border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
-                            : 'border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100'
-                      }`}
-                    >
-                      <div className="whitespace-pre-wrap">{renderContent(message.content)}</div>
-                      {message.status === 'streaming' && (
-                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
-                      )}
-                    </div>
+                          const key = activity.toolCallId ?? `db:${activity.toolCallDbId ?? 0}`;
+                          const block = toolBlockByActivity.get(key);
+                          return block ? (
+                            <div key={`activity-${activity.id}`}>{renderToolContextBlock(block)}</div>
+                          ) : null;
+                        })}
+                        {message.status === 'streaming' && (
+                          <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {(toolBlocksByMessage.get(message.id) ?? []).map(renderToolContextBlock)}
+
+                        <div
+                          className={`rounded-xl rounded-tl-sm border px-3.5 py-2.5 text-sm leading-7 shadow-sm ${
+                            message.status === 'error'
+                              ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'
+                              : message.status === 'stopped'
+                                ? 'border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+                                : 'border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100'
+                          }`}
+                        >
+                          <div className="whitespace-pre-wrap">{renderContent(message.content)}</div>
+                          {message.status === 'streaming' && (
+                            <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               );

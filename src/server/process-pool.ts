@@ -633,36 +633,9 @@ class DiscussionProcessPool {
           await safeHandler(() => handlers.onWarning?.(job.id, result.warning!));
         }
 
-        if (result.toolEvents.length > 0) {
-          await safeHandler(() => handlers.onToolEvents?.(job.id, result.toolEvents));
-        }
-
-        if (result.lifecycleEvents.length > 0) {
-          await safeHandler(() => handlers.onLifecycleEvents?.(job.id, result.lifecycleEvents));
-        }
-
-        if (result.status === 'idle') {
-          await this.finishJob(slot, job, 'error', result.error || '任务不存在');
-          progressed = true;
-          continue;
-        }
-
-        if (result.awaitingTool) {
-          continue;
-        }
-
-        if (result.chunks.length === 0 && result.status === 'running') {
-          if (Date.now() - job.lastActivityAt > jobTimeoutMs()) {
-            slot.child?.kill('SIGKILL');
-            slot.child = null;
-            await this.finishJob(slot, job, 'error', '模型子进程生成超时');
-            progressed = true;
-          }
-          continue;
-        }
-
-        if (result.chunks.length > 0 || result.status === 'done' || result.status === 'error') {
-          let ended: LeaseEnd;
+        let ended: LeaseEnd | null = null;
+        const hasLease = result.chunks.length > 0 || result.status === 'done' || result.status === 'error';
+        if (hasLease) {
           try {
             ended = await this.grantLease(
               slot,
@@ -688,7 +661,17 @@ class DiscussionProcessPool {
           }
 
           if (job.settled) break;
+        }
 
+        if (result.toolEvents.length > 0) {
+          await safeHandler(() => handlers.onToolEvents?.(job.id, result.toolEvents));
+        }
+
+        if (result.lifecycleEvents.length > 0) {
+          await safeHandler(() => handlers.onLifecycleEvents?.(job.id, result.lifecycleEvents));
+        }
+
+        if (ended) {
           if (ended.awaitingTool) job.lastActivityAt = Date.now();
 
           if (ended.warning) {
@@ -710,19 +693,35 @@ class DiscussionProcessPool {
           }
 
           if (ended.status === 'done') {
-            await this.finishJob(
-              slot,
-              job,
-              'done',
-              ended.text || job.emitted.join(''),
-            );
-          } else {
+            await this.finishJob(slot, job, 'done', ended.text || job.emitted.join(''));
+          } else if (ended.status === 'error') {
             await this.finishJob(slot, job, 'error', ended.error || '模型调用失败');
           }
 
           progressed = true;
           break;
         }
+
+        if (result.status === 'idle') {
+          await this.finishJob(slot, job, 'error', result.error || '任务不存在');
+          progressed = true;
+          continue;
+        }
+
+        if (result.awaitingTool) {
+          continue;
+        }
+
+        if (result.chunks.length === 0 && result.status === 'running') {
+          if (Date.now() - job.lastActivityAt > jobTimeoutMs()) {
+            slot.child?.kill('SIGKILL');
+            slot.child = null;
+            await this.finishJob(slot, job, 'error', '模型子进程生成超时');
+            progressed = true;
+          }
+          continue;
+        }
+
       }
 
       if (!progressed) {

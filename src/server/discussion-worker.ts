@@ -1308,7 +1308,7 @@ function emitToolProgress(input: {
     jobId: input.jobId,
     generation: input.generation,
     cursor: 0,
-    chunks: [],
+    chunks: input.slot.buffer.slice(0),
     status: 'running',
     text: '',
     error: null,
