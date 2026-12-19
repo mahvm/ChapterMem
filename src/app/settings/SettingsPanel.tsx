@@ -2,9 +2,6 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { AiSettingsForm } from './AiSettingsForm';
-import { setDefaultAgentAction } from './settings-actions';
-import type { DiscussionAgent } from '@/server/discussions';
 import type { McpStatus } from '@/server/ai/mcp/status.ts';
 import { ReadAloudSettings } from './ReadAloudSettings';
 import { WritingPreferencesForm } from './WritingPreferencesForm';
@@ -114,7 +111,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: 'AI 设置',
     items: [
-      { id: 'model', label: '默认智能体', description: '问答默认使用的智能体' },
+      { id: 'model', label: '智能体与工具', description: '智能体配置与 MCP 工具' },
       { id: 'tokens', label: 'Token 统计', description: '调用记录与用量' },
     ],
   },
@@ -137,26 +134,10 @@ function InfoRow({ label, value }: { label: string; value: string | number }) {
 }
 
 export function SettingsPanel({
-  settings,
-  presets,
-  agents,
-  defaultAgentId,
   mcpStatus,
   overview,
   tokenStats,
 }: {
-  settings: {
-    api?: 'auto' | 'openai-completions' | 'anthropic-messages' | 'ollama-native';
-    baseUrl: string;
-    model: string;
-    hasApiKey: boolean;
-    contextBudget: number;
-    maxOutputTokens: number;
-    taskThinking: boolean;
-  };
-  presets: Preset[];
-  agents: DiscussionAgent[];
-  defaultAgentId: string;
   mcpStatus: McpStatus;
   overview: Overview;
   tokenStats: TokenStats;
@@ -204,17 +185,16 @@ export function SettingsPanel({
           <div className="flex flex-col gap-5">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
-                <p className="text-[11px] text-zinc-400">默认模型</p>
+                <p className="text-[11px] text-zinc-400">智能体配置</p>
                 <p className="mt-2 truncate text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-                  {settings.model}
+                  按智能体管理
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setActive('model')}
-                  className="mt-3 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                <Link
+                  href="/discussions/agents"
+                  className="mt-3 block text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                 >
-                  管理模型 →
-                </button>
+                  管理智能体 →
+                </Link>
               </div>
               <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
                 <p className="text-[11px] text-zinc-400">本地数据库</p>
@@ -237,7 +217,7 @@ export function SettingsPanel({
               <InfoRow label="章节总数" value={overview.chapters} />
               <InfoRow label="已压缩章节" value={overview.compressedChapters} />
               <InfoRow label="写作事件" value={overview.writingEvents} />
-              <InfoRow label="模型配置" value={overview.aiSettingsConfigured ? '已配置' : '未配置'} />
+              <InfoRow label="智能体配置" value={overview.aiSettingsConfigured ? '已配置' : '未配置'} />
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -267,35 +247,17 @@ export function SettingsPanel({
 
         {active === 'model' && (
           <div className="flex flex-col gap-4">
-            <form action={setDefaultAgentAction} className="home-card flex flex-col gap-2 p-4">
+            <div className="home-card flex flex-col gap-2 p-4">
               <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                默认智能体
+                智能体配置
               </div>
               <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                普通问答和内部任务会使用这个智能体的模型配置。
+                问答时必须选择智能体；压缩和剧情讨论也各自选择智能体。
               </p>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  name="agentId"
-                  defaultValue={defaultAgentId}
-                  className="min-w-64 rounded-lg border border-zinc-200 bg-transparent px-3 py-2 text-xs outline-none focus:border-zinc-400 dark:border-zinc-800"
-                >
-                  {agents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name} · {agent.model}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="submit"
-                  className="rounded-lg border border-zinc-200 px-3 py-2 text-xs text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                >
-                  设为默认
-                </button>
-              </div>
-            </form>
-
-            <AiSettingsForm {...settings} presets={presets} />
+              <Link href="/discussions/agents" className="home-top-link w-fit">
+                打开智能体管理 →
+              </Link>
+            </div>
             <div className="home-card p-4">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-sm font-medium">MCP 服务状态</h3>

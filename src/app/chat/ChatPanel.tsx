@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { setChatSessionAgentAction } from '@/server/chat-actions';
 
 export type ChatFileView = {
   id: string;
@@ -11,6 +12,12 @@ export type ChatFileView = {
   size: number;
   remoteId: string | null;
   createdAt: string;
+};
+
+export type ChatAgentOption = {
+  id: string;
+  name: string;
+  model: string;
 };
 
 export type PanelMessage = {
@@ -120,12 +127,16 @@ export function ChatPanel({
   initialMessages,
   initialHasMore,
   initialFiles,
+  agents,
+  agentId,
   model,
 }: {
   sessionId: string;
   initialMessages: PanelMessage[];
   initialHasMore: boolean;
   initialFiles: ChatFileView[];
+  agents: ChatAgentOption[];
+  agentId: string | null;
   model: string;
 }) {
   const [messages, setMessages] = useState<PanelMessage[]>(initialMessages);
@@ -146,6 +157,7 @@ export function ChatPanel({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
+  const selectedAgent = agents.find((agent) => agent.id === agentId) ?? null;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
@@ -250,7 +262,7 @@ export function ChatPanel({
 
   async function send() {
     const content = input.trim();
-    if (!content || busy) return;
+    if (!content || busy || !agentId) return;
 
     setInput('');
     setBusy(true);
@@ -385,6 +397,38 @@ export function ChatPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-4 py-2 sm:px-8 dark:border-zinc-800">
+        <span className="text-xs text-zinc-400 dark:text-zinc-500">当前智能体</span>
+        <form action={setChatSessionAgentAction} className="flex flex-wrap items-center gap-2">
+          <input type="hidden" name="sessionId" value={sessionId} />
+          <select
+            name="agentId"
+            defaultValue={agentId ?? ''}
+            disabled={busy}
+            className="rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs outline-none focus:border-zinc-400 disabled:opacity-50 dark:border-zinc-800"
+          >
+            {!agentId && <option value="">请选择智能体</option>}
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} · {agent.model}
+              </option>
+            ))}
+          </select>
+          <button
+            type="submit"
+            disabled={busy || agents.length === 0}
+            className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            切换
+          </button>
+        </form>
+        {selectedAgent ? (
+          <span className="ml-auto text-[11px] text-zinc-400 dark:text-zinc-500">
+            {selectedAgent.name} · {selectedAgent.model}
+          </span>
+        ) : null}
+      </div>
+
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {hasMore && (
@@ -400,7 +444,9 @@ export function ChatPanel({
 
           {messages.length === 0 && (
             <p className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">
-              输入问题开始对话。当前模型：{model}
+              {selectedAgent
+                ? `输入问题开始对话。当前智能体：${selectedAgent.name} · ${model}`
+                : '请先选择一个智能体，然后开始对话。'}
             </p>
           )}
 
@@ -572,6 +618,7 @@ export function ChatPanel({
         <div className="mx-auto flex max-w-3xl items-end gap-2">
           <textarea
             value={input}
+            disabled={!agentId}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
@@ -580,7 +627,7 @@ export function ChatPanel({
               }
             }}
             rows={2}
-            placeholder="输入问题，Enter 发送，Shift+Enter 换行"
+            placeholder={agentId ? '输入问题，Enter 发送，Shift+Enter 换行' : '请先选择一个智能体'}
             className="max-h-40 min-h-[2.75rem] flex-1 resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-600"
           />
           {busy ? (
@@ -595,7 +642,7 @@ export function ChatPanel({
             <button
               type="button"
               onClick={() => void send()}
-              disabled={!input.trim()}
+              disabled={!input.trim() || !agentId}
               className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
             >
               发送

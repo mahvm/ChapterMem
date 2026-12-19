@@ -1,7 +1,7 @@
 import { appendMessage, getSession, renameSession } from '@/server/chat';
 import { buildContext } from '@/server/ai/context';
 import { streamChat, streamChatWithFiles } from '@/server/ai/client';
-import { getDefaultAgentSettings } from '@/server/discussions';
+import { agentSettings, getAgent } from '@/server/discussions';
 import { ensureProviderFileIds } from '@/server/chat-files';
 
 type Body = {
@@ -31,7 +31,16 @@ export async function POST(request: Request) {
   const session = await getSession(sessionId);
   if (!session) return new Response('会话不存在', { status: 404 });
 
-  const settings = await getDefaultAgentSettings();
+  if (!session.agentId) {
+    return new Response('请先为该对话选择一个智能体', { status: 400 });
+  }
+
+  const agent = await getAgent(session.agentId);
+  if (!agent) {
+    return new Response('该对话绑定的智能体不存在，请重新选择', { status: 400 });
+  }
+
+  const settings = agentSettings(agent);
 
   await appendMessage({ sessionId, role: 'user', content, status: 'done' });
 
@@ -97,7 +106,7 @@ export async function POST(request: Request) {
                 disableThinking: body.thinking === false,
                 onReasoning,
                 onDelta,
-                context: { scene: 'chat', agentId: 'main-chat', agentName: '主对话' },
+                context: { scene: 'chat', agentId: agent.id, agentName: agent.name },
               })
             : await streamChat({
                 settings,
@@ -106,7 +115,7 @@ export async function POST(request: Request) {
                 disableThinking: body.thinking === false,
                 onReasoning,
                 onDelta,
-                context: { scene: 'chat', agentId: 'main-chat', agentName: '主对话' },
+                context: { scene: 'chat', agentId: agent.id, agentName: agent.name },
               });
         thinking = result.reasoning || thinking;
         text = result.text || text;

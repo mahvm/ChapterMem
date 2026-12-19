@@ -12,6 +12,8 @@ export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
 export interface ChatSession {
   id: string;
   title: string;
+  /** 当前对话显式绑定的智能体；为空时不能问答 */
+  agentId: string | null;
   /** 更早对话的压缩摘要 */
   summary: string | null;
   /** 摘要已覆盖到的消息 id（含） */
@@ -42,6 +44,7 @@ export function ensureChatTables(): void {
     CREATE TABLE IF NOT EXISTS chat_sessions (
       id           TEXT PRIMARY KEY,
       title        TEXT NOT NULL DEFAULT '',
+      agent_id     TEXT,
       summary      TEXT,
       summary_upto INTEGER NOT NULL DEFAULT 0,
       created_at   TEXT NOT NULL,
@@ -90,6 +93,13 @@ export function ensureChatTables(): void {
       ON chat_file_chunks (file_id, seq);
   `);
 
+  const sessionColumns = getDb()
+    .prepare('PRAGMA table_info(chat_sessions)')
+    .all() as { name: string }[];
+  if (!sessionColumns.some((c) => c.name === 'agent_id')) {
+    getDb().exec('ALTER TABLE chat_sessions ADD COLUMN agent_id TEXT');
+  }
+
   // 老库补列：思考过程随消息一起保存，刷新后仍可展开查看
   const columns = getDb()
     .prepare('PRAGMA table_info(chat_messages)')
@@ -118,6 +128,7 @@ function toSession(r: Record<string, unknown>): ChatSession {
   return {
     id: String(r.id),
     title: String(r.title),
+    agentId: r.agent_id === null || r.agent_id === undefined ? null : String(r.agent_id),
     summary: r.summary === null ? null : String(r.summary),
     summaryUpto: Number(r.summary_upto),
     createdAt: String(r.created_at),
@@ -155,22 +166,34 @@ export async function getSession(id: string): Promise<ChatSession | null> {
   return row ? toSession(row) : null;
 }
 
-export async function createSession(title = ''): Promise<ChatSession> {
+export async function createSession(
+  agentId: string,
+  title = '',
+): Promise<ChatSession> {
   ensureChatTables();
   const id = randomBytes(8).toString('hex');
   const now = nowIso();
   await writeSql(
-    'INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)',
-    [id, title, now, now],
+    'INSERT INTO chat_sessions (id, title, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    [id, title, agentId, now, now],
   );
   return {
     id,
     title,
+    agentId,
     summary: null,
     summaryUpto: 0,
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export async function setSessionAgent(id: string, agentId: string): Promise<void> {
+  ensureChatTables();
+  await writeSql(
+    'UPDATE chat_sessions SET agent_id = ?, updated_at = ? WHERE id = ?',
+    [agentId, nowIso(), id],
+  );
 }
 
 export async function getMessages(sessionId: string): Promise<ChatMessage[]> {

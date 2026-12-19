@@ -1,10 +1,4 @@
 import { connection } from 'next/server';
-import { PROVIDER_PRESETS } from '@/server/ai/settings';
-import {
-  getDefaultAgentId,
-  getDefaultAgentSettings,
-  listAgents,
-} from '@/server/discussions';
 import {
   getAiCallAgentStats,
   getAiCallStats,
@@ -48,7 +42,6 @@ export default async function SettingsPage({
   };
 
   const [
-    settings,
     overview,
     tokenStats,
     tokenAgentStats,
@@ -57,10 +50,7 @@ export default async function SettingsPage({
     tokenScenes,
     tokenModels,
     mcpStatus,
-    defaultAgentId,
-    agents,
   ] = await Promise.all([
-    getDefaultAgentSettings(),
     getSettingsOverview(),
     getAiCallStats(tokenFilters),
     getAiCallAgentStats(tokenFilters),
@@ -69,8 +59,6 @@ export default async function SettingsPage({
     listAiCallScenes(),
     listAiCallModels(),
     getMcpStatus(),
-    getDefaultAgentId(),
-    listAgents(),
   ]);
 
   return (
@@ -85,18 +73,6 @@ export default async function SettingsPage({
       </div>
 
       <SettingsPanel
-        settings={{
-          api: settings.api ?? 'auto',
-          baseUrl: settings.baseUrl,
-          model: settings.model,
-          hasApiKey: Boolean(settings.apiKey),
-          contextBudget: settings.contextBudget,
-          maxOutputTokens: settings.maxOutputTokens,
-          taskThinking: settings.taskThinking,
-        }}
-        presets={PROVIDER_PRESETS}
-        agents={agents}
-        defaultAgentId={defaultAgentId}
         mcpStatus={mcpStatus as McpStatus}
         overview={overview}
         tokenStats={{

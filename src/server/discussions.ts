@@ -156,104 +156,62 @@ export interface DiscussionMention {
 
 let ensured = false;
 
-export const DEFAULT_AGENT_META_KEY = 'default_agent_id';
-
-type DefaultAgentSource = {
-  api: AiApiMode;
-  baseUrl: string;
-  model: string;
-  apiKey: string | null;
-  contextBudget: number;
-  modelContextLimit: number | null;
-  modelContextSource: 'manual' | 'known' | 'probe';
-  maxOutputTokens: number;
-  thinking: boolean;
-};
-
-const DEFAULT_AGENT_FALLBACK: DefaultAgentSource = {
-  api: 'auto',
-  baseUrl: 'http://127.0.0.1:11434/v1',
-  model: 'qwen2.5:7b',
-  apiKey: null,
-  contextBudget: 24000,
-  modelContextLimit: null,
-  modelContextSource: 'manual',
-  maxOutputTokens: -1,
-  thinking: false,
-};
-
-function migrateAiSettingsToDefaultAgent(): void {
+function migrateLegacyAiSettings(): void {
   const db = getDb();
   const tableExists = (name: string): boolean =>
     Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
 
-  const meta = db
-    .prepare('SELECT value FROM app_meta WHERE key = ?')
-    .get(DEFAULT_AGENT_META_KEY) as { value: string } | undefined;
-  const currentId = meta?.value ?? '';
-  const currentExists = currentId
-    ? Boolean(db.prepare('SELECT id FROM agent_setting WHERE id = ?').get(currentId))
-    : false;
-
-  if (!currentExists) {
-    let source: DefaultAgentSource = { ...DEFAULT_AGENT_FALLBACK };
-    if (tableExists('ai_settings')) {
-      const row = db.prepare('SELECT * FROM ai_settings WHERE id = 1').get() as
-        | Record<string, unknown>
-        | undefined;
-      if (row) {
-        source = {
-          api: normalizeApiMode(row.api),
-          baseUrl: String(row.base_url ?? DEFAULT_AGENT_FALLBACK.baseUrl),
-          model: String(row.model ?? DEFAULT_AGENT_FALLBACK.model),
-          apiKey:
-            row.api_key === null || row.api_key === undefined ? null : String(row.api_key),
-          contextBudget: Number(row.context_budget ?? DEFAULT_AGENT_FALLBACK.contextBudget),
-          modelContextLimit:
-            row.model_context_limit === null || row.model_context_limit === undefined
-              ? null
-              : Number(row.model_context_limit),
-          modelContextSource: String(row.model_context_source ?? 'manual') as 'manual' | 'known' | 'probe',
-          maxOutputTokens: Number(row.max_output_tokens ?? -1),
-          thinking: Number(row.task_thinking ?? 0) === 1,
-        };
-      }
-    }
-
-    const id = randomBytes(8).toString('hex');
-    const now = nowIso();
-    db.prepare(
-      `INSERT INTO agent_setting
-         (id, name, description, skills, api, base_url, model, api_key,
-          context_budget, model_context_limit, model_context_source,
-          max_output_tokens, thinking, search_enabled, search_provider,
-          search_endpoint, search_api_key, search_max_results,
-          pinned_materials_json, tool_policy_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', '', NULL, 5, '[]', ?, ?, ?)`,
-    ).run(
-      id,
-      '默认问答智能体',
-      '普通问答与内部任务使用的默认智能体',
-      '',
-      source.api,
-      source.baseUrl,
-      source.model,
-      source.apiKey,
-      source.contextBudget,
-      source.modelContextLimit,
-      source.modelContextSource,
-      source.maxOutputTokens,
-      source.thinking ? 1 : 0,
-      JSON.stringify(DEFAULT_DISCUSSION_TOOL_POLICY),
-      now,
-      now,
-    );
-    db.prepare(
-      'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    ).run(DEFAULT_AGENT_META_KEY, id);
-  }
+  // 不再有"默认问答智能体"概念；旧标记和历史命名一起清理。
+  db.prepare('DELETE FROM app_meta WHERE key = ?').run('default_agent_id');
+  db.prepare(
+    `UPDATE agent_setting
+        SET name = '导入的问答智能体',
+            description = '由旧 ai_settings 导入，请按需编辑或删除'
+      WHERE name = '默认问答智能体'
+        AND description = '普通问答与内部任务使用的默认智能体'`,
+  ).run();
 
   if (tableExists('ai_settings')) {
+    const row = db.prepare('SELECT * FROM ai_settings WHERE id = 1').get() as
+      | Record<string, unknown>
+      | undefined;
+    const agentCount = Number(
+      (db.prepare('SELECT COUNT(*) n FROM agent_setting').get() as { n: number }).n,
+    );
+
+    if (row && agentCount === 0) {
+      const id = randomBytes(8).toString('hex');
+      const now = nowIso();
+      db.prepare(
+        `INSERT INTO agent_setting
+           (id, name, description, skills, api, base_url, model, api_key,
+            context_budget, model_context_limit, model_context_source,
+            max_output_tokens, thinking, search_enabled, search_provider,
+            search_endpoint, search_api_key, search_max_results,
+            pinned_materials_json, tool_policy_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', '', NULL, 5, '[]', ?, ?, ?)`,
+      ).run(
+        id,
+        '导入的问答智能体',
+        '由旧 ai_settings 导入，请按需编辑或删除',
+        '',
+        normalizeApiMode(row.api),
+        String(row.base_url ?? 'http://127.0.0.1:11434/v1'),
+        String(row.model ?? 'qwen2.5:7b'),
+        row.api_key === null || row.api_key === undefined ? null : String(row.api_key),
+        Number(row.context_budget ?? 24000),
+        row.model_context_limit === null || row.model_context_limit === undefined
+          ? null
+          : Number(row.model_context_limit),
+        String(row.model_context_source ?? 'manual') as 'manual' | 'known' | 'probe',
+        Number(row.max_output_tokens ?? -1),
+        Number(row.task_thinking ?? 0) === 1 ? 1 : 0,
+        JSON.stringify(DEFAULT_DISCUSSION_TOOL_POLICY),
+        now,
+        now,
+      );
+    }
+
     db.exec('DROP TABLE ai_settings');
   }
 }
@@ -530,7 +488,7 @@ export function ensureDiscussionTables(): void {
      WHERE role = 'agent' AND round_id IS NOT NULL AND agent_id IS NOT NULL
   `);
 
-  migrateAiSettingsToDefaultAgent();
+  migrateLegacyAiSettings();
 
   ensured = true;
 }
@@ -747,97 +705,6 @@ export function agentSettings(agent: DiscussionAgent): AiSettings {
   };
 }
 
-export function getDefaultAgentId(): string {
-  ensureDiscussionTables();
-  const row = getDb()
-    .prepare('SELECT value FROM app_meta WHERE key = ?')
-    .get(DEFAULT_AGENT_META_KEY) as { value: string } | undefined;
-  return row?.value ?? '';
-}
-
-export async function setDefaultAgentId(id: string): Promise<void> {
-  ensureDiscussionTables();
-  const agent = await getAgent(id);
-  if (!agent) throw new Error('默认智能体不存在');
-  await writeSql(
-    'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    [DEFAULT_AGENT_META_KEY, id],
-  );
-}
-
-export async function getDefaultAgentSettings(): Promise<AiSettings> {
-  ensureDiscussionTables();
-  const agent = await getAgent(getDefaultAgentId());
-  if (agent) return agentSettings(agent);
-
-  const row = getDb()
-    .prepare('SELECT * FROM agent_setting ORDER BY created_at ASC LIMIT 1')
-    .get() as Record<string, unknown> | undefined;
-  if (row) return agentSettings(toAgent(row));
-
-  return {
-    api: 'auto',
-    baseUrl: DEFAULT_AGENT_FALLBACK.baseUrl,
-    model: DEFAULT_AGENT_FALLBACK.model,
-    apiKey: null,
-    contextBudget: DEFAULT_AGENT_FALLBACK.contextBudget,
-    maxOutputTokens: DEFAULT_AGENT_FALLBACK.maxOutputTokens,
-    taskThinking: false,
-  };
-}
-
-export async function saveDefaultAgentSettings(input: AiSettings): Promise<void> {
-  ensureDiscussionTables();
-  let id = getDefaultAgentId();
-  let agent = id ? await getAgent(id) : null;
-
-  if (!agent) {
-    agent = await createAgent({
-      name: '默认问答智能体',
-      description: '普通问答与内部任务使用的默认智能体',
-      api: input.api,
-      baseUrl: input.baseUrl,
-      model: input.model,
-      apiKey: input.apiKey,
-      contextBudget: input.contextBudget,
-      modelContextLimit: input.modelContextLimit,
-      modelContextSource: input.modelContextSource,
-      maxOutputTokens: input.maxOutputTokens,
-      thinking: input.taskThinking,
-      searchEnabled: false,
-      searchProvider: 'none',
-      searchEndpoint: '',
-      searchApiKey: null,
-      searchMaxResults: 5,
-    });
-    id = agent.id;
-    await setDefaultAgentId(id);
-    return;
-  }
-
-  await updateAgent(id, {
-    name: agent.name,
-    description: agent.description,
-    skills: agent.skills,
-    api: input.api,
-    baseUrl: input.baseUrl,
-    model: input.model,
-    apiKey: input.apiKey,
-    contextBudget: input.contextBudget,
-    modelContextLimit: input.modelContextLimit,
-    modelContextSource: input.modelContextSource,
-    maxOutputTokens: input.maxOutputTokens,
-    thinking: input.taskThinking,
-    searchEnabled: agent.searchEnabled,
-    searchProvider: agent.searchProvider,
-    searchEndpoint: agent.searchEndpoint,
-    searchApiKey: agent.searchApiKey,
-    searchMaxResults: agent.searchMaxResults,
-    pinnedMaterials: agent.pinnedMaterials,
-    toolPolicy: agent.toolPolicy,
-  });
-}
-
 export async function listAgents(): Promise<DiscussionAgent[]> {
   ensureDiscussionTables();
   const rows = getDb()
@@ -983,9 +850,6 @@ export async function updateAgent(
 
 export async function deleteAgent(id: string): Promise<void> {
   ensureDiscussionTables();
-  if (id === getDefaultAgentId()) {
-    throw new Error('默认智能体不能删除；请先把另一个智能体设为默认。');
-  }
   await writeSql('DELETE FROM agent_setting WHERE id = ?', [id]);
   await removeAgentDirectory(id);
 }
