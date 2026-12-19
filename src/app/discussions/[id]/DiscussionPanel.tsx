@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   addMemberAction,
   removeMemberAction,
@@ -32,15 +34,113 @@ function avatarColor(index: number): string {
   return AVATAR_COLORS[index % AVATAR_COLORS.length];
 }
 
-function renderContent(content: string) {
-  return content.split(/(@[^\s，。！？、；;：:]+)/g).map((part, index) =>
-    part.startsWith('@') ? (
-      <span key={index} className="font-medium text-sky-600 dark:text-sky-400">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
+function prepareMarkdown(content: string): string {
+  return content.replace(/(@[^\s，。！？、；;：:()[\]{}<>`]+)/g, '[$1](#mention)');
+}
+
+function MarkdownContent({ content }: { content: string }) {
+  return (
+    <div className="text-sm leading-7 text-zinc-800 dark:text-zinc-100">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          p: ({ children }) => (
+            <p className="mb-2 whitespace-pre-wrap last:mb-0">{children}</p>
+          ),
+          strong: ({ children }) => (
+            <strong className="font-semibold text-zinc-900 dark:text-zinc-50">{children}</strong>
+          ),
+          em: ({ children }) => <em className="italic">{children}</em>,
+          a: ({ href, children }) =>
+            href === '#mention' ? (
+              <span className="font-medium text-sky-600 dark:text-sky-400">{children}</span>
+            ) : (
+              <a
+                href={href}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="text-sky-600 underline underline-offset-2 dark:text-sky-400"
+              >
+                {children}
+              </a>
+            ),
+          h1: ({ children }) => (
+            <h1 className="mb-2 mt-3 text-base font-semibold first:mt-0">{children}</h1>
+          ),
+          h2: ({ children }) => (
+            <h2 className="mb-2 mt-3 text-base font-semibold first:mt-0">{children}</h2>
+          ),
+          h3: ({ children }) => (
+            <h3 className="mb-2 mt-3 text-sm font-semibold first:mt-0">{children}</h3>
+          ),
+          h4: ({ children }) => (
+            <h4 className="mb-1 mt-2 text-sm font-semibold first:mt-0">{children}</h4>
+          ),
+          h5: ({ children }) => (
+            <h5 className="mb-1 mt-2 text-sm font-semibold first:mt-0">{children}</h5>
+          ),
+          h6: ({ children }) => (
+            <h6 className="mb-1 mt-2 text-sm font-semibold first:mt-0">{children}</h6>
+          ),
+          ul: ({ children }) => (
+            <ul className="mb-2 list-disc space-y-1 pl-5 last:mb-0">{children}</ul>
+          ),
+          ol: ({ children }) => (
+            <ol className="mb-2 list-decimal space-y-1 pl-5 last:mb-0">{children}</ol>
+          ),
+          li: ({ children }) => <li className="leading-7">{children}</li>,
+          blockquote: ({ children }) => (
+            <blockquote className="my-2 border-l-2 border-zinc-300 pl-3 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+              {children}
+            </blockquote>
+          ),
+          hr: () => <hr className="my-3 border-zinc-200 dark:border-zinc-800" />,
+          pre: ({ children }) => (
+            <pre className="my-2 overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 text-xs leading-5 text-zinc-100 dark:border-zinc-800">
+              {children}
+            </pre>
+          ),
+          code: ({ className, children }) => {
+            const text = String(children ?? '');
+            const isBlock = Boolean(className) || text.includes('\n');
+            if (isBlock) {
+              return (
+                <code className={className ?? 'font-mono'}>{children}</code>
+              );
+            }
+            return (
+              <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.9em] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
+                {children}
+              </code>
+            );
+          },
+          table: ({ children }) => (
+            <div className="my-2 overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+              <table className="w-full border-collapse text-xs">{children}</table>
+            </div>
+          ),
+          th: ({ children }) => (
+            <th className="border-b border-zinc-200 bg-zinc-50 px-2 py-1 text-left font-medium dark:border-zinc-800 dark:bg-zinc-900">
+              {children}
+            </th>
+          ),
+          td: ({ children }) => (
+            <td className="border-b border-zinc-100 px-2 py-1 align-top dark:border-zinc-900">
+              {children}
+            </td>
+          ),
+          img: ({ src, alt }) => (
+            <img
+              src={typeof src === 'string' ? src : undefined}
+              alt={alt ?? ''}
+              className="my-2 max-h-80 max-w-full rounded-lg border border-zinc-200 dark:border-zinc-800"
+            />
+          ),
+        }}
+      >
+        {prepareMarkdown(content)}
+      </ReactMarkdown>
+    </div>
   );
 }
 
@@ -1075,7 +1175,7 @@ export function DiscussionPanel({
                                 key={`activity-${activity.id}`}
                                 className="whitespace-pre-wrap text-sm leading-7 text-zinc-800 dark:text-zinc-100"
                               >
-                                {renderContent(activity.text)}
+                                <MarkdownContent content={activity.text} />
                               </div>
                             );
                           }
@@ -1103,7 +1203,7 @@ export function DiscussionPanel({
                                 : 'border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100'
                           }`}
                         >
-                          <div className="whitespace-pre-wrap">{renderContent(message.content)}</div>
+                          <MarkdownContent content={message.content} />
                           {message.status === 'streaming' && (
                             <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-zinc-500 align-middle" />
                           )}
