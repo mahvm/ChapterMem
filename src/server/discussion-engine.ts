@@ -714,6 +714,7 @@ async function runDiscussionRoundStreamLocked(
             evidence: Array.isArray(event.evidence) ? event.evidence : [],
             details: {
               ...(event.details ?? {}),
+              ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
               ...(event.phase ? { phase: event.phase } : {}),
               ...(event.source ? { source: event.source } : {}),
             },

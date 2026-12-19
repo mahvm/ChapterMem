@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   addMemberAction,
@@ -62,6 +62,55 @@ function ThinkingDetails({ text, streaming }: { text: string; streaming: boolean
   );
 }
 
+type ToolContextBlock = DiscussionToolCall & {
+  toolCallId: string;
+  phases: string[];
+};
+
+function toolCallKey(call: DiscussionToolCall): string {
+  const details = call.details ?? {};
+  return String(details.toolCallId ?? details.toolCallNo ?? `db:${call.id}`);
+}
+
+function coalesceToolCalls(calls: DiscussionToolCall[]): ToolContextBlock[] {
+  const blocks = new Map<string, ToolContextBlock>();
+
+  for (const call of [...calls].sort((a, b) => a.id - b.id)) {
+    const key = toolCallKey(call);
+    const phase = String(call.details?.phase ?? 'end');
+    const existing = blocks.get(key);
+
+    if (!existing) {
+      blocks.set(key, {
+        ...call,
+        toolCallId: key,
+        phases: [phase],
+      });
+      continue;
+    }
+
+    if (!existing.phases.includes(phase)) existing.phases.push(phase);
+    if (existing.id > call.id) existing.id = call.id;
+
+    if (phase === 'end' || call.result || call.summary) {
+      existing.result = call.result || existing.result;
+      existing.summary = call.summary || existing.summary;
+      existing.ok = call.ok;
+      existing.status = call.status;
+      existing.code = call.code;
+      existing.details = call.details;
+      existing.durationMs = call.durationMs || existing.durationMs;
+      if (call.evidence.length > 0) existing.evidence = call.evidence;
+    }
+  }
+
+  return [...blocks.values()].sort((a, b) => {
+    const aTime = Date.parse(a.createdAt);
+    const bTime = Date.parse(b.createdAt);
+    return aTime - bTime || a.id - b.id;
+  });
+}
+
 export function DiscussionPanel({
   sessionId,
   members,
@@ -106,6 +155,26 @@ export function DiscussionPanel({
   useEffect(() => {
     setLocalToolCalls(toolCalls);
   }, [toolCalls]);
+
+  const toolContextBlocks = useMemo(() => coalesceToolCalls(localToolCalls), [localToolCalls]);
+  const timeline = useMemo(() => {
+    const entries: Array<
+      | { kind: 'message'; at: number; message: DiscussionMessage }
+      | { kind: 'tool'; at: number; call: ToolContextBlock }
+    > = [
+      ...localMessages.map((message) => ({
+        kind: 'message' as const,
+        at: Date.parse(message.createdAt) || 0,
+        message,
+      })),
+      ...toolContextBlocks.map((call) => ({
+        kind: 'tool' as const,
+        at: Date.parse(call.createdAt) || 0,
+        call,
+      })),
+    ];
+    return entries.sort((a, b) => a.at - b.at);
+  }, [localMessages, toolContextBlocks]);
 
   useEffect(() => {
     if (!followRef.current) return;
@@ -582,6 +651,76 @@ export function DiscussionPanel({
     );
   }
 
+  function renderToolContextBlock(call: ToolContextBlock) {
+    const index = members.findIndex((member) => member.agent.id === call.agentId);
+    const detail = call.details ?? {};
+    const toolId = String(detail.toolId ?? call.toolName);
+    const capability = String(detail.capability ?? '');
+    const processId = String(detail.processId ?? '');
+    const threadId = String(detail.threadId ?? '');
+
+    return (
+      <div key={`tool-${call.toolCallId}`} className="flex items-start gap-2">
+        <div
+          className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-medium text-white ${avatarColor(Math.max(0, index))}`}
+        >
+          {call.agentName.slice(0, 1)}
+        </div>
+        <div className="min-w-0 max-w-[78%] flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+            <span className="font-medium text-zinc-600 dark:text-zinc-300">
+              {call.agentName}
+            </span>
+            <span>工具调用</span>
+            <span className="font-mono text-[10px]">{call.toolCallId}</span>
+          </div>
+          <div className="rounded-xl rounded-tl-sm border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs shadow-sm dark:border-sky-900 dark:bg-sky-950/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-xs text-sky-700 dark:text-sky-400">
+                {call.toolName}
+              </span>
+              <span
+                className={`rounded px-1 py-0.5 text-[10px] ${
+                  call.ok
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                    : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                }`}
+              >
+                {call.status}
+              </span>
+            </div>
+            {call.summary && (
+              <div className="mt-1 truncate text-[11px] text-zinc-600 dark:text-zinc-300">
+                {call.summary}
+              </div>
+            )}
+            {call.result && (
+              <div
+                className="mt-1 line-clamp-3 whitespace-pre-wrap text-[11px] leading-5 text-zinc-500 dark:text-zinc-400"
+                title={call.result}
+              >
+                {call.result}
+              </div>
+            )}
+            {(toolId || capability || processId || threadId) && (
+              <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-zinc-400 dark:text-zinc-500">
+                {toolId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{toolId}</span>}
+                {capability && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{capability}</span>}
+                {processId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{processId}</span>}
+                {threadId && <span className="rounded bg-white/70 px-1 py-0.5 dark:bg-zinc-900">{threadId}</span>}
+              </div>
+            )}
+            {call.evidence.length > 0 && (
+              <div className="mt-2 border-t border-sky-100 pt-2 text-[10px] text-zinc-500 dark:border-sky-900 dark:text-zinc-400">
+                证据 {call.evidence.length} 条
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   function renderToolList() {
     const groups = new Map<number, DiscussionToolCall[]>();
     for (const call of localToolCalls) {
@@ -804,7 +943,9 @@ export function DiscussionPanel({
               </p>
             )}
 
-            {localMessages.map((message) => {
+            {timeline.map((entry) => {
+              if (entry.kind === 'tool') return renderToolContextBlock(entry.call);
+              const message = entry.message;
               if (message.role === 'system') {
                 if (message.content.startsWith('【工具】')) return null;
 
