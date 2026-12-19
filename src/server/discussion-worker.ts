@@ -1211,6 +1211,7 @@ const AgentStateSchema = z.object({
   turns: z.array(z.any()),
   pendingToolCalls: z.array(z.any()),
   pendingToolResult: z.any(),
+  toolObservationBuffer: z.array(z.any()),
   evidenceLedger: z.array(z.any()),
   step: z.number(),
   totalToolCalls: z.number(),
@@ -1228,9 +1229,6 @@ const AgentStateSchema = z.object({
   lastOutputId: z.string(),
   lastStopReason: z.enum(['stop', 'tool_use', 'length', 'incomplete', 'error', 'aborted']).nullable(),
   continuationRequired: z.boolean(),
-  reflectionAttempt: z.number(),
-  reflectionReason: z.string(),
-  internalReflection: z.string(),
   repetitionStopped: z.boolean(),
   finalReason: z.string(),
   finalAttempt: z.number(),
@@ -1253,6 +1251,10 @@ interface AgentGraphDeps {
   repeatStopAt: number;
   finalizationAttempts: number;
   hooks?: ToolRuntimeHooks;
+}
+
+function appendToolObservation(state: AgentState, observation: ToolObservation): ToolObservation[] {
+  return [...(state.toolObservationBuffer as ToolObservation[]), observation];
 }
 
 function pushToolEventAndTurn(
@@ -1446,122 +1448,6 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     };
   };
 
-  const runCompletionReflection = async (
-    state: AgentState,
-  ): Promise<{ complete: boolean; reason: string }> => {
-    const attempt = state.reflectionAttempt + 1;
-    const meta = nextModelMeta(state, 'reflect');
-    const turns: ChatTurn[] = [
-      ...(state.turns as ChatTurn[]),
-      {
-        role: 'system' as const,
-        content: [
-          '## Completion Reflection',
-          '你要判断上一条 assistant 正文是否已经是最终答案，而不是准备继续验证、测试、调用工具或等待工具结果的进度说明。',
-          '完成标准：正文已经给出明确结论，且不再声明“继续验证、还剩工具、接下来调用、我先/现在去查”等待执行动作。',
-          '未完成标准：正文只是阶段汇报，或声明还要验证/调用工具，或结尾是冒号/省略号，或工具尚未全部返回。',
-          '只输出 JSON：{"complete":true,"reason":"简短理由"} 或 {"complete":false,"reason":"简短理由"}。',
-          '不要输出正文答案，不要调用工具。',
-        ].join('\n'),
-      },
-    ];
-
-    const startedAt = Date.now();
-    let collected = '';
-
-    const result = await streamChatInThread(
-      {
-        settings: job.settings,
-        messages: turns,
-        signal: controller.signal,
-        disableThinking: true,
-        context: {
-          scene: 'discussion',
-          agentId: job.agent.id,
-          agentName: job.agent.name,
-        },
-      },
-      meta,
-      {
-        onRegister: (registration) => {
-          slot.lifecycleEvents.push({ type: 'thread_agent_register', registration });
-        },
-        onInput: (messageCount, envelope) => {
-          slot.lifecycleEvents.push({
-            type: 'model_input',
-            callId: meta.callId,
-            inputId: meta.inputId,
-            turnId: meta.turnId,
-            phase: meta.phase,
-            messageCount,
-            messageId: envelope.messageId,
-            messageSeq: envelope.seq,
-            direction: envelope.direction,
-            processId: envelope.source.processId,
-            generation: envelope.generation,
-            kind: envelope.kind,
-            source: envelope.source,
-            target: envelope.target,
-          });
-        },
-        onDelta: (piece, _seq, _envelope) => {
-          collected += piece;
-        },
-        onOutput: (info, envelope) => {
-          slot.lifecycleEvents.push({
-            type: 'model_output',
-            callId: meta.callId,
-            outputId: meta.outputId,
-            turnId: meta.turnId,
-            phase: meta.phase,
-            stopReason: info.stopReason,
-            chars: info.chars,
-            toolCalls: info.toolCalls,
-            seq: info.deltaSeq,
-            messageId: envelope.messageId,
-            messageSeq: envelope.seq,
-            direction: envelope.direction,
-            processId: envelope.source.processId,
-            generation: envelope.generation,
-            kind: envelope.kind,
-            source: envelope.source,
-            target: envelope.target,
-          });
-        },
-      },
-    );
-
-    logTiming(job.jobId, 'langgraph_reflection', {
-      attempt,
-      callId: meta.callId,
-      ms: Date.now() - startedAt,
-      chars: collected.length,
-      toolCalls: result.toolCalls.length,
-    });
-
-    const text = (collected || result.text || '').trim();
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    let complete = true;
-    let reason = '反思输出无法解析，按完成处理。';
-
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]) as { complete?: unknown; reason?: unknown };
-        if (typeof parsed.complete === 'boolean') complete = parsed.complete;
-        if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
-          reason = parsed.reason.trim();
-        } else {
-          reason = complete ? '反思判定为已完成。' : '反思判定为尚未完成。';
-        }
-      } catch {
-        complete = true;
-        reason = '反思 JSON 解析失败，按完成处理。';
-      }
-    }
-
-    return { complete, reason };
-  };
-
   const finalizationSystemMessage = (reason: string, state: AgentState): string =>
     [
       '## Tool Finalization',
@@ -1596,17 +1482,6 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     const meta = nextModelMeta({ ...state, turnIndex, turnId }, 'think');
     const callTurns = [...(state.turns as ChatTurn[])];
-    if (state.internalReflection.trim()) {
-      callTurns.push({
-        role: 'system',
-        content: [
-          '## Internal Reflection',
-          '这是上一轮完成度反思的内部反馈，仅用于指导你本次如何修正；不要把它当作用户讨论内容，不要在正文中复述它。',
-          `反馈：${state.internalReflection.trim()}`,
-          '请据此立即调用需要的工具，或给出完整最终结论。不要再次输出阶段汇报。',
-        ].join('\n'),
-      });
-    }
 
     let stepText = '';
     const streamStartedAt = Date.now();
@@ -1727,7 +1602,6 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         lastOutputId: meta.outputId,
         lastStopReason: stopReason,
         continuationRequired,
-        internalReflection: '',
         phase: 'reflect',
       };
     }
@@ -1750,7 +1624,6 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       lastOutputId: meta.outputId,
       lastStopReason: stopReason,
       continuationRequired,
-      internalReflection: '',
       step: state.step + 1,
       phase: 'act',
     };
@@ -1758,7 +1631,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
   const actNode = async (state: AgentState): Promise<Partial<AgentState>> => {
     const call = state.pendingToolCalls[0] as ChatToolCall | undefined;
-    if (!call) return { phase: 'reflect' };
+    if (!call) return { phase: 'observe' };
 
     const started = Date.now();
     const toolCallNo =
@@ -1770,6 +1643,8 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     const signature = toolSignature(toolName, args);
     const repeatCount = signature === state.lastSignature ? state.repeatCount + 1 : 1;
     const totalToolCalls = state.totalToolCalls + 1;
+    const nextActionPhase = (): 'act' | 'observe' =>
+      state.pendingToolCalls.slice(1).length > 0 ? 'act' : 'observe';
 
     const fallbackTool: AgentTool = {
       name: toolName,
@@ -1838,66 +1713,66 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (state.repeatStopped) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `未执行：${toolName} 的重复调用已达到上限，本轮工具调用已终止。`,
           'blocked',
           'tool_repeat_limit',
-        ),
+        )),
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
     if (repeatCount >= repeatStopAt) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `未执行：工具「${toolName}」已用相同参数连续调用 ${repeatCount} 次；为避免死循环，本轮工具调用已终止。`,
           'blocked',
           'tool_repeat_limit',
-        ),
+        )),
         repeatStopped: true,
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
     if (totalToolCalls > maxToolCalls) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `未执行：本次任务的工具调用预算已用尽（上限 ${maxToolCalls} 次）。`,
           'blocked',
           'tool_budget_exhausted',
-        ),
+        )),
         budgetExhausted: true,
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
     if (parsed.error) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `${parsed.error}；该工具调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
           'error',
           'invalid_tool_arguments',
-        ),
+        )),
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
@@ -1905,16 +1780,16 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (!tool) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `工具「${toolName}」不存在，或不在该智能体的工具白名单内；该调用未执行。`,
           'blocked',
           'tool_not_allowed',
-        ),
+        )),
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
@@ -1923,16 +1798,16 @@ function buildAgentGraph(deps: AgentGraphDeps) {
     if (validationErrors.length > 0) {
       return {
         pendingToolCalls: state.pendingToolCalls.slice(1),
-        pendingToolResult: await blocked(
+        toolObservationBuffer: appendToolObservation(state, await blocked(
           `工具参数校验失败：${validationErrors.join('；')}。该调用未执行。请修正参数后重试，或基于已有证据给出可见回答。`,
           'error',
           'invalid_tool_arguments',
-        ),
+        )),
         totalToolCalls,
         repeatCount,
         lastSignature: signature,
         lastToolName: toolName,
-        phase: 'observe',
+        phase: nextActionPhase(),
       };
     }
 
@@ -1949,32 +1824,32 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         if (before.block) {
           return {
             pendingToolCalls: state.pendingToolCalls.slice(1),
-            pendingToolResult: await blocked(
+            toolObservationBuffer: appendToolObservation(state, await blocked(
               before.reason || `工具「${toolName}」被 hook 阻断；该调用未执行。`,
               'blocked',
               'blocked',
-            ),
+            )),
             totalToolCalls,
             repeatCount,
             lastSignature: signature,
             lastToolName: toolName,
-            phase: 'observe',
+            phase: nextActionPhase(),
           };
         }
         if (before.args) executionArgs = before.args;
       } catch (error) {
         return {
           pendingToolCalls: state.pendingToolCalls.slice(1),
-          pendingToolResult: await blocked(
+          toolObservationBuffer: appendToolObservation(state, await blocked(
             `beforeToolCall hook 失败：${error instanceof Error ? error.message : String(error)}`,
             'error',
             'blocked',
-          ),
+          )),
           totalToolCalls,
           repeatCount,
           lastSignature: signature,
           lastToolName: toolName,
-          phase: 'observe',
+          phase: nextActionPhase(),
         };
       }
     }
@@ -2108,7 +1983,7 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     return {
       pendingToolCalls: state.pendingToolCalls.slice(1),
-      pendingToolResult: await applyAfterHooks({
+      toolObservationBuffer: appendToolObservation(state, await applyAfterHooks({
         tool,
         toolName,
         toolCallId: call.id,
@@ -2116,23 +1991,33 @@ function buildAgentGraph(deps: AgentGraphDeps) {
         result: { ...toolResult, status },
         observation,
         executionStarted,
-      }),
+      })),
       evidenceLedger,
       totalToolCalls,
       repeatCount,
       lastSignature: signature,
       lastToolName: toolName,
-      phase: 'observe',
+      phase: nextActionPhase(),
     };
   };
 
   const observeNode = (state: AgentState): Partial<AgentState> => {
-    const observation = state.pendingToolResult as ToolObservation | null;
-    const turns = observation ? pushToolEventAndTurn(state, slot, observation) : state.turns;
+    const observations = [...(state.toolObservationBuffer as ToolObservation[])].sort(
+      (a, b) => a.index - b.index,
+    );
+
+    let turns = state.turns;
+    let batchTerminated = state.batchTerminated;
+    for (const observation of observations) {
+      turns = pushToolEventAndTurn({ ...state, turns }, slot, observation);
+      if (observation.terminateVote) batchTerminated = true;
+    }
+
     return {
       turns,
       pendingToolResult: null,
-      batchTerminated: state.batchTerminated || observation?.terminateVote === true,
+      toolObservationBuffer: [],
+      batchTerminated,
       phase: 'reflect',
     };
   };
@@ -2209,50 +2094,13 @@ function buildAgentGraph(deps: AgentGraphDeps) {
 
     const answer = state.finalText.trim();
     if (answer) {
-      const reflection = await runCompletionReflection(state);
-      if (!reflection.complete) {
-        const canContinue =
-          state.reflectionAttempt < 2 && state.step < maxRounds && !controller.signal.aborted;
-        const candidate = state.finalText.trim().slice(0, 2000);
-        const feedback = [
-          `上一轮候选正文：${candidate}`,
-          '完成度反思结论：这不是最终答案。',
-          `具体原因：${reflection.reason}`,
-          '下一步要求：如果仍有工具未验证或工具结果未返回，立即发起对应 tool_calls；如果工具都已验证完成，直接给出完整最终结论。不要再次输出“继续验证/还剩工具”这类阶段汇报。',
-        ].join('\n');
-
-        if (canContinue) {
-          return {
-            finalText: '',
-            reflectionAttempt: state.reflectionAttempt + 1,
-            reflectionReason: reflection.reason,
-            internalReflection: feedback,
-            continuationRequired: true,
-            step: state.step + 1,
-            phase: 'think',
-          };
-        }
-
-        return {
-          phase: 'finalize',
-          finalReason: `上一条正文尚未完成：${reflection.reason}。请基于已有信息给出最终回答。`,
-          continuationRequired: false,
-          internalReflection: '',
-        };
-      }
-
       slot.resultText = answer;
       slot.status = 'done';
       maybeRelease(slot);
-      return {
-        phase: 'end',
-        continuationRequired: false,
-        reflectionReason: reflection.reason,
-        internalReflection: '',
-      };
+      return { phase: 'end', continuationRequired: false };
     }
 
-    return { phase: 'finalize', finalReason: '模型未产生可见正文，请基于已有信息给出最终回答。' };
+    return { phase: 'think', continuationRequired: false };
   };
 
   const finalizeNode = async (state: AgentState): Promise<Partial<AgentState>> => {
@@ -2413,7 +2261,10 @@ function buildAgentGraph(deps: AgentGraphDeps) {
       finalize: 'finalize',
       end: END,
     })
-    .addEdge('act', 'observe')
+    .addConditionalEdges('act', (state: AgentState) => state.phase, {
+      act: 'act',
+      observe: 'observe',
+    })
     .addEdge('observe', 'reflect')
     .addConditionalEdges('reflect', (state: AgentState) => state.phase, {
       think: 'think',
@@ -2488,6 +2339,7 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       turns,
       pendingToolCalls: [],
       pendingToolResult: null,
+      toolObservationBuffer: [],
       evidenceLedger: [],
       step: 0,
       totalToolCalls: 0,
@@ -2502,9 +2354,6 @@ async function run(job: DiscussionWorkerJob, slot: SlotState): Promise<void> {
       lastOutputId: '',
       lastStopReason: null,
       continuationRequired: false,
-      reflectionAttempt: 0,
-      reflectionReason: '',
-      internalReflection: '',
       repetitionStopped: false,
       repeatStopped: false,
       budgetExhausted: false,
